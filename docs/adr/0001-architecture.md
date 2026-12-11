@@ -112,3 +112,11 @@ Existing legacy Angular/Ionic files remain in place at repository root/src durin
 ## Compliance
 
 This ADR documents the approved foundation decision. Any change to the approved stack, paid-service introduction, Redis/Mongo/AI adoption, or destructive legacy removal requires explicit product-owner approval.
+
+## Amendment (2026-12-11, Task 03.1 review fixes)
+
+- **Session lifecycle:** connected sessions have no reconnect deadline (`sessions.expires_at = NULL`). The reconnect grace window (`RECONNECT_GRACE_MS`) starts only when the owning WebSocket disconnects. Reconnect before deadline restores the same identity; after deadline the session is expired/rejected. Revoked sessions cannot be recovered.
+- **Disconnect source of truth:** only the current owning socket may mark a player disconnected. Replaced sockets have their context invalidated before close so stale close events cannot override a newer connection.
+- **Expiry reconciliation:** SQLite is the source of truth for expiry. On startup the server reconciles orphaned connected sessions (crash recovery) into disconnected sessions with a fresh grace window, then expires disconnected sessions past deadline. A periodic sweeper (`EXPIRY_SWEEP_MS`) applies the same idempotent expiry cleanup.
+- **Alias policy:** active-player alias uniqueness is enforced by a partial unique index (`connection_status != 'left'`), allowing alias reuse after leave/expiry while preserving historical rows.
+- **WS hardening:** inbound WS payload size is limited (`WS_MAX_PAYLOAD_BYTES`) and Origin is checked against `ALLOWED_ORIGINS` (`ALLOW_NO_ORIGIN` controls missing-Origin behavior). Origin is not an auth mechanism.

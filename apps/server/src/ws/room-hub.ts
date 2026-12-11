@@ -23,12 +23,15 @@ export class RoomHub {
     this.ctx.set(socket, { ...prev, ...info });
     let set = this.rooms.get(info.roomCode);
     if (!set) { set = new Set(); this.rooms.set(info.roomCode, set); }
-    // prevent duplicate connections for same player: close old sockets for same player
+    // prevent duplicate connections for same player: detach old socket context BEFORE closing
+    // so its close handler cannot mark the new socket's session as disconnected.
     for (const other of set) {
       if (other === socket) continue;
       const octx = this.ctx.get(other);
       if (octx?.playerId === info.playerId) {
         set.delete(other);
+        // Invalidate replaced socket context so handleDisconnect ignores it.
+        this.ctx.delete(other);
         try { other.close(4001, 'replaced'); } catch {}
       }
     }
@@ -41,14 +44,36 @@ export class RoomHub {
 
   unbind(socket: WebSocket) {
     const c = this.ctx.get(socket);
-    if (c?.roomCode) this.rooms.get(c.roomCode)?.delete(socket);
+    if (c?.roomCode) {
+      const set = this.rooms.get(c.roomCode);
+      if (set) {
+        set.delete(socket);
+        if (set.size === 0) this.rooms.delete(c.roomCode);
+      }
+    }
     this.ctx.delete(socket);
+  }
+
+  private isCurrentSocket(socket: WebSocket, roomCode: string, playerId: string): boolean {
+    const c = this.ctx.get(socket);
+    if (!c || c.roomCode !== roomCode || c.playerId !== playerId) return false;
+    const set = this.rooms.get(roomCode);
+    return !!set?.has(socket);
   }
 
   async handleDisconnect(socket: WebSocket) {
     const c = this.ctx.get(socket);
+    // If context was already removed (replaced socket), ignore.
+    if (!c?.roomCode || !c?.sessionToken || !c?.playerId) {
+      this.unbind(socket);
+      return;
+    }
+    // Only the current owning socket may trigger disconnect side effects.
+    if (!this.isCurrentSocket(socket, c.roomCode, c.playerId)) {
+      this.unbind(socket);
+      return;
+    }
     this.unbind(socket);
-    if (!c?.roomCode || !c?.sessionToken) return;
     try {
       const result = this.roomService.disconnectBySocket(c.sessionToken, c.roomCode);
       if (!result) return;
@@ -62,23 +87,31 @@ export class RoomHub {
         type: 'room.state',
         payload: { room: result.room },
       }));
-      const key = `${c.roomCode}:${result.playerId}`;
-      const prev = this.expiryTimers.get(key);
-      if (prev) clearTimeout(prev);
-      const timer = setTimeout(() => {
-        this.expiryTimers.delete(key);
-        try {
-          const expired = this.roomService.expireSessionIfNeeded(c.roomCode!, c.sessionToken!);
-          if (expired) {
-            this.broadcast(c.roomCode!, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_left', payload: { room: expired.room, playerId: expired.playerId } }));
-            this.broadcast(c.roomCode!, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: expired.room } }));
-          }
-        } catch {}
-      }, this.reconnectGraceMs);
-      this.expiryTimers.set(key, timer);
+      this.scheduleExpiry(c.roomCode, result.playerId, c.sessionToken);
     } catch {
       // ignore disconnect cleanup errors (e.g. DB already closed during shutdown)
     }
+  }
+
+  private scheduleExpiry(roomCode: string, playerId: string, sessionToken: string) {
+    const key = `${roomCode}:${playerId}`;
+    const prev = this.expiryTimers.get(key);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.expiryTimers.delete(key);
+      try {
+        const expired = this.roomService.expireSessionIfNeeded(roomCode, sessionToken);
+        if (expired) {
+          this.broadcastRoomEvent(roomCode, expired.room, expired.playerId);
+        }
+      } catch {}
+    }, this.reconnectGraceMs);
+    this.expiryTimers.set(key, timer);
+  }
+
+  broadcastRoomEvent(roomCode: string, room: any, playerId: string) {
+    this.broadcast(roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_left', payload: { room, playerId } }));
+    this.broadcast(roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room } }));
   }
 
   send(socket: WebSocket, event: ServerEvent) {
@@ -153,9 +186,13 @@ export class RoomHub {
 
   private onLeave(socket: WebSocket, command: any) {
     const result = this.roomService.leaveRoom(command.payload.roomCode, command.payload.sessionToken);
+    const code = command.payload.roomCode.toUpperCase().trim();
+    const timerKey = `${code}:${result.playerId}`;
+    const t = this.expiryTimers.get(timerKey);
+    if (t) { clearTimeout(t); this.expiryTimers.delete(timerKey); }
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room: result.room } }));
-    this.broadcast(command.payload.roomCode.toUpperCase().trim(), makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_left', payload: { room: result.room, playerId: result.playerId } }), socket);
-    this.broadcast(command.payload.roomCode.toUpperCase().trim(), makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: result.room } }), socket);
+    this.broadcast(code, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_left', payload: { room: result.room, playerId: result.playerId } }), socket);
+    this.broadcast(code, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: result.room } }), socket);
     this.unbind(socket);
   }
 

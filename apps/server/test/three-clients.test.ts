@@ -8,7 +8,7 @@ import type { ServerConfig } from '../src/config.ts';
 
 function makeConfig(): ServerConfig {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-3c-'));
-  return { host: '127.0.0.1', port: 0, logLevel: 'silent', databasePath: path.join(dir, 'test.db'), reconnectGraceMs: 120_000 };
+  return { host: '127.0.0.1', port: 0, logLevel: 'silent', databasePath: path.join(dir, 'test.db'), reconnectGraceMs: 120_000, expirySweepMs: 60_000, wsMaxPayloadBytes: 16_384, allowedOrigins: ['http://localhost:5173'], allowNoOrigin: true };
 }
 
 function connect(wsUrl: string) {

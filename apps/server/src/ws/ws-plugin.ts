@@ -8,10 +8,33 @@ import {
 } from '@party/protocol';
 import type { RoomHub } from './room-hub.js';
 
-export const wsPlugin = (hub: RoomHub): FastifyPluginAsync => async (app) => {
-  await app.register(websocket);
+export interface WsSecurityConfig {
+  maxPayloadBytes: number;
+  allowedOrigins: string[];
+  allowNoOrigin: boolean;
+}
 
-  app.get('/ws', { websocket: true }, (socket) => {
+function isOriginAllowed(origin: string | undefined, config: WsSecurityConfig): boolean {
+  if (!origin) return config.allowNoOrigin;
+  if (config.allowedOrigins.includes('*')) return true;
+  return config.allowedOrigins.includes(origin);
+}
+
+export const wsPlugin = (hub: RoomHub, security: WsSecurityConfig): FastifyPluginAsync => async (app) => {
+  await app.register(websocket, {
+    options: {
+      maxPayload: security.maxPayloadBytes,
+    },
+  });
+
+  app.get('/ws', { websocket: true }, (socket, req) => {
+    const origin = req.headers.origin;
+    if (!isOriginAllowed(origin, security)) {
+      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'server.error', payload: { code: PROTOCOL_ERROR_CODES.UNAUTHORIZED, message: 'Origin not allowed.' } }));
+      socket.close(1008, 'origin not allowed');
+      return;
+    }
+
     socket.send(JSON.stringify(makeServerEvent({
       v: PROTOCOL_VERSION,
       type: 'server.welcome',
@@ -21,7 +44,7 @@ export const wsPlugin = (hub: RoomHub): FastifyPluginAsync => async (app) => {
     socket.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
       let parsed: unknown;
       try {
-        const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
+        const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : Array.isArray(raw) ? Buffer.concat(raw).toString('utf8') : Buffer.from(raw as ArrayBuffer).toString('utf8');
         parsed = JSON.parse(text);
       } catch {
         socket.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'server.error', payload: { code: PROTOCOL_ERROR_CODES.INVALID_MESSAGE, message: 'Message must be valid JSON.' } }));

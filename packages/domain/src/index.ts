@@ -152,8 +152,10 @@ export function validateRoomConfig(config: Partial<RoomConfig>): { ok: true; con
 }
 
 export function pickNextHost(players: Player[], departingPlayerId: string): string | null {
-  const candidates = players
-    .filter((p) => p.id !== departingPlayerId && p.connectionStatus === 'connected')
+  const eligible = players
+    .filter((p) => p.id !== departingPlayerId && p.connectionStatus !== 'left')
     .sort((a, b) => a.joinedAt.localeCompare(b.joinedAt) || a.id.localeCompare(b.id));
-  return candidates[0]?.id ?? null;
+  // Prefer connected players; fall back to disconnected (still within reconnect window).
+  const connected = eligible.find((p) => p.connectionStatus === 'connected');
+  return connected?.id ?? eligible[0]?.id ?? null;
 }

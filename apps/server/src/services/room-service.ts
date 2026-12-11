@@ -33,7 +33,7 @@ type PlayerRow = {
   connection_status: Player['connectionStatus']; joined_at: string; last_seen_at: string; disconnected_at: string | null;
 };
 type SessionRow = {
-  id: string; room_id: string; player_id: string; token_hash: string; created_at: string; expires_at: string; revoked_at: string | null;
+  id: string; room_id: string; player_id: string; token_hash: string; created_at: string; expires_at: string | null; revoked_at: string | null;
 };
 
 const nowIso = () => new Date().toISOString();
@@ -72,7 +72,7 @@ export class RoomService {
       this.db.prepare(`INSERT INTO players (id, room_id, alias, normalized_alias, is_host, connection_status, joined_at, last_seen_at, disconnected_at)
         VALUES (?, ?, ?, ?, 1, 'connected', ?, ?, NULL)`).run(playerId, roomId, aliasResult.display, aliasResult.normalized, createdAt, createdAt);
       this.db.prepare(`INSERT INTO sessions (id, room_id, player_id, token_hash, created_at, expires_at, revoked_at)
-        VALUES (?, ?, ?, ?, ?, ?, NULL)`).run(sessionId, roomId, playerId, tokenHash, createdAt, new Date(Date.now() + this.reconnectGraceMs).toISOString());
+        VALUES (?, ?, ?, ?, ?, NULL, NULL)`).run(sessionId, roomId, playerId, tokenHash, createdAt);
       this.db.exec('COMMIT');
     } catch (e) {
       this.db.exec('ROLLBACK');
@@ -108,7 +108,7 @@ export class RoomService {
       this.db.prepare(`INSERT INTO players (id, room_id, alias, normalized_alias, is_host, connection_status, joined_at, last_seen_at, disconnected_at)
         VALUES (?, ?, ?, ?, 0, 'connected', ?, ?, NULL)`).run(playerId, room.id, aliasResult.display, aliasResult.normalized, ts, ts);
       this.db.prepare(`INSERT INTO sessions (id, room_id, player_id, token_hash, created_at, expires_at, revoked_at)
-        VALUES (?, ?, ?, ?, ?, ?, NULL)`).run(sessionId, room.id, playerId, tokenHash, ts, new Date(Date.now() + this.reconnectGraceMs).toISOString());
+        VALUES (?, ?, ?, ?, ?, NULL, NULL)`).run(sessionId, room.id, playerId, tokenHash, ts);
       this.db.prepare(`UPDATE rooms SET updated_at = ?, last_activity_at = ? WHERE id = ?`).run(ts, ts, room.id);
       this.db.exec('COMMIT');
     } catch (e) {
@@ -152,11 +152,13 @@ export class RoomService {
     let playerId = '';
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const auth = this.authenticate(code, sessionToken);
+      const auth = this.authenticateForDisconnect(code, sessionToken);
+      if (!auth) { this.db.exec('ROLLBACK'); return null; }
       playerId = auth.player.id;
-      // only mark disconnected; keep session valid for reconnect
-      this.db.prepare(`UPDATE players SET connection_status = 'disconnected', disconnected_at = ?, last_seen_at = ? WHERE id = ?`).run(ts, ts, playerId);
-      this.db.prepare(`UPDATE sessions SET expires_at = ? WHERE id = ? AND revoked_at IS NULL`).run(new Date(Date.now() + this.reconnectGraceMs).toISOString(), auth.session.id);
+      // Mark disconnected and start reconnect grace window now.
+      const deadline = new Date(Date.now() + this.reconnectGraceMs).toISOString();
+      this.db.prepare(`UPDATE players SET connection_status = 'disconnected', disconnected_at = ?, last_seen_at = ? WHERE id = ? AND connection_status = 'connected'`).run(ts, ts, playerId);
+      this.db.prepare(`UPDATE sessions SET expires_at = ? WHERE id = ? AND revoked_at IS NULL`).run(deadline, auth.session.id);
       this.touchRoom(auth.room.id, ts);
       this.db.exec('COMMIT');
     } catch {
@@ -175,8 +177,9 @@ export class RoomService {
       const auth = this.authenticate(code, token, { allowDisconnected: true });
       playerId = auth.player.id;
       if (auth.player.connection_status === 'left') throw new RoomServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
+      // Session must not be expired (authenticate enforces), and we restore active connected state.
       this.db.prepare(`UPDATE players SET connection_status = 'connected', disconnected_at = NULL, last_seen_at = ? WHERE id = ?`).run(ts, playerId);
-      this.db.prepare(`UPDATE sessions SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() + this.reconnectGraceMs).toISOString(), auth.session.id);
+      this.db.prepare(`UPDATE sessions SET expires_at = NULL WHERE id = ? AND revoked_at IS NULL`).run(auth.session.id);
       this.touchRoom(auth.room.id, ts);
       this.db.exec('COMMIT');
     } catch (e) {
@@ -218,23 +221,124 @@ export class RoomService {
     const tokenHash = hashToken(token);
     const session = this.db.prepare(`SELECT * FROM sessions WHERE token_hash = ?`).get(tokenHash) as SessionRow | undefined;
     if (!session || session.revoked_at) return null;
+    if (session.expires_at === null) return null; // active connected session
     if (session.expires_at > ts) return null;
     let playerId = session.player_id;
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const room = this.db.prepare(`SELECT * FROM rooms WHERE id = ?`).get(session.room_id) as RoomRow | undefined;
+      // Re-read under transaction to avoid races with reconnect.
+      const fresh = this.db.prepare(`SELECT * FROM sessions WHERE id = ?`).get(session.id) as SessionRow | undefined;
+      if (!fresh || fresh.revoked_at) { this.db.exec('ROLLBACK'); return null; }
+      if (fresh.expires_at === null || fresh.expires_at > ts) { this.db.exec('ROLLBACK'); return null; }
+      const room = this.db.prepare(`SELECT * FROM rooms WHERE id = ?`).get(fresh.room_id) as RoomRow | undefined;
       if (!room || normalizeRoomCode(room.code) !== code) { this.db.exec('ROLLBACK'); return null; }
-      this.revokeSession(session.id, ts);
-      this.markPlayerLeft(session.player_id, ts);
-      this.transferHostIfNeeded(session.room_id, session.player_id, ts);
-      this.maybeExpireEmptyRoom(session.room_id, ts);
-      this.touchRoom(session.room_id, ts);
+      this.revokeSession(fresh.id, ts);
+      this.markPlayerLeft(fresh.player_id, ts);
+      this.transferHostIfNeeded(fresh.room_id, fresh.player_id, ts);
+      this.maybeExpireEmptyRoom(fresh.room_id, ts);
+      this.touchRoom(fresh.room_id, ts);
       this.db.exec('COMMIT');
+      playerId = fresh.player_id;
     } catch {
       this.db.exec('ROLLBACK');
       return null;
     }
     return { room: this.getRoomStateByCode(code), playerId };
+  }
+
+  /**
+   * Startup reconciliation (idempotent).
+   * - Converts orphaned "connected" sessions (no WS after restart) into disconnected sessions
+   *   with a reconnect deadline starting now.
+   * - Expires disconnected sessions whose reconnect deadline has already passed.
+   * Safe to run at startup. SQLite is the source of truth.
+   */
+  reconcileOnStartup(nowMs = Date.now()): Array<{ roomCode: string; room: RoomStatePayload; playerId: string }> {
+    const now = new Date(nowMs).toISOString();
+    const deadline = new Date(nowMs + this.reconnectGraceMs).toISOString();
+
+    // 1) Orphaned active sessions: player marked connected but server has no live socket (restart).
+    //    Move them to disconnected with a fresh reconnect window.
+    const orphaned = this.db.prepare(
+      `SELECT s.id as session_id, s.room_id, s.player_id
+       FROM sessions s
+       JOIN players p ON p.id = s.player_id
+       JOIN rooms r ON r.id = s.room_id
+       WHERE s.revoked_at IS NULL AND s.expires_at IS NULL
+         AND p.connection_status = 'connected' AND r.status = 'waiting'`
+    ).all() as Array<{ session_id: string; room_id: string; player_id: string }>;
+
+    for (const row of orphaned) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        const fresh = this.db.prepare(`SELECT * FROM sessions WHERE id = ?`).get(row.session_id) as SessionRow | undefined;
+        const player = this.db.prepare(`SELECT * FROM players WHERE id = ?`).get(row.player_id) as PlayerRow | undefined;
+        if (!fresh || fresh.revoked_at || fresh.expires_at !== null || !player || player.connection_status !== 'connected') {
+          this.db.exec('ROLLBACK');
+          continue;
+        }
+        this.db.prepare(`UPDATE players SET connection_status = 'disconnected', disconnected_at = ?, last_seen_at = ? WHERE id = ? AND connection_status = 'connected'`).run(now, now, row.player_id);
+        this.db.prepare(`UPDATE sessions SET expires_at = ? WHERE id = ? AND revoked_at IS NULL AND expires_at IS NULL`).run(deadline, row.session_id);
+        this.touchRoom(row.room_id, now);
+        this.db.exec('COMMIT');
+      } catch {
+        this.db.exec('ROLLBACK');
+      }
+    }
+
+    // 2) Expire disconnected sessions whose deadline passed.
+    return this.reconcileExpiredSessions(now);
+  }
+
+  /**
+   * Idempotent reconciliation: expires disconnected sessions whose reconnect deadline passed.
+   * Safe to run periodically. Does NOT touch active connected sessions.
+   */
+  reconcileExpiredSessions(now = nowIso()): Array<{ roomCode: string; room: RoomStatePayload; playerId: string }> {
+    const expired = this.db.prepare(
+      `SELECT s.id as session_id, s.room_id, s.player_id, r.code as room_code
+       FROM sessions s
+       JOIN rooms r ON r.id = s.room_id
+       WHERE s.revoked_at IS NULL AND s.expires_at IS NOT NULL AND s.expires_at <= ?
+       ORDER BY s.expires_at ASC`
+    ).all(now) as Array<{ session_id: string; room_id: string; player_id: string; room_code: string }>;
+
+    const results: Array<{ roomCode: string; room: RoomStatePayload; playerId: string }> = [];
+    for (const row of expired) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        const fresh = this.db.prepare(`SELECT * FROM sessions WHERE id = ?`).get(row.session_id) as SessionRow | undefined;
+        if (!fresh || fresh.revoked_at || fresh.expires_at === null || fresh.expires_at > now) {
+          this.db.exec('ROLLBACK');
+          continue;
+        }
+        const player = this.db.prepare(`SELECT * FROM players WHERE id = ?`).get(row.player_id) as PlayerRow | undefined;
+        // Idempotent: only act if still disconnected / not already left.
+        if (!player || player.connection_status === 'left') {
+          // Session expired but player already left; just revoke session.
+          if (fresh && !fresh.revoked_at) this.revokeSession(fresh.id, now);
+          this.db.exec('COMMIT');
+          continue;
+        }
+        if (player.connection_status === 'connected') {
+          // Should not happen (connected sessions have NULL expires_at), but be safe: clear deadline.
+          this.db.prepare(`UPDATE sessions SET expires_at = NULL WHERE id = ?`).run(fresh.id);
+          this.db.exec('COMMIT');
+          continue;
+        }
+        this.revokeSession(fresh.id, now);
+        this.markPlayerLeft(row.player_id, now);
+        this.transferHostIfNeeded(row.room_id, row.player_id, now);
+        this.maybeExpireEmptyRoom(row.room_id, now);
+        this.touchRoom(row.room_id, now);
+        this.db.exec('COMMIT');
+        results.push({ roomCode: row.room_code, room: this.getRoomStateByCode(row.room_code), playerId: row.player_id });
+      } catch {
+        this.db.exec('ROLLBACK');
+        // continue with other sessions
+      }
+    }
+    return results;
   }
 
   getRoomStateByCode(codeRaw: string): RoomStatePayload {
@@ -271,10 +375,30 @@ export class RoomService {
     if (!session || session.room_id !== room.id) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
     if (session.revoked_at) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
     const now = nowIso();
-    if (session.expires_at <= now) throw new RoomServiceError('SESSION_EXPIRED', 'La sesión ha expirado.');
+    // expires_at NULL => active connected session (no reconnect deadline).
+    // expires_at in future => disconnected, within reconnect grace window.
+    // expires_at in past => reconnect window expired.
+    if (session.expires_at !== null && session.expires_at <= now) throw new RoomServiceError('SESSION_EXPIRED', 'La sesión ha expirado.');
     const player = this.db.prepare(`SELECT * FROM players WHERE id = ?`).get(session.player_id) as PlayerRow | undefined;
     if (!player || player.room_id !== room.id) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
     if (player.connection_status === 'left' && !opts?.allowDisconnected) throw new RoomServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
+    return { room, session, player };
+  }
+
+  // For disconnect handling: do not treat expired sessions as a valid disconnect source,
+  // and ignore sessions already revoked/left. Returns null when there is nothing to do.
+  private authenticateForDisconnect(code: string, token: string) {
+    const room = this.getRoomRowByCode(code);
+    if (!room) return null;
+    const tokenHash = hashToken(token);
+    const session = this.db.prepare(`SELECT * FROM sessions WHERE token_hash = ?`).get(tokenHash) as SessionRow | undefined;
+    if (!session || session.room_id !== room.id) return null;
+    if (session.revoked_at) return null;
+    const now = nowIso();
+    if (session.expires_at !== null && session.expires_at <= now) return null;
+    const player = this.db.prepare(`SELECT * FROM players WHERE id = ?`).get(session.player_id) as PlayerRow | undefined;
+    if (!player || player.room_id !== room.id) return null;
+    if (player.connection_status !== 'connected') return null;
     return { room, session, player };
   }
 

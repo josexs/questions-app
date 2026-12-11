@@ -14,6 +14,10 @@ function makeConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
     logLevel: 'silent',
     databasePath: path.join(dir, 'test.db'),
     reconnectGraceMs: 120_000,
+    expirySweepMs: 60_000,
+    wsMaxPayloadBytes: 16_384,
+    allowedOrigins: ['http://localhost:5173'],
+    allowNoOrigin: true,
     ...overrides,
   };
 }
