@@ -1,0 +1,19 @@
+/*
+ * Global base styles for the visual prototype entry only.
+ *
+ * Everything here is scoped to `body.prototype-mode`, which is added by
+ * `src/main.ts` when the app is served at `/prototype`. The real
+ * application entry keeps `src/style.css` completely untouched.
+ */
+
+body.prototype-mode {
+  background: #121018;
+  color: #f6f2e8;
+  font-family: 'DM Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body.prototype-mode #app {
+  min-height: 100vh;
+}
