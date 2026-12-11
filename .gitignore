@@ -25,7 +25,23 @@ npm-debug.log*
 /.vscode
 /coverage
 /dist
-/node_modules
+node_modules/
 /platforms
 /plugins
 /www
+
+# --- New monorepo (Party Card Game foundation) ---
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+/data/
+apps/*/dist/
+*.tsbuildinfo
+apps/*/.vite/
+packages/*/dist/
+.pnpm-store/
+coverage/
+dist/

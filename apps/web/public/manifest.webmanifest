@@ -1,0 +1,11 @@
+{
+  "name": "Party Card Game",
+  "short_name": "PartyGame",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111827",
+  "theme_color": "#1f2937",
+  "description": "Mobile-first multiplayer party card game (foundation)",
+  "lang": "es",
+  "icons": []
+}
