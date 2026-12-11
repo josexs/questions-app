@@ -160,3 +160,5 @@ export function pickNextHost(players: Player[], departingPlayerId: string): stri
   const connected = eligible.find((p) => p.connectionStatus === 'connected');
   return connected?.id ?? eligible[0]?.id ?? null;
 }
+
+export * from './game.js';
