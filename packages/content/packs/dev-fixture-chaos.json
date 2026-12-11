@@ -1,0 +1,19 @@
+{
+  "id": "dev-fixture-chaos",
+  "name": "Dev Fixture Chaos",
+  "mode": "chaos",
+  "language": "es",
+  "version": "1.0.0",
+  "cards": [
+    { "id": "cq1", "type": "question", "text": "La realidad se rompió porque ___.", "modes": ["chaos"], "contentRating": "familiar", "responseFormat": "cards", "tags": ["dev","chaos"], "active": true },
+    { "id": "cq2", "type": "question", "text": "Inventa una regla absurda para la vida.", "modes": ["chaos"], "contentRating": "familiar", "responseFormat": "free_text", "tags": ["dev"], "active": true },
+    { "id": "cq3", "type": "question", "text": "Combina dos cosas que no deberían combinarse.", "modes": ["chaos"], "contentRating": "familiar", "responseFormat": "hybrid", "tags": ["dev"], "active": true },
+    { "id": "ca1", "type": "answer", "text": "Una paloma con megáfono.", "modes": ["chaos"], "contentRating": "familiar", "tags": ["dev"], "active": true },
+    { "id": "ca2", "type": "answer", "text": "Gelatina existencial.", "modes": ["chaos"], "contentRating": "familiar", "tags": ["dev"], "active": true },
+    { "id": "ca3", "type": "answer", "text": "Un lunes con personalidad.", "modes": ["chaos"], "contentRating": "familiar", "tags": ["dev"], "active": true },
+    { "id": "ca4", "type": "answer", "text": "Un pato con agenda.", "modes": ["chaos"], "contentRating": "familiar", "tags": ["dev"], "active": true },
+    { "id": "ca5", "type": "answer", "text": "La lavadora abrió un portal.", "modes": ["chaos"], "contentRating": "familiar", "tags": ["dev"], "active": true },
+    { "id": "ca6", "type": "answer", "text": "Caos certificado.", "modes": ["chaos"], "contentRating": "familiar", "tags": ["dev"], "active": true },
+    { "id": "cs1", "type": "special", "text": "Doble puntos esta ronda.", "modes": ["chaos"], "contentRating": "familiar", "tags": ["dev","special"], "active": true, "effect": { "id": "double_points", "params": { "multiplier": 2 } } }
+  ]
+}
