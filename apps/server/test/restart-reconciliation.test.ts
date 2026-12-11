@@ -51,6 +51,110 @@ function connect(wsUrl: string) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+test('abrupt crash: orphaned connected sessions are reconciled on startup and can reconnect with same identity', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-crash-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbPath = path.join(dir, 'test.db');
+
+  // Child process: create room + 3 players, then exit abruptly (no app.close / no WS close handlers).
+  const childPath = path.join(dir, 'child.mjs');
+  fs.writeFileSync(childPath, `
+    import { buildApp } from ${JSON.stringify(path.resolve(import.meta.dirname, '../src/app.ts'))};
+    const config = {
+      host: '127.0.0.1', port: 0, logLevel: 'silent', databasePath: ${JSON.stringify(dbPath)},
+      reconnectGraceMs: 60000, expirySweepMs: 60000, wsMaxPayloadBytes: 16384,
+      allowedOrigins: ['http://localhost:5173'], allowNoOrigin: true,
+    };
+    const built = await buildApp(config);
+    const addr = await built.app.listen({ host: '127.0.0.1', port: 0 });
+    const wsUrl = addr.replace('http', 'ws') + '/ws';
+    function connect(url) {
+      const ws = new WebSocket(url);
+      const messages = [];
+      ws.addEventListener('message', (ev) => messages.push(JSON.parse(String(ev.data))));
+      const open = new Promise((resolve, reject) => { ws.addEventListener('open', () => resolve()); ws.addEventListener('error', reject); });
+      const next = (pred, timeoutMs = 3000) => new Promise((resolve, reject) => {
+        const start = Date.now(); const tick = () => { const f = messages.find(pred); if (f) return resolve(f); if (Date.now()-start>timeoutMs) return reject(new Error('timeout:'+messages.map(m=>m.type).join(','))); setTimeout(tick,20); }; tick();
+      });
+      const send = (msg) => ws.send(JSON.stringify(msg));
+      return { ws, open, next, send };
+    }
+    const a = connect(wsUrl); await a.open;
+    a.send({ v:'1.0', type:'room.create', requestId:'c1', payload:{ alias:'Ana' } });
+    const created = await a.next((m) => m.type === 'room.created');
+    const code = created.payload.room.code;
+    const tokenA = created.payload.session.sessionToken;
+    const playerA = created.payload.session.playerId;
+    const b = connect(wsUrl); await b.open;
+    b.send({ v:'1.0', type:'room.join', requestId:'j1', payload:{ code, alias:'Bruno' } });
+    const joinedB = await b.next((m) => m.type === 'room.joined');
+    const tokenB = joinedB.payload.session.sessionToken;
+    const playerB = joinedB.payload.session.playerId;
+    const c = connect(wsUrl); await c.open;
+    c.send({ v:'1.0', type:'room.join', requestId:'j2', payload:{ code, alias:'Carla' } });
+    const joinedC = await c.next((m) => m.type === 'room.joined');
+    const tokenC = joinedC.payload.session.sessionToken;
+    const playerC = joinedC.payload.session.playerId;
+    console.log(JSON.stringify({ code, tokenA, playerA, tokenB, playerB, tokenC, playerC }));
+    // Abrupt termination: no app.close(), no ws.close() -> no disconnect handlers.
+    process.exit(0);
+  `);
+
+  const { execFileSync } = await import('node:child_process');
+  const out = execFileSync(process.execPath, ['--import', 'tsx', childPath], {
+    cwd: path.resolve(import.meta.dirname, '../../..'),
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  const line = out.trim().split('\n').filter(Boolean).pop()!;
+  const info = JSON.parse(line);
+
+  // DB still shows active connected sessions (abrupt exit: no disconnect handlers ran).
+  const { DatabaseSync } = await import('node:sqlite');
+  const db0 = new DatabaseSync(dbPath);
+  const beforePlayers = db0.prepare(`SELECT alias, connection_status FROM players WHERE room_id = (SELECT id FROM rooms WHERE code=?) ORDER BY joined_at`).all(info.code) as any[];
+  assert.deepEqual(beforePlayers.map((p: any) => [p.alias, p.connection_status]), [['Ana','connected'],['Bruno','connected'],['Carla','connected']]);
+  const beforeSessions = db0.prepare(`SELECT expires_at, revoked_at FROM sessions WHERE room_id = (SELECT id FROM rooms WHERE code=?) ORDER BY created_at`).all(info.code) as any[];
+  assert.equal(beforeSessions.length, 3);
+  for (const sRow of beforeSessions) { assert.equal(sRow.expires_at, null); assert.equal(sRow.revoked_at, null); }
+  db0.close();
+
+  // Restart server on same DB: startup reconciliation must convert orphaned connected sessions.
+  const config2 = makeConfig(dir, { reconnectGraceMs: 60_000 });
+  const built2 = await buildApp(config2);
+  const addr2 = await built2.app.listen({ host: '127.0.0.1', port: 0 });
+  const wsUrl2 = addr2.replace('http', 'ws') + '/ws';
+  t.after(async () => { await built2.app.close(); });
+
+  // All players should now be disconnected (not left) with fresh reconnect deadlines.
+  const db1 = new DatabaseSync(dbPath);
+  const afterPlayers = db1.prepare(`SELECT id, alias, connection_status FROM players WHERE room_id = (SELECT id FROM rooms WHERE code=?) ORDER BY joined_at`).all(info.code) as any[];
+  assert.deepEqual(afterPlayers.map((p: any) => [p.id, p.connection_status]), [[info.playerA,'disconnected'],[info.playerB,'disconnected'],[info.playerC,'disconnected']]);
+  const afterSessions = db1.prepare(`SELECT player_id, expires_at, revoked_at FROM sessions WHERE room_id = (SELECT id FROM rooms WHERE code=?) ORDER BY created_at`).all(info.code) as any[];
+  assert.equal(afterSessions.length, 3);
+  for (const sRow of afterSessions) {
+    assert.equal(sRow.revoked_at, null);
+    assert.ok(sRow.expires_at);
+    assert.ok(Date.parse(sRow.expires_at) > Date.now());
+    assert.ok(Date.parse(sRow.expires_at) <= Date.now() + 61_000);
+  }
+  db1.close();
+
+  // Reconnect with original identity/token works (same playerId).
+  const b2 = connect(wsUrl2); await b2.open;
+  b2.send({ v: '1.0', type: 'room.reconnect', requestId: 'r1', payload: { roomCode: info.code, sessionToken: info.tokenB } });
+  const rejoined = await b2.nextMessage((m: any) => m.type === 'room.joined', 3000);
+  assert.equal(rejoined.payload.session.playerId, info.playerB);
+  assert.equal(rejoined.payload.room.code, info.code);
+
+  const a2 = connect(wsUrl2); await a2.open;
+  a2.send({ v: '1.0', type: 'room.reconnect', requestId: 'r2', payload: { roomCode: info.code, sessionToken: info.tokenA } });
+  const rejoinedA = await a2.nextMessage((m: any) => m.type === 'room.joined', 3000);
+  assert.equal(rejoinedA.payload.session.playerId, info.playerA);
+
+  b2.close(); a2.close();
+});
+
 test('startup reconciliation expires disconnected sessions past deadline and transfers host', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-restart-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

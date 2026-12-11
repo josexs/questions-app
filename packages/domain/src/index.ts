@@ -49,7 +49,8 @@ export interface Session {
   playerId: string;
   tokenHash: string;
   createdAt: string;
-  expiresAt: string;
+  /** NULL means active connected session (no reconnect deadline). */
+  expiresAt: string | null;
   revokedAt: string | null;
 }
 

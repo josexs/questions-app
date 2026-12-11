@@ -33,6 +33,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  if (allowedOrigins.includes('*')) {
+    throw new Error('Invalid ALLOWED_ORIGINS: wildcard "*" is not allowed; configure explicit origins');
+  }
   const allowNoOrigin = (env.ALLOW_NO_ORIGIN ?? 'true').toLowerCase() !== 'false';
 
   return {

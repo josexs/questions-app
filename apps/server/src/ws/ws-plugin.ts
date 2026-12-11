@@ -16,7 +16,6 @@ export interface WsSecurityConfig {
 
 function isOriginAllowed(origin: string | undefined, config: WsSecurityConfig): boolean {
   if (!origin) return config.allowNoOrigin;
-  if (config.allowedOrigins.includes('*')) return true;
   return config.allowedOrigins.includes(origin);
 }
 

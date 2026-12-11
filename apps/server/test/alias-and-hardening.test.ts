@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { buildApp } from '../src/app.ts';
+import { loadConfig } from '../src/config.ts';
 import type { ServerConfig } from '../src/config.ts';
 
 const require = createRequire(import.meta.url);
@@ -177,3 +178,15 @@ test('payload over max size is rejected', async (t) => {
   // ws library closes with 1009 (message too big)
   assert.equal(closed.code, 1009);
 });
+
+test('wildcard origin configuration is rejected', () => {
+  assert.throws(
+    () => loadConfig({ ALLOWED_ORIGINS: '*' }),
+    /wildcard.*not allowed/
+  );
+  assert.throws(
+    () => loadConfig({ ALLOWED_ORIGINS: 'http://localhost:5173,*' }),
+    /wildcard.*not allowed/
+  );
+});
+
