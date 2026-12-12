@@ -41,7 +41,7 @@ function loadPrototypeFonts(): void {
 async function boot(): Promise<void> {
   if (isPrototypeEntry()) {
     document.body.classList.add('prototype-mode');
-    document.title = 'Mala Influencia — prototipo visual';
+    document.title = 'Caos en la Mesa — prototipo visual';
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#121018');
     loadPrototypeFonts();
     await import('./prototype/base.css');

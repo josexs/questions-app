@@ -54,7 +54,7 @@ function createRoom() {
   doCreate();
 }
 function doCreate() {
-  roomCode.value = ['CAOS','MALA','RISA','LOCO'][Math.floor(Math.random()*4)] + '-' + String(Math.floor(10 + Math.random()*89));
+  roomCode.value = ['CAOS','TUPR','RISA','LOCO'][Math.floor(Math.random()*4)] + '-' + String(Math.floor(10 + Math.random()*89));
   submitted.value = false; selectedCard.value = null; votedId.value = null; freeText.value = '';
   go('lobby');
 }
@@ -79,7 +79,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
     <header class="topbar">
       <button class="brand" @click="go('home')" aria-label="Ir al inicio">
         <span class="brand-mark">!</span>
-        <span class="brand-name">MALA <em>INFLUENCIA</em></span>
+        <span class="brand-name">CAOS <em>EN LA MESA</em></span>
       </button>
       <nav class="topnav">
         <button class="navpill" :class="{active: screen==='design-lab'}" @click="go('design-lab')">Lab</button>
@@ -524,7 +524,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
     </main>
 
     <footer class="footer">
-      <span>Mala Influencia · prototipo visual (datos ficticios)</span>
+      <span>Caos en la Mesa · prototipo visual (datos ficticios)</span>
       <button class="navpill subtle-pill" @click="go('design-lab')">Ver exploración visual</button>
     </footer>
   </div>
