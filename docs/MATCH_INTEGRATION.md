@@ -46,6 +46,22 @@ Sin auto-voto, sin votos/respuestas duplicadas, una respuesta por jugador y
 ronda, carta consumida al usarla, texto libre 1–280 sin HTML, deadlines
 absolutos del servidor, puntuación 3/0 con empates, ganadores por total.
 
+## Mazos y límites efectivos (auditoría PR #4)
+
+- Tamaños: Familiar 24 preguntas/100 respuestas · Adulto 18/75 · Caos 18/75
+  (`base-*`; dev-fixtures y sample se combinan en el mismo mazo por modo).
+- El motor exige `jugadores × mano` cartas únicas al repartir y no repite
+  preguntas: el servidor valida antes de iniciar (falla rápido con mensaje
+  accionable, sin escrituras parciales) y la UI limita los sliders con
+  `match.deck_info` (p. ej. Adulto 10 jug. → mano máx. 8; rondas máx. 15 en UI).
+- Reposición: al avanzar ronda se rellena desde cartas nunca repartidas; si se
+  agotan, se reciclan descartes no retenidos en manos (RNG inyectado,
+  determinista en tests). Invariantes: sin duplicados en una mano, nunca se
+  reparte una carta retenida en otra mano, el historial enviado no se altera.
+- Límites efectivos: Familiar 10 jug. × mano 10 y 24 rondas · Adulto/Caos
+  10 jug. × mano 7 y 18 rondas. Configuraciones imposibles se rechazan al
+  iniciar (test: 10 jug. × mano 12 → "necesitas 120").
+
 ## Pendiente (no inventado, documentado)
 
 - Revancha con la misma sala (tras `finished` hay que crear sala nueva).
