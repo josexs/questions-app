@@ -79,7 +79,7 @@ const connectedPlayers = computed(() => room.value?.players.filter((p) => p.conn
 const deckForMode = computed(() => deckInfo.value.find((d) => d.mode === createMode.value) ?? null);
 const maxHandSize = computed(() => {
   const answers = deckForMode.value?.answers ?? 120;
-  return Math.max(3, Math.min(12, Math.floor(answers / Math.max(3, Number(form.maxPlayers) || 3))));
+  return Math.max(3, Math.min(12, Math.floor(answers / Math.max(2, Number(form.maxPlayers) || 2))));
 });
 const maxRounds = computed(() => {
   const questions = deckForMode.value?.questions ?? 30;
@@ -413,7 +413,7 @@ function sendVote() {
             <p class="muted-note deck-hint" v-else>Cargando tamaño del mazo…</p>
             <label class="field">
               <div class="field-row"><span>Máx. jugadores</span><strong class="value">{{ form.maxPlayers }}</strong></div>
-              <input type="range" min="3" max="10" v-model.number="form.maxPlayers" class="range" />
+              <input type="range" min="2" max="10" v-model.number="form.maxPlayers" class="range" />
             </label>
             <label class="field">
               <div class="field-row"><span>Rondas</span><strong class="value">{{ form.rounds }}</strong></div>
@@ -459,7 +459,7 @@ function sendVote() {
         <div>
           <p class="eyebrow">Sala lista para el desastre</p>
           <h1 class="display">El lobby.</h1>
-          <p class="lede">Comparte el código. Cuando haya al menos 3 personas, {{ isHost ? 'pulsa empezar' : 'el anfitrión puede empezar' }}.</p>
+          <p class="lede">Comparte el código. Cuando haya al menos 2 personas, {{ isHost ? 'pulsa empezar' : 'el anfitrión puede empezar' }}.</p>
         </div>
         <div class="code-box">
           <span class="code-label">CÓDIGO DE SALA</span>
@@ -505,8 +505,8 @@ function sendVote() {
             <div class="rule"><span>🕶️</span><div><strong>Voto anónimo</strong><small>Sin auto-votos ni duplicados (el servidor los rechaza).</small></div></div>
           </div>
           <div class="lobby-cta-wrap">
-            <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading || connectedPlayers.length < 3" @click="startMatch">
-              {{ connectedPlayers.length < 3 ? 'Faltan jugadores (mín. 3)' : actionLoading ? 'Empezando…' : 'Empezar partida' }}
+            <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading || connectedPlayers.length < 2" @click="startMatch">
+              {{ connectedPlayers.length < 2 ? 'Faltan jugadores (mín. 2)' : actionLoading ? 'Empezando…' : 'Empezar partida' }}
             </button>
             <p v-else class="muted-note">Esperando a que el anfitrión inicie la partida…</p>
             <button class="cta ghost big full-mobile" @click="leaveRoom">Salir de la sala</button>

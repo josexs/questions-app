@@ -271,3 +271,103 @@ test('deck info reports playable sizes per mode', () => {
     cleanup(ctx);
   }
 });
+
+test('1 player cannot start a match (clear rejection, nothing persisted)', () => {
+  const ctx = setup();
+  try {
+    const host = ctx.roomService.createRoom('Ana', { rounds: 2, handSize: 3 });
+    assert.throws(
+      () => ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken),
+      /al menos 2 jugadores conectados/,
+    );
+    const view = ctx.matchService.forPlayer(host.session.roomCode, host.session.playerId);
+    assert.equal(view.match, null);
+    assert.equal(ctx.roomService.getRoomStateByCode(host.session.roomCode).status, 'waiting');
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+test('2 players play a full match: no self-votes, scores add up, match finishes', () => {
+  const ctx = setup();
+  try {
+    const host = ctx.roomService.createRoom('Ana', { rounds: 2, handSize: 3 });
+    const other = ctx.roomService.joinRoom(host.session.roomCode, 'Beto');
+    const sessions = [host.session, other.session];
+    ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
+
+    // Round 1: anonymous reveal, then exactly one self-vote rejection in total:
+    // whoever owns the first revealed answer hits it; the other player votes
+    // successfully on the first try.
+    const fmt = () => ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true)
+      .match!.round!.question.responseFormat;
+    const submitFor = (s: { sessionToken: string }) => {
+      if (fmt() === 'free_text') {
+        ctx.matchService.submitAnswer(host.session.roomCode, s.sessionToken, { kind: 'free_text', text: 'texto' });
+      } else {
+        const hand = ctx.matchService.forPlayer(host.session.roomCode, s.sessionToken, true).hand;
+        ctx.matchService.submitAnswer(host.session.roomCode, s.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+      }
+    };
+    submitFor(host.session);
+    submitFor(other.session);
+    let view = ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
+    assert.equal(view.match?.round?.phase, 'voting');
+    assert.equal(view.match?.round?.revealedAnswers.length, 2);
+
+    let selfRejections = 0;
+    for (const s of sessions) {
+      for (const a of view.match!.round!.revealedAnswers) {
+        try {
+          ctx.matchService.castVote(host.session.roomCode, s.sessionToken, a.anonymousId);
+          break;
+        } catch (e: any) {
+          assert.match(String(e?.message ?? e), /propia respuesta/);
+          selfRejections++;
+        }
+      }
+    }
+    assert.equal(selfRejections, 1);
+    view = ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
+    assert.equal(view.match?.round?.phase, 'results');
+    assert.deepEqual([...view.match!.round!.votedPlayerIds].sort(), [host.session.playerId, other.session.playerId].sort());
+    const result = view.match!.round!.result!;
+    // Two players, one vote each: either a 1-1 tie (both +3) or a 2-0 sweep (+3).
+    const awarded = Object.values(result.pointsByPlayerId).reduce((a, b) => a + b, 0);
+    assert.ok(awarded === 3 || awarded === 6, `awarded=${awarded}`);
+    assert.deepEqual(
+      [...result.winnerPlayerIds].sort(),
+      Object.entries(result.pointsByPlayerId).filter(([, p]) => p > 0).map(([id]) => id).sort(),
+    );
+
+    // Finish the match and check coherence.
+    const final = playFullMatch(ctx, host.session.roomCode, sessions);
+    assert.equal(final.match?.status, 'finished');
+    const totalScores = Object.values(final.match!.scoresByPlayerId).reduce((a, b) => a + b, 0);
+    assert.ok(totalScores >= 3, 'some points were awarded over the match');
+    assert.deepEqual(
+      Object.keys(ctx.matchService.getPublicMatch(final.match!.roomId)!.scoresByPlayerId).sort(),
+      Object.keys(final.match!.scoresByPlayerId).sort(),
+    );
+    assertHandsHealthy(ctx, host.session.roomCode, sessions, 3);
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+test('3 players keep the existing behavior (short game finishes)', () => {
+  const ctx = setup();
+  try {
+    const host = ctx.roomService.createRoom('Ana', { rounds: 2, handSize: 3 });
+    const s2 = ctx.roomService.joinRoom(host.session.roomCode, 'Beto').session;
+    const s3 = ctx.roomService.joinRoom(host.session.roomCode, 'Carla').session;
+    const sessions = [host.session, s2, s3];
+    ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
+    const final = playFullMatch(ctx, host.session.roomCode, sessions);
+    assert.equal(final.match?.status, 'finished');
+    assert.equal(ctx.roomService.getRoomStateByCode(host.session.roomCode).status, 'finished');
+    assertHandsHealthy(ctx, host.session.roomCode, sessions, 3);
+  } finally {
+    cleanup(ctx);
+  }
+});

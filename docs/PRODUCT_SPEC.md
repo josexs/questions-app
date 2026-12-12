@@ -25,7 +25,7 @@ A private online party card game for friends. Players answer funny or absurd pro
 ## 3. MVP scope and defaults
 
 - Private rooms with a shareable room code.
-- 3–10 players per room.
+- 2–10 players per room.
 - Guest alias; no registration.
 - Real-time lobby and synchronized match.
 - 10 rounds by default.
@@ -192,7 +192,7 @@ Do not select a paid service or perform a migration without user approval.
 
 The MVP is acceptable when:
 1. A player can create a private room and receive a room code.
-2. At least two other players can join; room capacity is enforced.
+2. At least one other player can join; room capacity is enforced.
 3. Players can enter using aliases without registration.
 4. The lobby is synchronized.
 5. The creator can configure and start the match.

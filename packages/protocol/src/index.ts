@@ -35,7 +35,7 @@ const RoomCodeSchema = z.string().trim().min(4).max(10).transform((s) => s.toUpp
 const SessionTokenSchema = z.string().min(20).max(200);
 
 export const RoomConfigSchema = z.object({
-  maxPlayers: z.number().int().min(3).max(10),
+  maxPlayers: z.number().int().min(2).max(10),
   rounds: z.number().int().min(1).max(30),
   handSize: z.number().int().min(3).max(12),
   answerSeconds: z.number().int().min(15).max(180),

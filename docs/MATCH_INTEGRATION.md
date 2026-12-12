@@ -35,7 +35,7 @@ Estado a fecha del último commit de `feat/match-integration`.
 ## Flujo conectado (verificado con 3 navegadores reales)
 
 Crear sala → compartir código/enlace → unirse → lobby en vivo → empezar
-(host, mín. 3) → repartir manos privadas → responder (carta/texto/híbrido) →
+(host, mín. 2) → repartir manos privadas → responder (carta/texto/híbrido) →
 cierre automático → revelado anónimo → votar (sin auto-voto ni duplicados) →
 resultados (+3, empates comparten) → avance automático → … → final y
 clasificación. Desconexión/reconexión conserva mano y envíos.

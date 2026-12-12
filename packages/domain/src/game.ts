@@ -212,7 +212,7 @@ export function validateMatchConfig(config: MatchConfig): void {
 
 function assertCanStart(players: MatchPlayer[]): void {
   const active = players.filter((p) => p.active);
-  if (active.length < 3) throw new DomainError('INSUFFICIENT_PLAYERS', 'Se necesitan al menos 3 jugadores activos.');
+  if (active.length < 2) throw new DomainError('INSUFFICIENT_PLAYERS', 'Se necesitan al menos 2 jugadores activos.');
   if (active.length > 10) throw new DomainError('INVALID_CONFIG', 'Máximo 10 jugadores.');
 }
 

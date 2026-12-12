@@ -75,7 +75,13 @@ test('createMatch creates pending match with hands empty and scores zero', () =>
 });
 
 test('createMatch rejects insufficient players', () => {
-  assert.throws(() => createMatch({ id: 'm1', roomId: 'r1', config: { rounds: 1, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' }, players: basePlayers.slice(0, 2) }), (e: any) => e.code === 'INSUFFICIENT_PLAYERS');
+  assert.throws(() => createMatch({ id: 'm1', roomId: 'r1', config: { rounds: 1, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' }, players: basePlayers.slice(0, 1) }), (e: any) => e.code === 'INSUFFICIENT_PLAYERS');
+});
+
+test('createMatch accepts two players as the minimum', () => {
+  const m = createMatch({ id: 'm1', roomId: 'r1', config: { rounds: 1, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' }, players: basePlayers.slice(0, 2) });
+  assert.equal(m.status, 'pending');
+  assert.deepEqual(m.playerOrder, ['p1', 'p2']);
 });
 
 test('dealHands deals exact hand size and is deterministic with same rng', () => {

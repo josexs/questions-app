@@ -163,8 +163,8 @@ export class MatchService {
       throw new MatchServiceError('INVALID_COMMAND', 'La partida ya existe.');
     }
     const activePlayers = this.activePlayers(auth.room.id);
-    if (activePlayers.length < 3) {
-      throw new MatchServiceError('INVALID_COMMAND', 'Se necesitan al menos 3 jugadores conectados.');
+    if (activePlayers.length < 2) {
+      throw new MatchServiceError('INVALID_COMMAND', 'Se necesitan al menos 2 jugadores conectados.');
     }
     const config = JSON.parse(auth.room.config_json) as {
       rounds: number; handSize: number; answerSeconds: number;
