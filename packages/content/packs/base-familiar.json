@@ -117,7 +117,7 @@
         "base",
         "prensa"
       ],
-      "text": "El titular del periódico de mañana será: ____.",
+      "text": "Cuenta el titular del periódico de mañana.",
       "type": "question"
     },
     {
@@ -337,7 +337,7 @@
       "tags": [
         "base"
       ],
-      "text": "La siesta táctica.",
+      "text": "Un curso de cocina para solteros.",
       "type": "answer"
     },
     {
@@ -350,7 +350,7 @@
       "tags": [
         "base"
       ],
-      "text": "Un plan que salió sorprendentemente bien.",
+      "text": "La factura de la luz.",
       "type": "answer"
     },
     {
@@ -363,7 +363,7 @@
       "tags": [
         "base"
       ],
-      "text": "El Wi-Fi del vecino.",
+      "text": "Un manual de 300 páginas en chino.",
       "type": "answer"
     },
     {
@@ -980,7 +980,7 @@
     {
       "id": "fa-60",
       "type": "answer",
-      "text": "El ascensor estropeado.",
+      "text": "El repartidor que no encuentra el portal.",
       "modes": [
         "familiar"
       ],
@@ -1032,7 +1032,7 @@
     {
       "id": "fa-64",
       "type": "answer",
-      "text": "La ITV a primera hora.",
+      "text": "La cola del bocadillo de calamares.",
       "modes": [
         "familiar"
       ],
@@ -1110,7 +1110,7 @@
     {
       "id": "fa-70",
       "type": "answer",
-      "text": "La impresora sin tinta.",
+      "text": "El contable en carnaval.",
       "modes": [
         "familiar"
       ],
@@ -1279,7 +1279,7 @@
     {
       "id": "fa-83",
       "type": "answer",
-      "text": "El Black Friday.",
+      "text": "Una quedada de excompañeros del instituto.",
       "modes": [
         "familiar"
       ],
@@ -1331,7 +1331,7 @@
     {
       "id": "fa-87",
       "type": "answer",
-      "text": "Un lunes con resaca.",
+      "text": "Un viaje organizado a Benidorm.",
       "modes": [
         "familiar"
       ],
@@ -1370,7 +1370,7 @@
     {
       "id": "fa-90",
       "type": "answer",
-      "text": "Un spoiler del final.",
+      "text": "El ticket del parking borrado.",
       "modes": [
         "familiar"
       ],
@@ -1383,7 +1383,7 @@
     {
       "id": "fa-91",
       "type": "answer",
-      "text": "El examen de conducir.",
+      "text": "La clase de spinning de las 7 AM.",
       "modes": [
         "familiar"
       ],

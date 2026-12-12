@@ -27,7 +27,7 @@
         "base",
         "leyes"
       ],
-      "text": "La nueva ley obliga a todos los ciudadanos a ____.",
+      "text": "La nueva ley obliga a todos los ciudadanos a adorar ____.",
       "type": "question"
     },
     {
@@ -511,7 +511,7 @@
       "tags": [
         "base"
       ],
-      "text": "La máquina del tiempo estropeada.",
+      "text": "Un atasco en la Vía Láctea.",
       "type": "answer"
     },
     {
@@ -563,7 +563,7 @@
       "tags": [
         "base"
       ],
-      "text": "El tesoro del parque.",
+      "text": "Un semáforo en Mordor.",
       "type": "answer"
     },
     {
@@ -723,7 +723,7 @@
     {
       "id": "ca-42",
       "type": "answer",
-      "text": "El rey de la croqueta.",
+      "text": "Un ascensor al centro de la Tierra.",
       "modes": [
         "chaos"
       ],
@@ -749,7 +749,7 @@
     {
       "id": "ca-44",
       "type": "answer",
-      "text": "La profecía del bocadillo.",
+      "text": "La receta de la abuela mutante.",
       "modes": [
         "chaos"
       ],
@@ -801,7 +801,7 @@
     {
       "id": "ca-48",
       "type": "answer",
-      "text": "El hechizo del lunes.",
+      "text": "El fontanero del inframundo.",
       "modes": [
         "chaos"
       ],
@@ -879,7 +879,7 @@
     {
       "id": "ca-54",
       "type": "answer",
-      "text": "El manual del caos, tomo II.",
+      "text": "La ITV de las escobas voladoras.",
       "modes": [
         "chaos"
       ],
@@ -1009,7 +1009,7 @@
     {
       "id": "ca-64",
       "type": "answer",
-      "text": "El fin del mundo en diferido.",
+      "text": "El telediario de ayer... mañana.",
       "modes": [
         "chaos"
       ],
@@ -1035,7 +1035,7 @@
     {
       "id": "ca-66",
       "type": "answer",
-      "text": "El tesoro del contenedor.",
+      "text": "El contenedor amarillo rebelde.",
       "modes": [
         "chaos"
       ],
@@ -1074,7 +1074,7 @@
     {
       "id": "ca-69",
       "type": "answer",
-      "text": "Un hechicero becario.",
+      "text": "Un espía con amnesia.",
       "modes": [
         "chaos"
       ],
@@ -1087,7 +1087,7 @@
     {
       "id": "ca-70",
       "type": "answer",
-      "text": "El portal del trastero.",
+      "text": "El GPS del más allá.",
       "modes": [
         "chaos"
       ],

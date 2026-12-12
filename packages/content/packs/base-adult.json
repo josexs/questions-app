@@ -102,7 +102,7 @@
         "base",
         "trabajo"
       ],
-      "text": "El verdadero motivo de tu última baja laboral: ____.",
+      "text": "Cuenta el verdadero motivo de tu última baja laboral.",
       "type": "question"
     },
     {
@@ -433,7 +433,7 @@
       "tags": [
         "base"
       ],
-      "text": "El 'estoy a cinco minutos' de siempre.",
+      "text": "La pared que oye demasiado.",
       "type": "answer"
     },
     {
@@ -615,7 +615,7 @@
       "tags": [
         "base"
       ],
-      "text": "La última copa antes de cerrar.",
+      "text": "El jacuzzi del hotel.",
       "type": "answer"
     },
     {
@@ -673,7 +673,7 @@
     {
       "id": "aa-41",
       "type": "answer",
-      "text": "Un ligue que roncaba.",
+      "text": "Un masaje que acabó en carcajada.",
       "modes": [
         "adult"
       ],
@@ -842,7 +842,7 @@
     {
       "id": "aa-54",
       "type": "answer",
-      "text": "La cámara del ascensor.",
+      "text": "El espejo del techo.",
       "modes": [
         "adult"
       ],
@@ -881,7 +881,7 @@
     {
       "id": "aa-57",
       "type": "answer",
-      "text": "Una resaca moral de manual.",
+      "text": "El sujetador colgado de la lámpara.",
       "modes": [
         "adult"
       ],
@@ -894,7 +894,7 @@
     {
       "id": "aa-58",
       "type": "answer",
-      "text": "El amigo que contó todo.",
+      "text": "La sábana con manchas sospechosas.",
       "modes": [
         "adult"
       ],
@@ -946,7 +946,7 @@
     {
       "id": "aa-62",
       "type": "answer",
-      "text": "El ex que vuelve en Navidad.",
+      "text": "El 'tenemos que hablar' del lunes.",
       "modes": [
         "adult"
       ],
@@ -1037,7 +1037,7 @@
     {
       "id": "aa-69",
       "type": "answer",
-      "text": "Una resaca con tatuaje nuevo.",
+      "text": "El kebab de las 6 AM.",
       "modes": [
         "adult"
       ],
@@ -1050,7 +1050,7 @@
     {
       "id": "aa-70",
       "type": "answer",
-      "text": "El ligue que hablaba dormido.",
+      "text": "Un ronquido que despertó al edificio.",
       "modes": [
         "adult"
       ],
@@ -1102,7 +1102,7 @@
     {
       "id": "aa-74",
       "type": "answer",
-      "text": "La última copa que era la primera.",
+      "text": "El chupetón imposible de ocultar.",
       "modes": [
         "adult"
       ],
@@ -1115,7 +1115,7 @@
     {
       "id": "aa-75",
       "type": "answer",
-      "text": "Un brindis por los ex.",
+      "text": "Un 'buenos días' arrepentido.",
       "modes": [
         "adult"
       ],
