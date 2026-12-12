@@ -646,7 +646,8 @@ function sendVote() {
       <template v-else-if="round && phase === 'results' && round.result">
         <div class="winner-stage">
           <p class="eyebrow">La más votada · ronda {{ match.currentRoundIndex + 1 }}</p>
-          <h1 class="display winner-title"><span class="acid">Punto para</span> {{ joinNames(roundWinners.map((w) => w.alias)) }}</h1>
+          <h1 class="display winner-title" v-if="roundWinners.length"><span class="acid">Punto para</span> {{ joinNames(roundWinners.map((w) => w.alias)) }}</h1>
+          <h1 class="display winner-title" v-else><span class="acid">Nadie</span> se la lleva</h1>
           <div class="winner-card-wrap">
             <div class="confetti" aria-hidden="true">
               <span v-for="n in 12" :key="n" class="confetti-piece" :style="{ left: (n * 8) + '%', animationDelay: (n * 0.08) + 's', background: ['#D7FF5F', '#FF5CA8', '#7A5CFF', '#FFB020', '#4BE3C2'][n % 5] }"></span>
