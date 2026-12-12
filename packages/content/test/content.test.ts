@@ -144,3 +144,15 @@ test('chaos base pack special cards use allowlisted effects', async () => {
     assert.ok((SPECIAL_EFFECT_IDS as readonly string[]).includes((s as { effect: { id: string } }).effect.id));
   }
 });
+
+test('cards and hybrid questions define exactly one blank with consistent markers', async () => {
+  for (const rel of ['../packs/base-familiar.json', '../packs/base-adult.json', '../packs/base-chaos.json']) {
+    const pack = parseContentPack(await loadJson(rel));
+    for (const q of getPackQuestions(pack)) {
+      if (q.responseFormat === 'free_text') continue;
+      const blanks = q.text.split('____').length - 1;
+      assert.equal(blanks, 1, `${pack.id}/${q.id} must define exactly one ____ blank`);
+      assert.ok(!q.text.replaceAll('____', '').includes('___'), `${pack.id}/${q.id} must use ____ consistently`);
+    }
+  }
+});
