@@ -270,9 +270,21 @@ function acceptAdultInLobby() {
   flashNotice('Aviso +18 aceptado.');
 }
 function leaveRoom() {
-  if (!me.value) return;
-  socket.send({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
-  clearSession(); room.value = null; match.value = null; hand.value = []; view.value = 'home';
+  if (me.value) {
+    socket.send({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  }
+  // Detach this client from the current match completely. Any subsequent
+  // match broadcasts are data-only and cannot restore the previous screen.
+  clearSession();
+  room.value = null;
+  match.value = null;
+  hand.value = [];
+  handRoundIndex.value = -1;
+  selectedCard.value = null;
+  votedId.value = null;
+  freeText.value = '';
+  showAnswerForm.value = false;
+  view.value = 'home';
 }
 function copyCode() {
   if (!room.value) return;
@@ -318,7 +330,7 @@ function sendVote() {
   <div class="app" :data-mode="room?.config.mode ?? createMode">
     <div class="bg-noise"></div>
     <header class="topbar">
-      <button class="brand" @click="view = 'home'" aria-label="Ir al inicio">
+      <button class="brand" @click="leaveRoom" aria-label="Ir al inicio">
         <span class="brand-mark">C</span>
         <span class="brand-name">CAOS <em>EN LA MESA</em></span>
       </button>
@@ -688,7 +700,7 @@ function sendVote() {
 
     <footer class="footer">
       <span>Caos en la Mesa · {{ room ? `sala ${room.code} · ${modeLabel}` : 'salas privadas en tiempo real' }}</span>
-      <button class="navpill subtle-pill" @click="view = 'home'">Inicio</button>
+      <button class="navpill subtle-pill" @click="leaveRoom">Inicio</button>
     </footer>
   </div>
 </template>
