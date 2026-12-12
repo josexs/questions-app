@@ -1,11 +1,20 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import type { ServerConfig } from './config.js';
 import { openDatabase } from './db/sqlite.js';
 import { healthRoutes } from './routes/health.js';
 import { wsPlugin } from './ws/ws-plugin.js';
 import { RoomService } from './services/room-service.js';
+import { MatchService } from './services/match-service.js';
 import { RoomHub } from './ws/room-hub.js';
+
+function resolveContentPacksDir(): string {
+  // apps/server/src|dist -> repo root -> packages/content/packs
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, '..', '..', '..', 'packages', 'content', 'packs');
+}
 
 export async function buildApp(config: ServerConfig) {
   const app = Fastify({
@@ -22,6 +31,20 @@ export async function buildApp(config: ServerConfig) {
   }
 
   const roomHub = new RoomHub(roomService, config.reconnectGraceMs);
+
+  // Server-authoritative match loop (content packs validated at startup).
+  const matchService = new MatchService(sqlite.db, MatchService.loadPacksFromDir(resolveContentPacksDir()));
+  roomHub.setMatchService(matchService);
+  matchService.onChange = (roomCode: string) => roomHub.broadcastMatch(roomCode);
+
+  // Resume in-progress matches after a restart (deadlines re-armed from stored state).
+  try {
+    const resumed = matchService.resumeAll();
+    if (resumed.length > 0) app.log.info({ count: resumed.length }, 'resumed in-progress matches');
+    for (const code of resumed) roomHub.broadcastMatch(code);
+  } catch (err) {
+    app.log.error({ err }, 'match resume failed');
+  }
 
   const sweepTimer = setInterval(() => {
     try {
@@ -48,8 +71,9 @@ export async function buildApp(config: ServerConfig) {
   app.addHook('onClose', async () => {
     clearInterval(sweepTimer);
     roomHub.close();
+    matchService.close();
     sqlite.close();
   });
 
-  return { app, sqlite, roomService, roomHub };
+  return { app, sqlite, roomService, roomHub, matchService };
 }

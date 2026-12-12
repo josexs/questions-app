@@ -1,56 +1,258 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { appConfig } from './config';
 import { RoomSocket } from './ws';
 
-type Player = { id: string; alias: string; isHost: boolean; connectionStatus: 'connected' | 'disconnected' | 'left' };
-type Room = { code: string; status: string; hostPlayerId: string; players: Player[]; config: any };
+type ConnectionStatus = 'connected' | 'disconnected' | 'left';
+type RoomPlayer = { id: string; alias: string; isHost: boolean; connectionStatus: ConnectionStatus; adultAccepted?: boolean };
+type RoomConfig = { maxPlayers: number; rounds: number; handSize: number; answerSeconds: number; voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos'; adultHostConfirmed: boolean };
+type Room = { code: string; status: string; hostPlayerId: string; players: RoomPlayer[]; config: RoomConfig };
 
-const view = ref<'home' | 'create' | 'join' | 'lobby'>('home');
+type MatchPhase = 'collecting_responses' | 'responses_closed' | 'voting' | 'votes_closed' | 'results';
+type MatchPlayer = { playerId: string; alias: string; seat: number; connected: boolean; active: boolean };
+type RevealedAnswer = { anonymousId: string; text: string; kind: 'card' | 'free_text' };
+type RoundResult = {
+  winningAnonymousIds: string[]; winnerPlayerIds: string[]; pointsByPlayerId: Record<string, number>;
+  votesByAnonymousAnswerId: Record<string, number>; scoresAfterRound: Record<string, number>;
+};
+type PublicRound = {
+  roundIndex: number;
+  question: { id: string; text: string; responseFormat: 'cards' | 'free_text' | 'hybrid' };
+  phase: MatchPhase;
+  responseDeadlineAtMs: number;
+  voteDeadlineAtMs: number | null;
+  resultsDeadlineAtMs: number | null;
+  eligiblePlayerIds: string[];
+  submittedPlayerIds: string[];
+  revealedAnswers: RevealedAnswer[];
+  voteCountsByAnonymousId: Record<string, number>;
+  votedPlayerIds: string[];
+  result: RoundResult | null;
+};
+type PublicMatch = {
+  id: string; roomId: string; status: 'pending' | 'in_progress' | 'finished';
+  config: { rounds: number; handSize: number; answerSeconds: number; voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos' };
+  players: MatchPlayer[]; scoresByPlayerId: Record<string, number>;
+  currentRoundIndex: number; round: PublicRound | null;
+};
+type HandCard = { id: string; text: string };
+
+const view = ref<'home' | 'create' | 'join' | 'lobby' | 'game'>('home');
 const loading = ref(false);
+const actionLoading = ref(false);
 const error = ref<string | null>(null);
+const notice = ref<string | null>(null);
+const connected = ref(true);
 const room = ref<Room | null>(null);
 const me = ref<{ playerId: string; roomCode: string; sessionToken: string; alias: string } | null>(null);
-const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, answerSeconds: 60, voteSeconds: 30 });
+const match = ref<PublicMatch | null>(null);
+const hand = ref<HandCard[]>([]);
+const handRoundIndex = ref(-1);
+const selectedCard = ref<string | null>(null);
+const votedId = ref<string | null>(null);
+const freeText = ref('');
+const showAnswerForm = ref(false);
+const joinAdultAccepted = ref(false);
+const createAdultConfirmed = ref(false);
+const createMode = ref<'familiar' | 'adult' | 'chaos'>('familiar');
+const deckInfo = ref<Array<{ mode: string; questions: number; answers: number }>>([]);
+const now = ref(Date.now());
+
+const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
 const socket = new RoomSocket();
+let clockTimer: number | null = null;
 
 function saveSession() { if (me.value) localStorage.setItem('party.session', JSON.stringify(me.value)); }
 function loadSession() {
   try { const raw = localStorage.getItem('party.session'); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
 function clearSession() { localStorage.removeItem('party.session'); me.value = null; socket.setSession(null); }
-
 function reqId() { return crypto.randomUUID(); }
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '—';
+  if (names.length === 2) return `${names[0]} y ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
+}
+function flashNotice(msg: string) { notice.value = msg; setTimeout(() => { notice.value = null; }, 4000); }
+
+const isHost = computed(() => !!room.value && !!me.value && room.value.hostPlayerId === me.value.playerId);
+const connectedPlayers = computed(() => room.value?.players.filter((p) => p.connectionStatus === 'connected') ?? []);
+const deckForMode = computed(() => deckInfo.value.find((d) => d.mode === createMode.value) ?? null);
+const maxHandSize = computed(() => {
+  const answers = deckForMode.value?.answers ?? 120;
+  return Math.max(3, Math.min(12, Math.floor(answers / Math.max(2, Number(form.maxPlayers) || 2))));
+});
+const maxRounds = computed(() => {
+  const questions = deckForMode.value?.questions ?? 30;
+  return Math.max(1, Math.min(15, questions));
+});
+function requestDeckInfo() {
+  socket.send({ v: '1.0', type: 'match.deck_info', payload: {} });
+}
+const modeLabel = computed(() => ({ familiar: 'Familiar', adult: 'Adulto +18', chaos: 'Caos' } as const)[room.value?.config.mode ?? 'familiar']);
+const round = computed(() => match.value?.round ?? null);
+const phase = computed(() => round.value?.phase ?? null);
+const aliasById = computed(() => {
+  const map = new Map<string, string>();
+  for (const p of match.value?.players ?? []) map.set(p.playerId, p.alias);
+  return map;
+});
+const leaderboard = computed(() => {
+  const scores = match.value?.scoresByPlayerId ?? {};
+  return Object.entries(scores)
+    .map(([playerId, score]) => ({ playerId, alias: aliasById.value.get(playerId) ?? '?', score, you: playerId === me.value?.playerId }))
+    .sort((a, b) => b.score - a.score || a.alias.localeCompare(b.alias));
+});
+const matchWinners = computed(() => {
+  if (!leaderboard.value.length) return [];
+  const top = leaderboard.value[0]!.score;
+  return leaderboard.value.filter((e) => e.score === top);
+});
+const roundWinners = computed(() => {
+  const result = round.value?.result;
+  if (!result) return [];
+  return result.winnerPlayerIds.map((id) => ({ id, alias: aliasById.value.get(id) ?? '?', points: result.pointsByPlayerId[id] ?? 0 }));
+});
+const winningTexts = computed(() => {
+  const result = round.value?.result;
+  if (!result || !round.value) return [];
+  return result.winningAnonymousIds.map((aid) => {
+    const ans = round.value!.revealedAnswers.find((a) => a.anonymousId === aid);
+    return { anonymousId: aid, text: ans?.text ?? '—', votes: result.votesByAnonymousAnswerId[aid] ?? 0 };
+  });
+});
+const iSubmitted = computed(() => !!me.value && (round.value?.submittedPlayerIds.includes(me.value.playerId) ?? false));
+const iVoted = computed(() => !!me.value && (round.value?.votedPlayerIds.includes(me.value.playerId) ?? false));
+const canSubmit = computed(() => {
+  if (!round.value || phase.value !== 'collecting_responses' || iSubmitted.value) return false;
+  if (round.value.question.responseFormat === 'cards') return selectedCard.value !== null;
+  if (round.value.question.responseFormat === 'free_text') return freeText.value.trim().length > 0;
+  return selectedCard.value !== null || freeText.value.trim().length > 0;
+});
+const responseRemainingMs = computed(() => {
+  if (!round.value || phase.value !== 'collecting_responses') return null;
+  return Math.max(0, round.value.responseDeadlineAtMs - now.value);
+});
+const voteRemainingMs = computed(() => {
+  if (!round.value || phase.value !== 'voting' || round.value.voteDeadlineAtMs === null) return null;
+  return Math.max(0, round.value.voteDeadlineAtMs - now.value);
+});
+function formatCountdown(ms: number | null): string {
+  if (ms === null) return '—';
+  const s = Math.ceil(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function enterGameView() {
+  selectedCard.value = null; votedId.value = null; freeText.value = ''; showAnswerForm.value = false;
+  view.value = 'game';
+}
+function refreshMatch() {
+  if (!me.value) return;
+  socket.send({ v: '1.0', type: 'match.get_state', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+}
+
+socket.onStatus((online) => {
+  connected.value = online;
+  // Re-sync lightweight public data dropped while offline.
+  if (online && view.value === 'create') requestDeckInfo();
+  if (online && me.value && view.value === 'game') refreshMatch();
+});
 
 socket.on((msg) => {
   if (msg.type === 'room.created' || msg.type === 'room.joined') {
     const s = msg.payload.session;
+    const incomingRoom = msg.payload.room as Room;
+    // A stored session may point to a room whose match already finished (or
+    // expired) while the tab was closed. Never pull the user into a dead room
+    // on entry: drop the stale session and stay on home with an explanation.
+    // Live rooms (waiting / in_progress) still restore as before.
+    if (incomingRoom.status === 'finished' || incomingRoom.status === 'expired') {
+      clearSession(); room.value = null; match.value = null; hand.value = [];
+      loading.value = false; error.value = null; view.value = 'home';
+      notice.value = 'Tu partida anterior ya terminó. Crea una sala nueva o únete con un código.';
+      return;
+    }
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
     room.value = msg.payload.room;
+    match.value = null; hand.value = []; selectedCard.value = null; votedId.value = null;
     socket.setSession({ roomCode: s.roomCode, sessionToken: s.sessionToken });
     saveSession();
-    view.value = 'lobby';
-    loading.value = false;
-    error.value = null;
+    loading.value = false; error.value = null;
+    if (msg.payload.room.status === 'in_progress') { enterGameView(); refreshMatch(); }
+    else view.value = 'lobby';
+    return;
   }
-  if (msg.type === 'room.state' || msg.type === 'room.player_joined' || msg.type === 'room.player_left' || msg.type === 'room.player_disconnected' || msg.type === 'room.player_reconnected' || msg.type === 'room.config_updated') {
+  if (msg.type === 'room.state' || msg.type === 'room.player_joined' || msg.type === 'room.player_left' ||
+      msg.type === 'room.player_disconnected' || msg.type === 'room.player_reconnected' || msg.type === 'room.config_updated') {
+    // No session (e.g. stale one just dropped): ignore background updates for old rooms.
+    if (!me.value) return;
+    if (msg.payload?.room) {
+      const wasStatus = room.value?.status;
+      const nextRoom = msg.payload.room as Room;
+      room.value = nextRoom;
+      if (nextRoom.status === 'in_progress' && wasStatus !== 'in_progress' && me.value) {
+        enterGameView(); refreshMatch();
+      }
+      if (nextRoom.status === 'in_progress' && view.value === 'lobby' && me.value) {
+        enterGameView(); refreshMatch();
+      }
+    }
+    return;
+  }
+  if (msg.type === 'match.state') {
+    if (!me.value) return;
     if (msg.payload?.room) room.value = msg.payload.room;
+    match.value = msg.payload.match ?? null;
+    // Match broadcasts update data only. They must not override explicit navigation
+    // (e.g. the player choosing Inicio while the server keeps broadcasting state).
+    // Enter the game automatically only while transitioning from the lobby.
+    if (match.value && view.value === 'lobby') enterGameView();
+    // New round started: reset local selections.
+    if (match.value?.round && match.value.round.roundIndex !== handRoundIndex.value && hand.value.length > 0) {
+      selectedCard.value = null; votedId.value = null; freeText.value = '';
+    }
+    return;
+  }
+  if (msg.type === 'match.hand') {
+    if (!me.value) return;
+    hand.value = Array.isArray(msg.payload?.hand) ? msg.payload.hand : [];
+    handRoundIndex.value = typeof msg.payload?.roundIndex === 'number' ? msg.payload.roundIndex : handRoundIndex.value;
+    return;
+  }
+  if (msg.type === 'match.deck_info') {
+    if (Array.isArray(msg.payload?.decks)) deckInfo.value = msg.payload.decks;
+    return;
   }
   if (msg.type === 'room.error' || msg.type === 'server.error') {
-    loading.value = false;
+    loading.value = false; actionLoading.value = false;
     error.value = msg.payload?.message ?? 'Error inesperado.';
     if (msg.payload?.code === 'SESSION_EXPIRED' || msg.payload?.code === 'INVALID_SESSION') {
-      clearSession(); room.value = null; view.value = 'home';
+      clearSession(); room.value = null; match.value = null; view.value = 'home';
     }
   }
 });
 
 async function ensureSocket() {
-  try { await socket.connect(); } catch { /* reconnect logic handles */ }
+  // Retry with backoff: a failed first connect (e.g. server starting up)
+  // must never leave the app bricked with no feedback and no retry.
+  let delayMs = 500;
+  for (;;) {
+    try {
+      await socket.connect();
+      connected.value = true;
+      return;
+    } catch {
+      connected.value = false;
+      await new Promise((r) => setTimeout(r, delayMs));
+      delayMs = Math.min(delayMs * 2, 8000);
+    }
+  }
 }
 
 onMounted(async () => {
   await ensureSocket();
+  clockTimer = window.setInterval(() => { now.value = Date.now(); }, 500);
   const saved = loadSession();
   if (saved?.roomCode && saved?.sessionToken) {
     me.value = saved;
@@ -58,102 +260,731 @@ onMounted(async () => {
     socket.send({ v: '1.0', type: 'room.reconnect', requestId: reqId(), payload: { roomCode: saved.roomCode, sessionToken: saved.sessionToken } });
   }
 });
+onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); });
+
+// Keep the create form within what the decks can actually deal. The server
+// re-validates at start with a clear error, but the UI must not offer
+// configurations that cannot start.
+watch([createMode, () => form.maxPlayers], () => {
+  requestDeckInfo();
+  if (form.handSize > maxHandSize.value) form.handSize = maxHandSize.value;
+  if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
+});
+watch(view, (v) => { if (v === 'create') requestDeckInfo(); });
 
 function createRoom() {
+  if (createMode.value === 'adult' && !createAdultConfirmed.value) {
+    error.value = 'Confirma que la partida es para mayores de 18.';
+    return;
+  }
+  // Clamp to what the decks can actually deal (server re-validates with a clear error).
+  if (form.handSize > maxHandSize.value) form.handSize = maxHandSize.value;
+  if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
   error.value = null; loading.value = true;
-  socket.send({ v: '1.0', type: 'room.create', requestId: reqId(), payload: { alias: form.alias, config: { maxPlayers: Number(form.maxPlayers), rounds: Number(form.rounds), answerSeconds: Number(form.answerSeconds), voteSeconds: Number(form.voteSeconds) } } });
+  socket.send({
+    v: '1.0', type: 'room.create', requestId: reqId(),
+    payload: {
+      alias: form.alias,
+      config: {
+        maxPlayers: Number(form.maxPlayers), rounds: Number(form.rounds), handSize: Number(form.handSize),
+        answerSeconds: Number(form.answerSeconds), voteSeconds: Number(form.voteSeconds),
+        mode: createMode.value, adultHostConfirmed: createMode.value === 'adult' ? true : false,
+      },
+    },
+  });
 }
 function joinRoom() {
   error.value = null; loading.value = true;
-  socket.send({ v: '1.0', type: 'room.join', requestId: reqId(), payload: { code: form.code.trim().toUpperCase(), alias: form.alias } });
+  socket.send({
+    v: '1.0', type: 'room.join', requestId: reqId(),
+    payload: { code: form.code.trim().toUpperCase(), alias: form.alias, adultAccepted: joinAdultAccepted.value },
+  });
+}
+function acceptAdultInLobby() {
+  if (!me.value) return;
+  socket.send({ v: '1.0', type: 'room.accept_adult', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  flashNotice('Aviso +18 aceptado.');
 }
 function leaveRoom() {
-  if (!me.value) return;
-  socket.send({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
-  clearSession(); room.value = null; view.value = 'home';
+  if (me.value) {
+    socket.send({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  }
+  // Detach this client from the current match completely. Any subsequent
+  // match broadcasts are data-only and cannot restore the previous screen.
+  clearSession();
+  room.value = null;
+  match.value = null;
+  hand.value = [];
+  handRoundIndex.value = -1;
+  selectedCard.value = null;
+  votedId.value = null;
+  freeText.value = '';
+  showAnswerForm.value = false;
+  view.value = 'home';
 }
-function copyCode() { if (room.value?.code) navigator.clipboard?.writeText(room.value.code); }
+function copyCode() {
+  if (!room.value) return;
+  const link = `${window.location.origin}${window.location.pathname}#/join/${room.value.code}`;
+  if (navigator.clipboard) navigator.clipboard.writeText(`${room.value.code} · ${link}`).catch(() => {});
+  flashNotice(`Código ${room.value.code} copiado. ¡Compártelo!`);
+}
+function startMatch() {
+  if (!me.value) return;
+  error.value = null; actionLoading.value = true;
+  socket.send({ v: '1.0', type: 'match.start', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  setTimeout(() => { actionLoading.value = false; }, 3000);
+}
+function sendAnswer() {
+  if (!me.value || !canSubmit.value) return;
+  error.value = null; actionLoading.value = true;
+  const fmt = round.value!.question.responseFormat;
+  if (fmt === 'free_text' || (fmt === 'hybrid' && !selectedCard.value)) {
+    socket.send({
+      v: '1.0', type: 'match.submit_answer', requestId: reqId(),
+      payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'free_text', text: freeText.value.trim() },
+    });
+  } else {
+    socket.send({
+      v: '1.0', type: 'match.submit_answer', requestId: reqId(),
+      payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'card', cardId: selectedCard.value },
+    });
+  }
+  setTimeout(() => { actionLoading.value = false; }, 3000);
+}
+function sendVote() {
+  if (!me.value || !votedId.value || iVoted.value) return;
+  error.value = null; actionLoading.value = true;
+  socket.send({
+    v: '1.0', type: 'match.cast_vote', requestId: reqId(),
+    payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, anonymousAnswerId: votedId.value },
+  });
+  setTimeout(() => { actionLoading.value = false; }, 3000);
+}
 </script>
 
 <template>
-  <main class="page">
-    <section class="card">
-      <p class="eyebrow">MVP foundation</p>
-      <h1>Party Card Game</h1>
-      <p class="lead">Salas privadas en tiempo real. Entra con código y alias.</p>
+  <div class="app" :data-mode="room?.config.mode ?? createMode">
+    <div class="bg-noise"></div>
+    <header class="topbar">
+      <button class="brand" @click="leaveRoom" aria-label="Ir al inicio">
+        <span class="brand-mark">C</span>
+        <span class="brand-name">CAOS <em>EN LA MESA</em></span>
+      </button>
+      <div class="top-status">
+        <span v-if="room" class="code-chip" :title="room.code">{{ room.code }}</span>
+        <span v-if="me && room" class="me-chip">{{ me.alias }}</span>
+      </div>
+    </header>
 
-      <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="error" class="banner error-banner" role="alert">{{ error }} <button class="link-btn" @click="error = null">cerrar</button></p>
+    <p v-else-if="!connected" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
+    <p v-if="notice" class="banner ok-banner" role="status">{{ notice }}</p>
 
-      <div v-if="view === 'home'" class="stack">
-        <button class="btn primary" @click="view = 'create'">Crear sala</button>
-        <button class="btn" @click="view = 'join'">Unirse a sala</button>
+    <!-- HOME -->
+    <main v-if="view === 'home'" class="screen home">
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">Juego de cartas para gente maravillosa y cuestionable</p>
+          <h1 class="display hero-title">Tus amigos tienen <span class="acid">la respuesta.</span><br />Tú tienes <span class="pink">el problema.</span></h1>
+          <p class="lede">Crea una sala, comparte el código y jugad en tiempo real: responded, votad en anónimo y que gane la peor idea.</p>
+          <div class="hero-actions">
+            <button class="cta full-mobile" @click="view = 'create'">Crear partida</button>
+            <div class="join-card">
+              <p class="join-title">¿Tienes código?</p>
+              <label class="field compact-field">
+                <span>Código de sala</span>
+                <input v-model="form.code" class="input code-input-full" placeholder="Ej: CAOS-42" maxlength="10" autocomplete="off" />
+              </label>
+              <label class="field compact-field">
+                <span>Tu alias</span>
+                <input v-model="form.alias" class="input" placeholder="Ej: La Tía del Tupper" maxlength="16" />
+              </label>
+              <label class="check small-check">
+                <input type="checkbox" v-model="joinAdultAccepted" />
+                <span>Acepto el aviso de contenido +18 (solo necesario en salas Adulto).</span>
+              </label>
+              <button class="cta ghost full-mobile" :disabled="!form.code.trim() || !form.alias.trim()" @click="view = 'join'; joinRoom()">Unirse a la partida</button>
+            </div>
+          </div>
+        </div>
+        <div class="hero-cards" aria-hidden="true">
+          <div class="float-card question-float">
+            <span class="card-label">PREGUNTA</span>
+            <p>¿Qué llevó ____ a la cena familiar para arreglarlo todo?</p>
+          </div>
+          <div class="float-card answer-float a1">
+            <span class="card-label dark">RESPUESTA</span>
+            <p>Un tupper misterioso del fondo de la nevera.</p>
+          </div>
+          <div class="sticker">3-10 jugadores</div>
+          <div class="sticker sticker2">en tiempo real</div>
+        </div>
+      </section>
+      <section class="how">
+        <div class="how-step"><span class="how-n">1</span><h3>Crea o únete</h3><p>Una sala privada con código. Sin registro.</p></div>
+        <div class="how-step"><span class="how-n">2</span><h3>Responde</h3><p>Elige carta o escribe tu barbaridad. El reloj no espera.</p></div>
+        <div class="how-step"><span class="how-n">3</span><h3>Vota y gana</h3><p>Voto anónimo, puntos y drama. +3 a la ganadora.</p></div>
+      </section>
+    </main>
+
+    <!-- CREATE -->
+    <main v-else-if="view === 'create'" class="screen create">
+      <button class="back" @click="view = 'home'">← Volver</button>
+      <div class="section-head narrow">
+        <p class="eyebrow">Nueva partida</p>
+        <h1 class="display">Monta la <span class="acid">mesa.</span></h1>
+      </div>
+      <div class="create-layout">
+        <div class="panel">
+          <label class="field">
+            <span>Tu alias (anfitrión)</span>
+            <input v-model="form.alias" class="input" maxlength="16" placeholder="Ej: La Tía del Tupper" />
+          </label>
+          <div class="field">
+            <span>Modo de juego</span>
+            <div class="mode-cards">
+              <button class="mode-card" :class="{ selected: createMode === 'familiar' }" @click="createMode = 'familiar'">
+                <span class="mode-emoji">🧸</span><strong>Familiar</strong><small>Absurdo para todos los públicos.</small>
+              </button>
+              <button class="mode-card adult" :class="{ selected: createMode === 'adult' }" @click="createMode = 'adult'">
+                <span class="mode-emoji">🔞</span><strong>Adulto +18</strong><small>Humor picante. Solo mayores.</small>
+              </button>
+              <button class="mode-card chaos" :class="{ selected: createMode === 'chaos' }" @click="createMode = 'chaos'">
+                <span class="mode-emoji">🌀</span><strong>Caos</strong><small>Reglas raras, risas peores.</small>
+              </button>
+            </div>
+          </div>
+          <div v-if="createMode === 'adult'" class="adult-warning">
+            <strong>🔞 Modo Adulto (+18)</strong>
+            <p>Solo para personas mayores de 18 años. Cada participante deberá aceptar el aviso antes de jugar.</p>
+            <label class="check"><input type="checkbox" v-model="createAdultConfirmed" /> <span>Confirmo que esta partida es para mayores de 18.</span></label>
+          </div>
+          <div class="sliders">
+            <p class="muted-note deck-hint" v-if="deckForMode">Mazo {{ { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' }[createMode] }}: {{ deckForMode.answers }} respuestas · {{ deckForMode.questions }} preguntas. Los límites se ajustan a lo que el mazo puede repartir.</p>
+            <p class="muted-note deck-hint" v-else>Cargando tamaño del mazo…</p>
+            <label class="field">
+              <div class="field-row"><span>Máx. jugadores</span><strong class="value">{{ form.maxPlayers }}</strong></div>
+              <input type="range" min="2" max="10" v-model.number="form.maxPlayers" class="range" />
+            </label>
+            <label class="field">
+              <div class="field-row"><span>Rondas</span><strong class="value">{{ form.rounds }}</strong></div>
+              <input type="range" min="1" :max="maxRounds" v-model.number="form.rounds" class="range" />
+            </label>
+            <label class="field">
+              <div class="field-row"><span>Cartas por jugador</span><strong class="value">{{ form.handSize }}</strong></div>
+              <input type="range" min="3" :max="maxHandSize" v-model.number="form.handSize" class="range" />
+              <div class="range-hints"><span>3</span><span>máx. {{ maxHandSize }} según mazo</span></div>
+            </label>
+            <label class="field">
+              <div class="field-row"><span>Tiempo para responder</span><strong class="value">{{ form.answerSeconds }}s</strong></div>
+              <input type="range" min="15" max="90" step="5" v-model.number="form.answerSeconds" class="range" />
+            </label>
+            <label class="field">
+              <div class="field-row"><span>Tiempo para votar</span><strong class="value">{{ form.voteSeconds }}s</strong></div>
+              <input type="range" min="10" max="45" step="5" v-model.number="form.voteSeconds" class="range" />
+            </label>
+          </div>
+          <button class="cta big full-mobile" :disabled="loading || !form.alias.trim()" @click="createRoom">
+            {{ loading ? 'Creando sala…' : 'Crear sala' }}
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- JOIN (confirm step) -->
+    <main v-else-if="view === 'join'" class="screen create">
+      <button class="back" @click="view = 'home'">← Volver</button>
+      <div class="section-head narrow">
+        <p class="eyebrow">Unirse</p>
+        <h1 class="display">Entrando…</h1>
+        <p class="lede">Conectando con la sala {{ form.code.toUpperCase() }}.</p>
+      </div>
+      <div class="panel"><p class="muted-note">Si la sala es de modo Adulto, tu aceptación +18 ya viaja con la solicitud.</p>
+        <button class="cta ghost" @click="view = 'home'">Cancelar</button>
+      </div>
+    </main>
+
+    <!-- LOBBY -->
+    <main v-else-if="view === 'lobby' && room" class="screen lobby">
+      <div class="lobby-head">
+        <div>
+          <p class="eyebrow">Sala lista para el desastre</p>
+          <h1 class="display">El lobby.</h1>
+          <p class="lede">Comparte el código. Cuando haya al menos 2 personas, {{ isHost ? 'pulsa empezar' : 'el anfitrión puede empezar' }}.</p>
+        </div>
+        <div class="code-box">
+          <span class="code-label">CÓDIGO DE SALA</span>
+          <div class="code-row">
+            <strong class="code">{{ room.code }}</strong>
+            <button class="copy-btn" @click="copyCode">Copiar</button>
+          </div>
+          <p class="code-hint">Se copia también el enlace de invitación.</p>
+        </div>
+      </div>
+      <div v-if="room.config.mode === 'adult'" class="adult-warning">
+        <strong>🔞 Sala Adulto (+18)</strong>
+        <p>Contenido para mayores de 18. Tu aceptación queda registrada al entrar.</p>
+        <button v-if="me && !room.players.find((p) => p.id === me!.playerId)?.adultAccepted" class="cta ghost" @click="acceptAdultInLobby">Aceptar aviso +18</button>
+      </div>
+      <div class="lobby-layout">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Jugadores <span class="count">{{ connectedPlayers.length }}/{{ room.config.maxPlayers }}</span></h2>
+            <span class="live-dot">en vivo</span>
+          </div>
+          <div class="players">
+            <div v-for="p in room.players" :key="p.id" class="player-row" :class="{ offline: p.connectionStatus !== 'connected', you: p.id === me?.playerId }">
+              <div class="avatar">{{ p.alias.slice(0, 2).toUpperCase() }}</div>
+              <div class="player-meta">
+                <strong>{{ p.alias }} <span v-if="p.id === me?.playerId" class="you-tag">(tú)</span></strong>
+                <small>{{ p.connectionStatus === 'connected' ? 'En la sala' : 'Reconectando…' }}</small>
+              </div>
+              <div class="player-tags">
+                <span v-if="p.isHost" class="tag host">ANFITRIÓN</span>
+                <span v-if="room.config.mode === 'adult'" class="tag" :class="p.adultAccepted ? 'on' : 'off'">{{ p.adultAccepted ? '+18 ✓' : '+18 …' }}</span>
+                <span class="tag" :class="p.connectionStatus === 'connected' ? 'on' : 'off'">{{ p.connectionStatus === 'connected' ? 'ONLINE' : 'OFF' }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="panel side-panel">
+          <p class="eyebrow">Reglas de esta partida</p>
+          <div class="rules">
+            <div class="rule"><span>{{ room.config.mode === 'adult' ? '🔞' : room.config.mode === 'chaos' ? '🌀' : '🧸' }}</span><div><strong>Modo {{ modeLabel }}</strong></div></div>
+            <div class="rule"><span>🎯</span><div><strong>{{ room.config.rounds }} rondas · {{ room.config.handSize }} cartas</strong></div></div>
+            <div class="rule"><span>⏱️</span><div><strong>{{ room.config.answerSeconds }}s / {{ room.config.voteSeconds }}s</strong><small>Responder / votar.</small></div></div>
+            <div class="rule"><span>🕶️</span><div><strong>Voto anónimo</strong><small>Sin auto-votos ni duplicados (el servidor los rechaza).</small></div></div>
+          </div>
+          <div class="lobby-cta-wrap">
+            <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading || connectedPlayers.length < 2" @click="startMatch">
+              {{ connectedPlayers.length < 2 ? 'Faltan jugadores (mín. 2)' : actionLoading ? 'Empezando…' : 'Empezar partida' }}
+            </button>
+            <p v-else class="muted-note">Esperando a que el anfitrión inicie la partida…</p>
+            <button class="cta ghost big full-mobile" @click="leaveRoom">Salir de la sala</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- GAME -->
+    <main v-else-if="view === 'game' && room && match" class="screen round">
+      <div class="phase-top compact-top">
+        <div class="phase-meta">
+          <span class="pill">RONDA {{ match.currentRoundIndex + 1 }}/{{ match.config.rounds }}</span>
+          <span class="pill mode-pill-sm">{{ modeLabel }}</span>
+          <span v-if="match.status === 'finished'" class="pill">FINAL</span>
+        </div>
+        <div v-if="phase === 'collecting_responses'" class="timer">
+          <span class="timer-label">RESPONDE</span>
+          <strong>{{ formatCountdown(responseRemainingMs) }}</strong>
+        </div>
+        <div v-else-if="phase === 'voting'" class="timer urgent">
+          <span class="timer-label">VOTA</span>
+          <strong>{{ formatCountdown(voteRemainingMs) }}</strong>
+        </div>
+        <div v-else class="timer done"><span class="timer-label">FASE</span><strong>{{ phase === 'results' ? '🏁' : '…' }}</strong></div>
       </div>
 
-      <form v-else-if="view === 'create'" class="stack" @submit.prevent="createRoom">
-        <label>Alias <input v-model="form.alias" maxlength="20" required placeholder="Tu alias" /></label>
-        <label>Máx. jugadores <input v-model.number="form.maxPlayers" type="number" min="3" max="10" /></label>
-        <label>Rondas <input v-model.number="form.rounds" type="number" min="1" max="30" /></label>
-        <label>Tiempo respuesta (s) <input v-model.number="form.answerSeconds" type="number" min="15" max="180" /></label>
-        <label>Tiempo votación (s) <input v-model.number="form.voteSeconds" type="number" min="10" max="120" /></label>
-        <button class="btn primary" :disabled="loading" type="submit">{{ loading ? 'Creando...' : 'Crear sala' }}</button>
-        <button class="btn ghost" type="button" @click="view='home'">Volver</button>
-      </form>
-
-      <form v-else-if="view === 'join'" class="stack" @submit.prevent="joinRoom">
-        <label>Código de sala <input v-model="form.code" maxlength="10" required placeholder="ABC123" /></label>
-        <label>Alias <input v-model="form.alias" maxlength="20" required placeholder="Tu alias" /></label>
-        <button class="btn primary" :disabled="loading" type="submit">{{ loading ? 'Entrando...' : 'Entrar' }}</button>
-        <button class="btn ghost" type="button" @click="view='home'">Volver</button>
-      </form>
-
-      <div v-else-if="view === 'lobby' && room" class="stack">
-        <div class="room-code">
-          <span>Código: <strong>{{ room.code }}</strong></span>
-          <button class="btn small" type="button" @click="copyCode">Copiar</button>
+      <!-- FINISHED -->
+      <template v-if="match.status === 'finished'">
+        <div class="winner-stage">
+          <p class="eyebrow">Partida terminada</p>
+          <h1 class="display winner-title">🏆 {{ joinNames(matchWinners.map((w) => w.alias)) }}</h1>
+          <p class="lede">{{ matchWinners.length > 1 ? 'Empate en lo más alto. Precioso.' : 'Se lleva la corona del caos.' }} {{ matchWinners[0]?.score }} puntos.</p>
         </div>
-        <p class="meta">Estado: {{ room.status }} · Jugadores: {{ room.players.length }}/{{ room.config.maxPlayers }}</p>
-        <ul class="players">
-          <li v-for="p in room.players" :key="p.id">
-            <span>{{ p.alias }} <small v-if="p.isHost">(anfitrión)</small> <small v-if="p.id === me?.playerId">(tú)</small></span>
-            <span class="badge" :class="p.connectionStatus">{{ p.connectionStatus === 'connected' ? 'conectado' : 'desconectado' }}</span>
-          </li>
-        </ul>
-        <div class="config">
-          <p><strong>Config:</strong> {{ room.config.rounds }} rondas · {{ room.config.answerSeconds }}s respuesta · {{ room.config.voteSeconds }}s voto · modo {{ room.config.mode }}</p>
+        <div class="panel leaderboard">
+          <div class="panel-head"><h2>Clasificación final</h2></div>
+          <div class="score-list">
+            <div v-for="(p, i) in leaderboard" :key="p.playerId" class="score-row" :class="{ top: i === 0, you: p.you }">
+              <span class="rank">#{{ i + 1 }}</span>
+              <strong class="score-name">{{ p.alias }}</strong>
+              <span class="score-pts">{{ p.score }} pts</span>
+            </div>
+          </div>
         </div>
-        <p class="meta">Esperando a que el anfitrión inicie la partida (disponible en una fase posterior).</p>
-        <button class="btn danger" type="button" @click="leaveRoom">Salir de la sala</button>
-      </div>
+        <div class="action-row">
+          <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
+        </div>
+        <p class="muted-note">Revancha con la misma sala: pendiente (de momento crea una sala nueva).</p>
+      </template>
 
-      <p class="meta foot">WS: {{ appConfig.wsUrl }}</p>
-    </section>
-  </main>
+      <!-- RESPOND -->
+      <template v-else-if="round && (phase === 'collecting_responses' || phase === 'responses_closed')">
+        <div class="question-stage">
+          <div class="question-card">
+            <span class="card-label">PREGUNTA</span>
+            <p class="question-text">{{ round.question.text }}</p>
+            <div class="question-foot">
+              <span v-if="round.question.responseFormat === 'hybrid'">Carta o texto libre</span>
+            <span v-else-if="round.question.responseFormat === 'free_text'">Solo texto libre</span>
+            <span v-else>Elige una carta</span>
+              <span class="answers-count">{{ round.submittedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }} listas</span>
+            </div>
+          </div>
+        </div>
+        <section v-if="!iSubmitted" class="answer-area">
+          <div class="area-head row-head">
+            <div>
+              <h2>Tu jugada</h2>
+              <p v-if="round.question.responseFormat === 'cards'">Desliza y toca una carta. La mala idea correcta está ahí.</p>
+              <p v-else-if="round.question.responseFormat === 'free_text'">Esta pregunta es de texto libre: no hay cartas, escribe tu barbaridad.</p>
+              <p v-else>Elige una carta de tu mano o escribe la tuya.</p>
+            </div>
+            <span class="swipe-hint" aria-hidden="true" v-if="round.question.responseFormat !== 'free_text'">desliza →</span>
+          </div>
+          <div v-if="round.question.responseFormat !== 'free_text'" class="hand">
+            <button v-for="(card, i) in hand" :key="card.id" class="answer-card"
+              :class="{ selected: selectedCard === card.id }"
+              @click="selectedCard = card.id">
+              <div class="card-top-row">
+                <span class="card-label dark">RESPUESTA {{ i + 1 }}</span>
+                <span v-if="selectedCard === card.id" class="pick-mark">ELEGIDA</span>
+              </div>
+              <p>{{ card.text }}</p>
+            </button>
+          </div>
+          <p v-if="round.question.responseFormat !== 'free_text' && hand.length === 0" class="muted-note">{{ round.question.responseFormat === 'cards' ? 'No te quedan cartas en mano: esta ronda no puedes responder.' : 'Sin cartas en mano: usa texto libre o espera a la próxima ronda.' }}</p>
+          <div v-if="round.question.responseFormat !== 'cards'" class="free-text">
+            <label class="field">
+              <span>O escribe la tuya ({{ round.question.responseFormat === 'hybrid' ? 'híbrido: carta o texto' : 'libre' }})</span>
+              <textarea v-model="freeText" class="input textarea" maxlength="280" placeholder="Escribe algo ingenioso… o terrible." />
+              <small class="char-count">{{ freeText.trim().length }}/280</small>
+            </label>
+          </div>
+        </section>
+        <section v-else class="answer-area">
+          <p class="sent-msg">✅ Respuesta enviada. Ahora finge tranquilidad. ({{ round.submittedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }})</p>
+        </section>
+        <div class="sticky-action">
+          <div class="sticky-action-inner">
+            <div class="sticky-summary">
+              <span class="sticky-label">{{ iSubmitted ? 'Enviada' : 'Tu elección' }}</span>
+              <strong class="sticky-text">{{ iSubmitted ? 'Esperando al resto…' : selectedCard ? (hand.find((c) => c.id === selectedCard)?.text ?? '') : freeText.trim() ? 'Texto libre listo' : 'Toca una carta o escribe' }}</strong>
+            </div>
+            <button v-if="!iSubmitted" class="cta big action-btn" :disabled="!canSubmit || actionLoading" @click="sendAnswer">{{ actionLoading ? 'Enviando…' : 'Enviar respuesta' }}</button>
+          </div>
+        </div>
+      </template>
+
+      <!-- VOTING -->
+      <template v-else-if="round && (phase === 'voting' || phase === 'votes_closed')">
+        <div class="section-head narrow center compact-head">
+          <h1 class="display small">¿Cuál merece <span class="pink">la gloria?</span></h1>
+          <p class="lede">Voto anónimo: nadie sabe quién escribió qué. Tu propia respuesta será rechazada por el servidor.</p>
+        </div>
+        <div class="vote-grid">
+          <button v-for="(ans, i) in round.revealedAnswers" :key="ans.anonymousId" class="vote-card"
+            :class="{ selected: votedId === ans.anonymousId }"
+            :disabled="iVoted"
+            @click="!iVoted && (votedId = ans.anonymousId)">
+            <div class="vote-card-top">
+              <span class="card-label dark">RESPUESTA {{ String.fromCharCode(65 + i) }}</span>
+              <span v-if="votedId === ans.anonymousId" class="pick-mark">TU VOTO</span>
+            </div>
+            <p>{{ ans.text }}</p>
+            <div class="vote-card-foot"><span class="vote-count">{{ round.voteCountsByAnonymousId[ans.anonymousId] ?? 0 }} votos</span></div>
+          </button>
+        </div>
+        <p v-if="round.revealedAnswers.length === 0" class="muted-note">Nadie respondió esta ronda. Pasamos a resultados…</p>
+        <div class="sticky-action">
+          <div class="sticky-action-inner">
+            <div class="sticky-summary">
+              <span class="sticky-label"><strong>{{ round.votedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }}</strong> han votado</span>
+              <strong class="sticky-text">{{ iVoted ? 'Voto registrado' : votedId ? 'Voto listo para confirmar' : 'Elige una respuesta' }}</strong>
+            </div>
+            <button v-if="!iVoted" class="cta big action-btn" :disabled="!votedId || actionLoading" @click="sendVote">{{ actionLoading ? 'Votando…' : votedId ? 'Confirmar voto' : 'Elige una respuesta' }}</button>
+          </div>
+        </div>
+      </template>
+
+      <!-- RESULTS -->
+      <template v-else-if="round && phase === 'results' && round.result">
+        <div class="winner-stage">
+          <p class="eyebrow">La más votada · ronda {{ match.currentRoundIndex + 1 }}</p>
+          <h1 class="display winner-title" v-if="roundWinners.length"><span class="acid">Punto para</span> {{ joinNames(roundWinners.map((w) => w.alias)) }}</h1>
+          <h1 class="display winner-title" v-else><span class="acid">Nadie</span> se la lleva</h1>
+          <div class="winner-card-wrap">
+            <div class="confetti" aria-hidden="true">
+              <span v-for="n in 12" :key="n" class="confetti-piece" :style="{ left: (n * 8) + '%', animationDelay: (n * 0.08) + 's', background: ['#D7FF5F', '#FF5CA8', '#7A5CFF', '#FFB020', '#4BE3C2'][n % 5] }"></span>
+            </div>
+            <div v-for="w in winningTexts" :key="w.anonymousId" class="winner-card">
+              <span class="card-label">RESPUESTA GANADORA · {{ w.votes }} votos</span>
+              <p>{{ w.text }}</p>
+            </div>
+          </div>
+          <div class="winner-meta-row">
+            <span v-for="w in roundWinners" :key="w.id" class="points-badge">+{{ w.points }} · {{ w.alias }}</span>
+          </div>
+        </div>
+        <div class="results-bottom">
+          <div class="panel leaderboard">
+            <div class="panel-head"><h2>Clasificación</h2><span class="muted-note">Ronda {{ match.currentRoundIndex + 1 }} de {{ match.config.rounds }}</span></div>
+            <div class="score-list">
+              <div v-for="(p, i) in leaderboard" :key="p.playerId" class="score-row" :class="{ top: i === 0, you: p.you }">
+                <span class="rank">#{{ i + 1 }}</span>
+                <div class="score-name-wrap">
+                  <strong class="score-name">{{ p.alias }}</strong>
+                  <div class="score-bar-wrap"><div class="score-bar" :style="{ width: Math.max(8, p.score * 10) + '%' }"></div></div>
+                </div>
+                <span class="score-pts">{{ p.score }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="panel next-panel">
+            <p class="eyebrow">Siguiente</p>
+            <h3>{{ match.currentRoundIndex + 1 >= match.config.rounds ? 'Final de la partida' : `Ronda ${match.currentRoundIndex + 2} de ${match.config.rounds}` }}</h3>
+            <p class="muted-note">La ronda avanza sola en unos segundos. Si alguien se cae, la partida sigue.</p>
+          </div>
+        </div>
+      </template>
+    </main>
+
+    <footer class="footer">
+      <span>Caos en la Mesa · {{ room ? `sala ${room.code} · ${modeLabel}` : 'salas privadas en tiempo real' }}</span>
+      <button class="navpill subtle-pill" @click="leaveRoom">Inicio</button>
+    </footer>
+  </div>
 </template>
 
 <style scoped>
-.page{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px 16px;background:radial-gradient(circle at top,#374151 0%,#111827 55%)}
-.card{width:100%;max-width:560px;background:rgba(17,24,39,.95);border:1px solid #374151;border-radius:20px;padding:24px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
-.eyebrow{margin:0 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#9ca3af}
-h1{margin:0;font-size:2rem;line-height:1.1}
-.lead{margin:12px 0 20px;color:#d1d5db}
-.stack{display:flex;flex-direction:column;gap:12px}
-label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:#d1d5db}
-input{min-height:48px;border-radius:10px;border:1px solid #4b5563;background:#111827;color:#f9fafb;padding:10px 12px;font:inherit}
-.btn{min-height:48px;border:0;border-radius:12px;padding:12px 16px;background:#374151;color:#f9fafb;font:inherit;font-weight:700;cursor:pointer}
-.btn.primary{background:#f59e0b;color:#111827}
-.btn.ghost{background:transparent;border:1px solid #4b5563}
-.btn.danger{background:#7f1d1d}
-.btn.small{min-height:36px;padding:6px 10px;width:auto}
-.btn:disabled{opacity:.7}
-.error{background:#7f1d1d;color:#fecaca;padding:10px 12px;border-radius:10px;margin:0 0 12px}
-.room-code{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#1f2937;padding:12px;border-radius:10px}
-.players{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.players li{display:flex;justify-content:space-between;gap:12px;padding:10px 12px;background:#1f2937;border-radius:10px}
-.badge{font-size:12px;padding:4px 8px;border-radius:999px;background:#374151}
-.badge.connected{background:#065f46;color:#d1fae5}
-.badge.disconnected{background:#7c2d12;color:#ffedd5}
-.meta{color:#9ca3af;font-size:13px;margin:0}
-.config{background:#1f2937;padding:12px;border-radius:10px}
-.foot{margin-top:16px;font-size:11px;word-break:break-all}
-@media (min-width:768px){.card{padding:32px}h1{font-size:2.5rem}}
+.app {
+  --bg: #121018;
+  --surface: #1f1b2b;
+  --surface2: #2a2540;
+  --ink: #f6f2e8;
+  --muted: #b8b2c9;
+  --acid: #d7ff5f;
+  --pink: #ff5ca8;
+  --violet: #7a5cff;
+  --orange: #ffb020;
+  --line: rgba(255, 255, 255, 0.1);
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'DM Sans', system-ui, sans-serif;
+  position: relative;
+  overflow-x: hidden;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.bg-noise { position: fixed; inset: 0; background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size: 18px 18px; pointer-events: none; opacity: .5; }
+.topbar { position: sticky; top: 0; z-index: 30; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; padding-top: calc(12px + env(safe-area-inset-top)); background: rgba(18,16,24,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: inherit; padding: 0; cursor: pointer; min-height: 44px; }
+.brand-mark { width: 36px; height: 36px; border-radius: 10px; background: var(--acid); color: #121018; display: grid; place-items: center; font-weight: 800; font-size: 22px; transform: rotate(-6deg); box-shadow: 4px 4px 0 rgba(255,92,168,.6); font-family: 'Bricolage Grotesque', sans-serif; }
+.brand-name { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1rem; letter-spacing: .02em; line-height: 1; }
+.brand-name em { font-style: normal; color: var(--acid); }
+.top-status { display: flex; gap: 8px; align-items: center; }
+.code-chip { background: rgba(215,255,95,.12); color: var(--acid); border: 1px solid rgba(215,255,95,.35); padding: 8px 12px; border-radius: 999px; font-weight: 800; font-size: .8rem; letter-spacing: .06em; }
+.me-chip { color: var(--muted); font-weight: 700; font-size: .85rem; }
+.banner { position: relative; z-index: 2; margin: 12px auto 0; max-width: 1180px; padding: 12px 16px; border-radius: 14px; font-weight: 600; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.error-banner { background: rgba(255,92,168,.12); border: 1px solid rgba(255,92,168,.4); }
+.warn-banner { background: rgba(255,176,32,.1); border: 1px solid rgba(255,176,32,.4); }
+.ok-banner { background: rgba(215,255,95,.1); border: 1px solid rgba(215,255,95,.35); }
+.link-btn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+.screen { position: relative; z-index: 1; padding: 20px 16px 40px; max-width: 1180px; margin: 0 auto; width: 100%; }
+.eyebrow { color: var(--acid); font-weight: 700; text-transform: uppercase; letter-spacing: .14em; font-size: .74rem; margin: 0 0 10px; }
+.display { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; line-height: .95; letter-spacing: -.03em; font-size: clamp(2.2rem, 9vw, 5.2rem); margin: 0; }
+.display.small { font-size: clamp(1.9rem, 7vw, 3.6rem); }
+.acid { color: var(--acid); }
+.pink { color: var(--pink); }
+.lede { color: var(--muted); font-size: 1rem; line-height: 1.6; max-width: 640px; margin: 16px 0 0; }
+.section-head { margin: 16px 0 24px; }
+.section-head.narrow { max-width: 700px; }
+.section-head.center { text-align: center; margin-left: auto; margin-right: auto; }
+.section-head.center .lede { margin-left: auto; margin-right: auto; }
+.compact-head { margin: 10px 0 16px; }
+.cta { background: var(--acid); color: #121018; border: 0; padding: 14px 22px; border-radius: 14px; font-weight: 800; font-size: 1rem; cursor: pointer; min-height: 52px; box-shadow: 5px 5px 0 rgba(255,92,168,.55); transition: transform .12s, box-shadow .12s; font-family: 'Bricolage Grotesque', sans-serif; display: inline-flex; align-items: center; justify-content: center; text-align: center; }
+.cta:hover:not(:disabled) { transform: translate(-2px,-2px); box-shadow: 7px 7px 0 rgba(255,92,168,.55); }
+.cta:active:not(:disabled) { transform: translate(1px,1px); box-shadow: 2px 2px 0 rgba(255,92,168,.55); }
+.cta:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+.cta.ghost { background: transparent; color: var(--ink); border: 2px solid rgba(255,255,255,.25); box-shadow: none; }
+.cta.big { width: 100%; }
+.full-mobile { width: 100%; }
+.input { background: #14121c; color: var(--ink); border: 2px solid rgba(255,255,255,.14); border-radius: 14px; padding: 14px 16px; font: inherit; font-size: 16px; min-height: 52px; width: 100%; }
+.input:focus { outline: none; border-color: var(--acid); box-shadow: 0 0 0 4px rgba(215,255,95,.12); }
+.code-input-full { text-transform: uppercase; font-weight: 800; letter-spacing: .08em; }
+.back { background: none; border: 0; color: var(--muted); font-weight: 700; padding: 10px 0; cursor: pointer; min-height: 44px; font-size: .95rem; }
+.back:hover { color: var(--ink); }
+.navpill { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 10px 14px; border-radius: 999px; font-weight: 700; font-size: .85rem; cursor: pointer; min-height: 44px; }
+.navpill:hover { color: var(--ink); }
+.hero { display: grid; gap: 28px; padding: 10px 0; align-items: start; }
+.hero-actions { display: flex; flex-direction: column; gap: 16px; margin-top: 24px; align-items: stretch; }
+.join-card { background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 22px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+.join-title { margin: 0; font-weight: 800; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.2rem; }
+.compact-field { margin-bottom: 0; gap: 8px; }
+.field { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; }
+.field span { font-weight: 700; color: #e9e4f5; font-size: .95rem; }
+.small-check { font-size: .88rem; }
+.check { display: flex; gap: 12px; align-items: flex-start; font-weight: 600; line-height: 1.45; }
+.check input { width: 22px; height: 22px; margin-top: 2px; accent-color: var(--pink); flex-shrink: 0; }
+.hero-cards { position: relative; min-height: 340px; display: none; }
+.float-card { position: absolute; border-radius: 22px; padding: 22px; box-shadow: 0 18px 40px rgba(0,0,0,.35); }
+.question-float { background: var(--acid); color: #121018; width: min(340px, 90%); left: 0; top: 10px; transform: rotate(-3deg); z-index: 2; }
+.question-float p { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.7rem; font-weight: 800; line-height: 1.1; margin: 10px 0 0; }
+.answer-float { background: var(--surface2); border: 2px solid rgba(255,255,255,.14); width: min(280px, 75%); right: 10px; top: 40px; transform: rotate(5deg); z-index: 3; }
+.answer-float p { font-size: 1.05rem; font-weight: 700; line-height: 1.35; margin: 10px 0 0; }
+.card-label { font-size: .68rem; font-weight: 800; letter-spacing: .16em; color: #4a5a10; display: block; }
+.card-label.dark { color: var(--pink); }
+.sticker { position: absolute; left: 20px; bottom: 30px; background: var(--pink); color: #121018; padding: 10px 16px; border-radius: 999px; font-weight: 800; transform: rotate(-8deg); }
+.sticker2 { left: auto; right: 0; top: 0; bottom: auto; background: var(--violet); color: white; transform: rotate(10deg); }
+.how { display: grid; gap: 8px; margin-top: 20px; padding-top: 24px; border-top: 1px solid var(--line); }
+.how-step { padding: 14px 0; }
+.how-n { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: rgba(215,255,95,.12); color: var(--acid); font-weight: 800; margin-bottom: 10px; }
+.how-step h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; margin: 0 0 6px; }
+.how-step p { color: var(--muted); margin: 0; line-height: 1.6; }
+.create-layout { display: grid; gap: 20px; }
+.panel { background: rgba(31,27,43,.72); border: 1px solid var(--line); border-radius: 28px; padding: 20px; }
+.field-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.value { color: var(--acid); font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; }
+.range { width: 100%; accent-color: var(--acid); min-height: 44px; cursor: pointer; }
+.range-hints { display: flex; justify-content: space-between; color: var(--muted); font-size: .75rem; margin-top: -4px; }
+.deck-hint { margin: 0 0 16px; }
+.mode-cards { display: grid; gap: 12px; grid-template-columns: 1fr; }
+.mode-card { background: #171420; border: 2px solid rgba(255,255,255,.1); color: var(--ink); padding: 16px; border-radius: 18px; text-align: left; cursor: pointer; min-height: 72px; }
+.mode-card strong { display: block; font-size: 1.05rem; margin: 0 0 4px; font-family: 'Bricolage Grotesque', sans-serif; }
+.mode-card small { color: var(--muted); line-height: 1.45; display: block; font-size: .88rem; }
+.mode-card.selected { border-color: var(--acid); background: rgba(215,255,95,.06); box-shadow: inset 0 0 0 1px var(--acid); }
+.mode-card.adult.selected { border-color: var(--pink); box-shadow: inset 0 0 0 1px var(--pink); background: rgba(255,92,168,.06); }
+.mode-card.chaos.selected { border-color: var(--violet); box-shadow: inset 0 0 0 1px var(--violet); background: rgba(122,92,255,.08); }
+.mode-emoji { font-size: 1.6rem; }
+.adult-warning { background: rgba(255,92,168,.08); border: 1px solid rgba(255,92,168,.35); border-radius: 18px; padding: 16px; margin-bottom: 20px; }
+.adult-warning p { color: var(--muted); margin: 8px 0 12px; line-height: 1.5; }
+.lobby-head { display: grid; gap: 20px; margin: 10px 0 24px; align-items: end; }
+.code-box { background: var(--acid); color: #121018; padding: 20px; border-radius: 24px; transform: rotate(-1deg); box-shadow: 8px 8px 0 rgba(255,92,168,.45); max-width: 100%; }
+.code-label { font-size: .72rem; font-weight: 800; letter-spacing: .16em; }
+.code-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-top: 8px; flex-wrap: wrap; }
+.code { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(2rem, 10vw, 3.4rem); line-height: 1; }
+.copy-btn { background: #121018; color: var(--acid); border: 0; padding: 12px 16px; border-radius: 12px; font-weight: 800; cursor: pointer; min-height: 48px; min-width: 96px; }
+.code-hint { margin: 12px 0 0; font-size: .82rem; font-weight: 600; opacity: .75; }
+.lobby-layout { display: grid; gap: 20px; }
+.panel-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+.panel-head h2 { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.6rem; }
+.count { color: var(--muted); font-size: 1rem; }
+.live-dot { color: var(--acid); font-weight: 700; font-size: .85rem; }
+.live-dot::before { content: ''; display: inline-block; width: 8px; height: 8px; background: var(--acid); border-radius: 50%; margin-right: 8px; box-shadow: 0 0 0 4px rgba(215,255,95,.15); vertical-align: middle; }
+.players { display: flex; flex-direction: column; gap: 10px; }
+.player-row { display: flex; align-items: center; gap: 12px; padding: 14px; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.06); border-radius: 18px; min-width: 0; }
+.player-row.you { border-color: rgba(215,255,95,.25); background: rgba(215,255,95,.04); }
+.player-row.offline { opacity: .6; }
+.avatar { width: 46px; height: 46px; border-radius: 16px; display: grid; place-items: center; font-size: 1rem; font-weight: 800; flex-shrink: 0; background: var(--surface2); color: var(--acid); font-family: 'Bricolage Grotesque', sans-serif; }
+.player-meta { flex: 1; min-width: 0; }
+.player-meta strong { display: block; font-size: .98rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-meta small { color: var(--muted); font-size: .83rem; }
+.you-tag { color: var(--acid); }
+.player-tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.tag { font-size: .62rem; font-weight: 800; letter-spacing: .06em; padding: 7px 9px; border-radius: 999px; background: rgba(255,255,255,.06); color: var(--muted); white-space: nowrap; }
+.tag.host { background: rgba(255,176,32,.16); color: var(--orange); }
+.tag.on { background: rgba(215,255,95,.1); color: var(--acid); }
+.rules { display: flex; flex-direction: column; gap: 0; margin: 16px 0 22px; }
+.rule { display: flex; gap: 14px; align-items: flex-start; padding: 14px 0; border-bottom: 1px dashed rgba(255,255,255,.1); }
+.rule:last-child { border-bottom: 0; }
+.rule span { font-size: 1.3rem; line-height: 1; margin-top: 2px; }
+.rule strong { display: block; margin-bottom: 3px; }
+.rule small { color: var(--muted); line-height: 1.45; }
+.lobby-cta-wrap { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
+.muted-note { color: var(--muted); font-size: .86rem; line-height: 1.55; margin: 14px 0 0; }
+.phase-top { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+.compact-top { align-items: center; }
+.phase-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.pill { background: rgba(255,255,255,.06); border: 1px solid var(--line); padding: 10px 12px; border-radius: 999px; font-weight: 800; font-size: .7rem; letter-spacing: .06em; white-space: nowrap; }
+.timer { background: var(--acid); color: #121018; padding: 10px 16px; border-radius: 16px; text-align: center; min-width: 96px; box-shadow: 5px 5px 0 rgba(255,92,168,.45); margin-left: auto; }
+.timer.urgent { background: var(--pink); }
+.timer.done { background: rgba(255,255,255,.08); color: var(--ink); box-shadow: none; }
+.timer-label { display: block; font-size: .62rem; font-weight: 800; letter-spacing: .14em; }
+.timer strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.7rem; line-height: 1; }
+.question-stage { margin: 8px 0 20px; }
+.question-card { background: var(--acid); color: #121018; padding: 24px 20px; border-radius: 28px; max-width: 900px; box-shadow: 8px 8px 0 rgba(122,92,255,.45); transform: rotate(-1deg); }
+.question-text { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(1.8rem, 6vw, 3.8rem); line-height: 1.04; font-weight: 800; margin: 14px 0 18px; letter-spacing: -.03em; }
+.question-foot { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-weight: 700; font-size: .88rem; }
+.answers-count { background: rgba(18,16,24,.12); padding: 6px 10px; border-radius: 999px; }
+.area-head { margin-bottom: 14px; }
+.row-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-end; }
+.area-head h2 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.6rem; margin: 0 0 4px; }
+.area-head p { margin: 0; color: var(--muted); line-height: 1.5; }
+.swipe-hint { color: var(--muted); font-size: .78rem; font-weight: 700; white-space: nowrap; padding-bottom: 4px; }
+.sent-msg { color: var(--acid); font-weight: 700; line-height: 1.6; }
+.hand { display: grid; grid-auto-flow: column; grid-auto-columns: 78%; gap: 14px; overflow-x: auto; padding: 6px 2px 10px; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+.hand::-webkit-scrollbar { height: 8px; }
+.hand::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 999px; }
+.answer-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 24px; padding: 20px; text-align: left; min-height: 168px; cursor: pointer; box-shadow: 0 10px 24px rgba(0,0,0,.2); transition: transform .14s, box-shadow .14s; position: relative; scroll-snap-align: start; display: flex; flex-direction: column; }
+.answer-card:hover:not(:disabled) { transform: translateY(-4px); box-shadow: 0 18px 30px rgba(0,0,0,.28); }
+.answer-card p { font-size: 1.12rem; line-height: 1.35; font-weight: 700; margin: 14px 0 0; }
+.answer-card.selected { border-color: var(--pink); background: #fffaf0; box-shadow: 0 0 0 4px rgba(255,92,168,.2), 0 18px 30px rgba(0,0,0,.28); transform: translateY(-4px); }
+.card-top-row { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; min-height: 28px; }
+.pick-mark { display: inline-block; background: #121018; color: var(--acid); padding: 6px 10px; border-radius: 999px; font-size: .65rem; font-weight: 800; letter-spacing: .1em; white-space: nowrap; }
+.free-text { margin-top: 18px; max-width: 720px; }
+.textarea { min-height: 100px; resize: vertical; line-height: 1.5; }
+.char-count { color: var(--muted); font-size: .78rem; text-align: right; }
+.sticky-action { position: sticky; bottom: 0; z-index: 15; margin-top: 20px; padding: 12px 0 calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(to top, rgba(18,16,24,1) 72%, rgba(18,16,24,0)); }
+.sticky-action-inner { background: rgba(31,27,43,.96); border: 1px solid rgba(255,255,255,.12); border-radius: 22px; padding: 14px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 -8px 30px rgba(0,0,0,.2); backdrop-filter: blur(8px); }
+.sticky-summary { min-width: 0; }
+.sticky-label { display: block; color: var(--muted); font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 4px; }
+.sticky-text { display: block; font-size: .98rem; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.action-btn { width: 100%; }
+.vote-grid { display: grid; gap: 12px; margin: 18px 0 8px; }
+.vote-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 22px; padding: 18px; text-align: left; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,.18); transition: transform .14s; width: 100%; }
+.vote-card:hover:not(:disabled) { transform: translateY(-2px); }
+.vote-card.selected { border-color: var(--acid); box-shadow: 0 0 0 4px rgba(215,255,95,.2), 0 16px 26px rgba(0,0,0,.24); background: #fffdf5; }
+.vote-card:disabled { cursor: default; opacity: .85; }
+.vote-card p { font-size: 1.05rem; line-height: 1.4; font-weight: 700; margin: 12px 0 0; }
+.vote-card-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; min-height: 26px; }
+.vote-card-foot { margin-top: 10px; }
+.vote-count { color: #6f6783; font-weight: 700; font-size: .85rem; }
+.winner-stage { text-align: center; padding: 6px 0 16px; }
+.winner-title { margin-bottom: 20px; }
+.winner-card-wrap { position: relative; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.winner-card { background: var(--acid); color: #121018; padding: 26px 20px; border-radius: 30px; box-shadow: 10px 10px 0 rgba(255,92,168,.5); transform: rotate(-1deg); position: relative; z-index: 2; text-align: left; }
+.winner-card p { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(1.7rem, 5.5vw, 3.2rem); line-height: 1.06; font-weight: 800; margin: 14px 0 0; }
+.winner-meta-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 18px; }
+.points-badge { background: #121018; color: var(--acid); padding: 10px 16px; border-radius: 999px; font-weight: 800; white-space: nowrap; }
+.confetti { position: absolute; inset: -20px 0 auto 0; height: 100%; pointer-events: none; z-index: 1; overflow: visible; }
+.confetti-piece { position: absolute; top: 0; width: 12px; height: 18px; border-radius: 3px; animation: fall 1.8s ease-in infinite; opacity: .9; }
+@keyframes fall { 0% { transform: translateY(-10px) rotate(0deg); opacity: 0; } 15% { opacity: 1; } 100% { transform: translateY(260px) rotate(260deg); opacity: 0; } }
+.results-bottom { display: grid; gap: 20px; margin-top: 20px; align-items: start; }
+.score-list { display: flex; flex-direction: column; gap: 10px; }
+.score-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 12px; border-radius: 16px; background: rgba(255,255,255,.03); }
+.score-row.top { background: rgba(215,255,95,.08); border: 1px solid rgba(215,255,95,.2); }
+.score-row.you { outline: 1px solid rgba(255,92,168,.25); }
+.rank { font-weight: 800; color: var(--muted); }
+.score-name-wrap { min-width: 0; }
+.score-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }
+.score-bar-wrap { height: 8px; background: rgba(255,255,255,.08); border-radius: 999px; overflow: hidden; }
+.score-bar { height: 100%; border-radius: 999px; min-width: 8px; background: var(--acid); }
+.score-pts { text-align: right; font-weight: 800; color: var(--acid); white-space: nowrap; }
+.next-panel h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 2rem; margin: 6px 0 8px; }
+.next-panel .cta { margin-top: 14px; }
+.footer { position: relative; z-index: 1; padding: 24px 16px calc(32px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
+@media (min-width: 760px) {
+  .screen { padding: 32px 28px 56px; }
+  .hero { grid-template-columns: 1.1fr .9fr; min-height: 60vh; align-items: center; }
+  .hero-cards { display: block; }
+  .join-card { max-width: 520px; }
+  .hero-actions .cta.full-mobile { width: auto; align-self: flex-start; }
+  .hero-actions .join-card .cta.full-mobile { width: 100%; }
+  .how { grid-template-columns: repeat(3, 1fr); gap: 28px; }
+  .create-layout { grid-template-columns: 1fr; max-width: 720px; }
+  .mode-cards { grid-template-columns: repeat(3, 1fr); }
+  .lobby-head { grid-template-columns: 1.2fr .8fr; }
+  .lobby-layout { grid-template-columns: 1.2fr .8fr; }
+  .hand { grid-auto-flow: row; grid-auto-columns: unset; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; padding: 0; }
+  .swipe-hint { display: none; }
+  .vote-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .results-bottom { grid-template-columns: 1.2fr .8fr; }
+  .sticky-action-inner { flex-direction: row; align-items: center; justify-content: space-between; }
+  .action-btn { width: auto; min-width: 240px; }
+}
+@media (max-width: 420px) {
+  .score-row { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; padding: 10px; }
+  .topbar { padding: 10px 12px; padding-top: calc(10px + env(safe-area-inset-top)); }
+  .brand-name { font-size: .92rem; }
+  .brand-mark { width: 34px; height: 34px; }
+  .code { font-size: 2.2rem; }
+  .question-card { padding: 20px 16px; }
+  .winner-card { padding: 22px 16px; }
+}
+@media (max-width: 360px) {
+  .hand { grid-auto-columns: 86%; }
+  .display { font-size: 2rem; }
+  .timer { min-width: 84px; padding: 10px 12px; }
+  .timer strong { font-size: 1.45rem; }
+}
 </style>

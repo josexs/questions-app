@@ -35,7 +35,7 @@ const RoomCodeSchema = z.string().trim().min(4).max(10).transform((s) => s.toUpp
 const SessionTokenSchema = z.string().min(20).max(200);
 
 export const RoomConfigSchema = z.object({
-  maxPlayers: z.number().int().min(3).max(10),
+  maxPlayers: z.number().int().min(2).max(10),
   rounds: z.number().int().min(1).max(30),
   handSize: z.number().int().min(3).max(12),
   answerSeconds: z.number().int().min(15).max(180),
@@ -52,6 +52,7 @@ export const PlayerStateSchema = z.object({
   alias: z.string(),
   isHost: z.boolean(),
   connectionStatus: z.enum(['connected', 'disconnected', 'left']),
+  adultAccepted: z.boolean().optional(),
 });
 
 export const RoomStateSchema = z.object({
@@ -77,6 +78,8 @@ const RoomCreatePayloadSchema = z.object({
 const RoomJoinPayloadSchema = z.object({
   code: RoomCodeSchema,
   alias: AliasSchema,
+  // Required to join an adult (+18) room: the participant accepts the notice.
+  adultAccepted: z.boolean().optional(),
 });
 const RoomLeavePayloadSchema = z.object({
   roomCode: RoomCodeSchema,
@@ -96,6 +99,28 @@ const RoomUpdateConfigPayloadSchema = z.object({
   config: RoomConfigSchema.partial(),
 });
 
+// --- Match commands (server-authoritative game loop) ---
+const MatchSessionPayloadSchema = z.object({
+  roomCode: RoomCodeSchema,
+  sessionToken: SessionTokenSchema,
+});
+
+const MatchStartPayloadSchema = MatchSessionPayloadSchema;
+
+const MatchSubmitAnswerPayloadSchema = MatchSessionPayloadSchema.extend({
+  kind: z.enum(['card', 'free_text']),
+  cardId: z.string().min(1).max(120).optional(),
+  text: z.string().max(280).optional(),
+});
+
+const MatchCastVotePayloadSchema = MatchSessionPayloadSchema.extend({
+  anonymousAnswerId: z.string().min(1).max(120),
+});
+
+const MatchDeckInfoPayloadSchema = z.object({
+  mode: z.enum(['familiar', 'adult', 'chaos']).optional(),
+});
+
 export const ClientCommandSchema = z.discriminatedUnion('type', [
   MessageEnvelopeSchema.extend({ type: z.literal('client.hello'), payload: ClientHelloPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('client.ping'), payload: PingPayloadSchema }),
@@ -105,11 +130,82 @@ export const ClientCommandSchema = z.discriminatedUnion('type', [
   MessageEnvelopeSchema.extend({ type: z.literal('room.get_state'), requestId: z.string().min(1), payload: RoomGetStatePayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('room.reconnect'), requestId: z.string().min(1), payload: RoomReconnectPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('room.update_config'), requestId: z.string().min(1), payload: RoomUpdateConfigPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('room.accept_adult'), requestId: z.string().min(1), payload: MatchSessionPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.start'), requestId: z.string().min(1), payload: MatchStartPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.submit_answer'), requestId: z.string().min(1), payload: MatchSubmitAnswerPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.cast_vote'), requestId: z.string().min(1), payload: MatchCastVotePayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.get_state'), requestId: z.string().min(1), payload: MatchSessionPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.deck_info'), payload: MatchDeckInfoPayloadSchema }),
 ]);
 
 export type ClientCommand = z.infer<typeof ClientCommandSchema>;
 
-// --- Server -> Client events ---
+// --- Match wire format (mirrors @party/domain public projections; never leaks authorship) ---
+const MatchConfigWireSchema = z.object({
+  rounds: z.number().int(),
+  handSize: z.number().int(),
+  answerSeconds: z.number().int(),
+  voteSeconds: z.number().int(),
+  resultsSeconds: z.number().int(),
+  mode: z.enum(['familiar', 'adult', 'chaos']),
+});
+
+const MatchPlayerWireSchema = z.object({
+  playerId: z.string(),
+  alias: z.string(),
+  seat: z.number().int(),
+  connected: z.boolean(),
+  active: z.boolean(),
+});
+
+const RevealedAnswerWireSchema = z.object({
+  anonymousId: z.string(),
+  text: z.string(),
+  kind: z.enum(['card', 'free_text']),
+});
+
+const RoundResultWireSchema = z.object({
+  winningAnonymousIds: z.array(z.string()),
+  winnerPlayerIds: z.array(z.string()),
+  pointsByPlayerId: z.record(z.string(), z.number()),
+  votesByAnonymousAnswerId: z.record(z.string(), z.number()),
+  scoresAfterRound: z.record(z.string(), z.number()),
+});
+
+const PublicRoundProjectionSchema = z.object({
+  roundIndex: z.number().int(),
+  question: z.object({
+    id: z.string(),
+    text: z.string(),
+    responseFormat: z.enum(['cards', 'free_text', 'hybrid']),
+  }),
+  phase: z.enum(['collecting_responses', 'responses_closed', 'voting', 'votes_closed', 'results']),
+  responseDeadlineAtMs: z.number(),
+  voteDeadlineAtMs: z.number().nullable(),
+  resultsDeadlineAtMs: z.number().nullable(),
+  eligiblePlayerIds: z.array(z.string()),
+  submittedPlayerIds: z.array(z.string()),
+  revealedAnswers: z.array(RevealedAnswerWireSchema),
+  voteCountsByAnonymousId: z.record(z.string(), z.number()),
+  votedPlayerIds: z.array(z.string()),
+  result: RoundResultWireSchema.nullable(),
+});
+export type PublicRoundProjectionPayload = z.infer<typeof PublicRoundProjectionSchema>;
+
+const PublicMatchProjectionSchema = z.object({
+  id: z.string(),
+  roomId: z.string(),
+  status: z.enum(['pending', 'in_progress', 'finished']),
+  config: MatchConfigWireSchema,
+  players: z.array(MatchPlayerWireSchema),
+  scoresByPlayerId: z.record(z.string(), z.number()),
+  currentRoundIndex: z.number().int(),
+  round: PublicRoundProjectionSchema.nullable(),
+});
+export type PublicMatchProjectionPayload = z.infer<typeof PublicMatchProjectionSchema>;
+
+const MatchHandCardSchema = z.object({ id: z.string(), text: z.string() });
+export type MatchHandCardPayload = z.infer<typeof MatchHandCardSchema>;
 export const ServerErrorPayloadSchema = z.object({
   code: z.enum([
     'INVALID_MESSAGE', 'UNSUPPORTED_VERSION', 'UNSUPPORTED_TYPE', 'INTERNAL_ERROR',
@@ -176,6 +272,28 @@ export const ServerEventSchema = z.discriminatedUnion('type', [
   MessageEnvelopeSchema.extend({
     type: z.literal('room.config_updated'),
     payload: z.object({ room: RoomStateSchema }),
+  }),
+  MessageEnvelopeSchema.extend({
+    type: z.literal('match.state'),
+    payload: z.object({ room: RoomStateSchema, match: PublicMatchProjectionSchema.nullable() }),
+  }),
+  MessageEnvelopeSchema.extend({
+    type: z.literal('match.hand'),
+    payload: z.object({
+      roomCode: z.string(),
+      roundIndex: z.number().int(),
+      hand: z.array(MatchHandCardSchema),
+    }),
+  }),
+  MessageEnvelopeSchema.extend({
+    type: z.literal('match.deck_info'),
+    payload: z.object({
+      decks: z.array(z.object({
+        mode: z.enum(['familiar', 'adult', 'chaos']),
+        questions: z.number().int().nonnegative(),
+        answers: z.number().int().nonnegative(),
+      })),
+    }),
   }),
 ]);
 

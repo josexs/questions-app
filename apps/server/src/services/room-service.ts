@@ -31,6 +31,7 @@ type RoomRow = {
 type PlayerRow = {
   id: string; room_id: string; alias: string; normalized_alias: string; is_host: number;
   connection_status: Player['connectionStatus']; joined_at: string; last_seen_at: string; disconnected_at: string | null;
+  adult_accepted: number;
 };
 type SessionRow = {
   id: string; room_id: string; player_id: string; token_hash: string; created_at: string; expires_at: string | null; revoked_at: string | null;
@@ -69,8 +70,10 @@ export class RoomService {
     try {
       this.db.prepare(`INSERT INTO rooms (id, code, status, host_player_id, config_json, created_at, updated_at, last_activity_at)
         VALUES (?, ?, 'waiting', ?, ?, ?, ?, ?)`).run(roomId, code, playerId, JSON.stringify(config), createdAt, createdAt, createdAt);
-      this.db.prepare(`INSERT INTO players (id, room_id, alias, normalized_alias, is_host, connection_status, joined_at, last_seen_at, disconnected_at)
-        VALUES (?, ?, ?, ?, 1, 'connected', ?, ?, NULL)`).run(playerId, roomId, aliasResult.display, aliasResult.normalized, createdAt, createdAt);
+      // The host confirms 18+ at creation time when the room is adult mode.
+      const hostAdultAccepted = config.mode === 'adult' ? 1 : 0;
+      this.db.prepare(`INSERT INTO players (id, room_id, alias, normalized_alias, is_host, connection_status, joined_at, last_seen_at, disconnected_at, adult_accepted)
+        VALUES (?, ?, ?, ?, 1, 'connected', ?, ?, NULL, ?)`).run(playerId, roomId, aliasResult.display, aliasResult.normalized, createdAt, createdAt, hostAdultAccepted);
       this.db.prepare(`INSERT INTO sessions (id, room_id, player_id, token_hash, created_at, expires_at, revoked_at)
         VALUES (?, ?, ?, ?, ?, NULL, NULL)`).run(sessionId, roomId, playerId, tokenHash, createdAt);
       this.db.exec('COMMIT');
@@ -82,7 +85,7 @@ export class RoomService {
     return { session: { sessionToken: token, playerId, roomCode: code }, room: this.getRoomStateByCode(code) };
   }
 
-  joinRoom(codeRaw: string, alias: string): { session: SessionCredentials; room: RoomStatePayload; player: RoomStatePayload['players'][number] } {
+  joinRoom(codeRaw: string, alias: string, opts?: { adultAccepted?: boolean }): { session: SessionCredentials; room: RoomStatePayload; player: RoomStatePayload['players'][number] } {
     const aliasResult = validateAlias(alias);
     if (!aliasResult.ok) throw new RoomServiceError('INVALID_ALIAS', aliasResult.reason);
     const code = normalizeRoomCode(codeRaw);
@@ -105,8 +108,14 @@ export class RoomService {
       const dup = this.db.prepare(`SELECT 1 FROM players WHERE room_id = ? AND normalized_alias = ? AND connection_status != 'left'`).get(room.id, aliasResult.normalized);
       if (dup) throw new RoomServiceError('DUPLICATE_ALIAS', 'Ese alias ya está en uso en la sala.');
 
-      this.db.prepare(`INSERT INTO players (id, room_id, alias, normalized_alias, is_host, connection_status, joined_at, last_seen_at, disconnected_at)
-        VALUES (?, ?, ?, ?, 0, 'connected', ?, ?, NULL)`).run(playerId, room.id, aliasResult.display, aliasResult.normalized, ts, ts);
+      const roomConfig = JSON.parse(room.config_json) as RoomConfig;
+      // Every participant in an adult room must individually accept the +18 notice.
+      if (roomConfig.mode === 'adult' && opts?.adultAccepted !== true) {
+        throw new RoomServiceError('INVALID_COMMAND', 'Debes aceptar el aviso de contenido +18 para entrar.');
+      }
+      const playerAdultAccepted = roomConfig.mode === 'adult' ? 1 : 0;
+      this.db.prepare(`INSERT INTO players (id, room_id, alias, normalized_alias, is_host, connection_status, joined_at, last_seen_at, disconnected_at, adult_accepted)
+        VALUES (?, ?, ?, ?, 0, 'connected', ?, ?, NULL, ?)`).run(playerId, room.id, aliasResult.display, aliasResult.normalized, ts, ts, playerAdultAccepted);
       this.db.prepare(`INSERT INTO sessions (id, room_id, player_id, token_hash, created_at, expires_at, revoked_at)
         VALUES (?, ?, ?, ?, ?, NULL, NULL)`).run(sessionId, room.id, playerId, tokenHash, ts);
       this.db.prepare(`UPDATE rooms SET updated_at = ?, last_activity_at = ? WHERE id = ?`).run(ts, ts, room.id);
@@ -207,6 +216,25 @@ export class RoomService {
       const validated = validateRoomConfig({ ...current, ...partial });
       if (!validated.ok) throw new RoomServiceError('INVALID_COMMAND', validated.reason);
       this.db.prepare(`UPDATE rooms SET config_json = ?, updated_at = ?, last_activity_at = ? WHERE id = ?`).run(JSON.stringify(validated.config), ts, ts, auth.room.id);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+    return this.getRoomStateByCode(code);
+  }
+
+  acceptAdult(codeRaw: string, token: string): RoomStatePayload {
+    const code = normalizeRoomCode(codeRaw);
+    const ts = nowIso();
+    let playerId = '';
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const auth = this.authenticate(code, token, { allowDisconnected: true });
+      playerId = auth.player.id;
+      if (auth.player.connection_status === 'left') throw new RoomServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
+      this.db.prepare(`UPDATE players SET adult_accepted = 1, last_seen_at = ? WHERE id = ?`).run(ts, playerId);
+      this.touchRoom(auth.room.id, ts);
       this.db.exec('COMMIT');
     } catch (e) {
       this.db.exec('ROLLBACK');
@@ -357,6 +385,7 @@ export class RoomService {
         alias: p.alias,
         isHost: p.is_host === 1,
         connectionStatus: p.connection_status,
+        adultAccepted: p.adult_accepted === 1,
       })),
       createdAt: room.created_at,
       updatedAt: room.updated_at,

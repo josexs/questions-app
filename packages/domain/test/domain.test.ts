@@ -20,8 +20,9 @@ test('default room config is within limits and familiar', () => {
   assert.equal(DEFAULT_ROOM_CONFIG.adultHostConfirmed, false);
 });
 
-test('player count validation enforces 3-10', () => {
-  assert.equal(isValidPlayerCount(2), false);
+test('player count validation enforces 2-10', () => {
+  assert.equal(isValidPlayerCount(1), false);
+  assert.equal(isValidPlayerCount(2), true);
   assert.equal(isValidPlayerCount(3), true);
   assert.equal(isValidPlayerCount(10), true);
   assert.equal(isValidPlayerCount(11), false);

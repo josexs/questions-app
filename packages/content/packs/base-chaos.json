@@ -1,0 +1,1283 @@
+{
+  "cards": [
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-cards-1",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "cards",
+      "tags": [
+        "base",
+        "apocalipsis"
+      ],
+      "text": "El apocalipsis ha empezado y solo puedes llevarte ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-cards-2",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "cards",
+      "tags": [
+        "base",
+        "leyes"
+      ],
+      "text": "La nueva ley obliga a todos los ciudadanos a adorar ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-cards-3",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "cards",
+      "tags": [
+        "base",
+        "inventos"
+      ],
+      "text": "El invento que cambiará el mundo es ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-cards-4",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "cards",
+      "tags": [
+        "base",
+        "mascotas"
+      ],
+      "text": "Mi mascota secreta es ____. No se lo digas a nadie.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-text-1",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "free_text",
+      "tags": [
+        "base",
+        "grito"
+      ],
+      "text": "Grita tu nueva frase de guerra. Que tiemble el barrio.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-text-2",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "free_text",
+      "tags": [
+        "base",
+        "salvaje"
+      ],
+      "text": "Nombra una cosa que harías si no hubiera consecuencias.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-text-3",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "free_text",
+      "tags": [
+        "base",
+        "conspiracion"
+      ],
+      "text": "Revela la conspiración que nadie se cree... todavía.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-hyb-1",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "hybrid",
+      "tags": [
+        "base",
+        "reality"
+      ],
+      "text": "El próximo reality de la tele será '____'.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-hyb-2",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "hybrid",
+      "tags": [
+        "base",
+        "arma"
+      ],
+      "text": "Mi arma en una pelea de almohadas sería ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "cq-hyb-3",
+      "modes": [
+        "chaos"
+      ],
+      "responseFormat": "hybrid",
+      "tags": [
+        "base",
+        "maldicion"
+      ],
+      "text": "La maldición de esta casa es ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-01",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un unicornio con resaca.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-02",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Tres mapaches con gabardina.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-03",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un portal al Mercadona.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-04",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La croqueta infinita.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-05",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un dragón alérgico al fuego.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-06",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El botón rojo. Siempre el botón rojo.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-07",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una invasión de palomas mensajeras.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-08",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El wifi de la nave nodriza.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-09",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un robot con miedo escénico.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-10",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La chancla nuclear.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-11",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un ejército de Funko Pops.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-12",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El fin del mundo en directo.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-13",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una maldición de lunes eterno.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-14",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El calcetín perdido. Todos.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-15",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un hechizo que salió mal.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-16",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La playlist del apocalipsis.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-17",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un meteorito de queso.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-18",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El jefe final: tu suegra.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-19",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una poción con efectos secundarios.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-20",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El gremio de las croquetas.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-21",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un viaje en el tiempo mal calculado.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-22",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La profecía del tupper.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-23",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un zombie vegetariano.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-24",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El manual de instrucciones del caos.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-25",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una horda de gansos enfadados.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-26",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El anillo único... de cebolla.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-27",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un superhéroe de barrio.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-28",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un atasco en la Vía Láctea.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-29",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un alienígena becario.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-30",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El examen final del fin del mundo.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-31",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una varita con garantía caducada.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-32",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un semáforo en Mordor.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-33",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un dinosaurio en el metro.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-34",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La rebelión de las impresoras.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-35",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un genio con solo un deseo.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "ca-36",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El silencio antes del caos.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "effect": {
+        "id": "double_points"
+      },
+      "id": "cs-01",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base",
+        "especial"
+      ],
+      "text": "Puntos dobles: la próxima respuesta ganadora vale 6 en vez de 3. (Efecto visual en esta versión.)",
+      "type": "special"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "effect": {
+        "id": "skip_vote",
+        "params": {
+          "rounds": 1
+        }
+      },
+      "id": "cs-02",
+      "modes": [
+        "chaos"
+      ],
+      "tags": [
+        "base",
+        "especial"
+      ],
+      "text": "Salto de voto: la ronda se resuelve sin votación, gana la más rápida. (Efecto visual en esta versión.)",
+      "type": "special"
+    },
+    {
+      "id": "ca-37",
+      "type": "answer",
+      "text": "Un pato con traje.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-38",
+      "type": "answer",
+      "text": "La revolución de las tostadoras.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-39",
+      "type": "answer",
+      "text": "Un ninja con alergia.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-40",
+      "type": "answer",
+      "text": "El consejo de ancianos del parque.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-41",
+      "type": "answer",
+      "text": "Una guerra de almohadas nuclear.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-42",
+      "type": "answer",
+      "text": "Un ascensor al centro de la Tierra.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-43",
+      "type": "answer",
+      "text": "Un OVNI aparcado en doble fila.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-44",
+      "type": "answer",
+      "text": "La receta de la abuela mutante.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-45",
+      "type": "answer",
+      "text": "Un mago sin varita.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-46",
+      "type": "answer",
+      "text": "El tribunal de los calcetines.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-47",
+      "type": "answer",
+      "text": "Una invasión de ardillas.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-48",
+      "type": "answer",
+      "text": "El fontanero del inframundo.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-49",
+      "type": "answer",
+      "text": "Un superhéroe con resaca.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-50",
+      "type": "answer",
+      "text": "La liga de la siesta.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-51",
+      "type": "answer",
+      "text": "Un dragón funcionario.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-52",
+      "type": "answer",
+      "text": "El apocalipsis del papel higiénico.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-53",
+      "type": "answer",
+      "text": "Una horda de unicornios salvajes.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-54",
+      "type": "answer",
+      "text": "La ITV de las escobas voladoras.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-55",
+      "type": "answer",
+      "text": "Un fantasma con vergüenza.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-56",
+      "type": "answer",
+      "text": "La rebelión de los electrodomésticos.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-57",
+      "type": "answer",
+      "text": "Un kraken en la piscina municipal.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-58",
+      "type": "answer",
+      "text": "El oráculo del barrio.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-59",
+      "type": "answer",
+      "text": "Una maldición de tráfico eterno.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-60",
+      "type": "answer",
+      "text": "El club de la pelea de almohadas.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-61",
+      "type": "answer",
+      "text": "Un vampiro alérgico al ajo... y al sol... y a todo.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-62",
+      "type": "answer",
+      "text": "La máquina de los deseos rota.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-63",
+      "type": "answer",
+      "text": "Un ejército de gnomos.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-64",
+      "type": "answer",
+      "text": "El telediario de ayer... mañana.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-65",
+      "type": "answer",
+      "text": "Una poción de invisibilidad caducada.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-66",
+      "type": "answer",
+      "text": "El contenedor amarillo rebelde.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-67",
+      "type": "answer",
+      "text": "Un yeti en el metro.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-68",
+      "type": "answer",
+      "text": "La asamblea de palomas.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-69",
+      "type": "answer",
+      "text": "Un espía con amnesia.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-70",
+      "type": "answer",
+      "text": "El GPS del más allá.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-71",
+      "type": "answer",
+      "text": "Una plaga de lunes.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-72",
+      "type": "answer",
+      "text": "El dios del tupper.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-73",
+      "type": "answer",
+      "text": "Un cíborg con hipo.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-74",
+      "type": "answer",
+      "text": "La última croqueta del universo.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "ca-75",
+      "type": "answer",
+      "text": "El caos con denominación de origen.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "cq-cards-5",
+      "type": "question",
+      "text": "El reino ha caído por culpa de ____.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "cards",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "cq-cards-6",
+      "type": "question",
+      "text": "El nuevo deporte olímpico consiste en ____.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "cards",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "cq-text-4",
+      "type": "question",
+      "text": "Proclama la nueva ley del caos en una frase.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "free_text",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "cq-text-5",
+      "type": "question",
+      "text": "¿Qué harías con una hora extra al día? Sin límites.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "free_text",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "cq-hyb-4",
+      "type": "question",
+      "text": "El menú del restaurante del fin del mundo: ____.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "hybrid",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "cq-hyb-5",
+      "type": "question",
+      "text": "Tu grito de guerra definitivo es ____.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "hybrid",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "cq-cards-7",
+      "type": "question",
+      "text": "Los alienígenas piden a cambio ____.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "cards",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "cq-text-6",
+      "type": "question",
+      "text": "Inventa el título de tu biografía no autorizada.",
+      "modes": [
+        "chaos"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "free_text",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    }
+  ],
+  "id": "base-chaos",
+  "language": "es",
+  "mode": "chaos",
+  "name": "Caos Base",
+  "version": "1.0.0"
+}

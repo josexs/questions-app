@@ -55,7 +55,7 @@ export interface Session {
 }
 
 export const ROOM_LIMITS = {
-  minPlayers: 3,
+  minPlayers: 2,
   maxPlayers: 10,
   minRounds: 1,
   maxRounds: 30,
@@ -127,7 +127,7 @@ export function generateRoomCode(randomBytes: Uint8Array): string {
 export function validateRoomConfig(config: Partial<RoomConfig>): { ok: true; config: RoomConfig } | { ok: false; reason: string } {
   const merged: RoomConfig = { ...DEFAULT_ROOM_CONFIG, ...config };
   if (!Number.isInteger(merged.maxPlayers) || merged.maxPlayers < ROOM_LIMITS.minPlayers || merged.maxPlayers > ROOM_LIMITS.maxPlayers) {
-    return { ok: false, reason: 'maxPlayers fuera de rango (3-10).' };
+    return { ok: false, reason: 'maxPlayers fuera de rango (2-10).' };
   }
   if (!Number.isInteger(merged.rounds) || merged.rounds < ROOM_LIMITS.minRounds || merged.rounds > ROOM_LIMITS.maxRounds) {
     return { ok: false, reason: 'rounds fuera de rango.' };
@@ -160,3 +160,5 @@ export function pickNextHost(players: Player[], departingPlayerId: string): stri
   const connected = eligible.find((p) => p.connectionStatus === 'connected');
   return connected?.id ?? eligible[0]?.id ?? null;
 }
+
+export * from './game.js';

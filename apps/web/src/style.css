@@ -1,10 +1,14 @@
 :root {
-  font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  font-family: 'DM Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   line-height: 1.4;
-  color: #f9fafb;
-  background: #111827;
+  color: #f6f2e8;
+  background: #121018;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; }
-button { font: inherit; }
+body { margin: 0; min-width: 320px; background: #121018; }
+button, input, textarea { font: inherit; }
+img, svg { display: block; }
+#app { min-height: 100vh; }
