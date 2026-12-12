@@ -177,6 +177,21 @@ export class MatchService {
       }
     }
     const decks = this.decksFor(config.mode);
+    // Fail fast with an actionable message before persisting anything:
+    // the user must never configure a game that cannot start.
+    const needed = activePlayers.length * config.handSize;
+    if (decks.answers.length < needed) {
+      throw new MatchServiceError(
+        'INVALID_COMMAND',
+        `El mazo ${config.mode} tiene ${decks.answers.length} cartas: insuficientes para ${activePlayers.length} jugadores con mano de ${config.handSize} (necesitas ${needed}). Reduce jugadores o tamaño de mano.`,
+      );
+    }
+    if (decks.questions.length < config.rounds) {
+      throw new MatchServiceError(
+        'INVALID_COMMAND',
+        `El mazo ${config.mode} tiene ${decks.questions.length} preguntas: insuficientes para ${config.rounds} rondas. Reduce el número de rondas.`,
+      );
+    }
     const nowMs = this.now();
     const seats = activePlayers
       .slice()
@@ -420,28 +435,66 @@ export class MatchService {
     return question;
   }
 
-  /** Top up hands after advancing a round (deck management, not a scoring transition). */
+  /** Deck sizes per mode (for feasibility checks and client hints). */
+  getDeckInfo(mode?: 'familiar' | 'adult' | 'chaos'): Array<{ mode: 'familiar' | 'adult' | 'chaos'; questions: number; answers: number }> {
+    const modes = mode ? [mode] : (['familiar', 'adult', 'chaos'] as const);
+    return modes.map((m) => {
+      const decks = this.decks.get(m);
+      return { mode: m, questions: decks?.questions.length ?? 0, answers: decks?.answers.length ?? 0 };
+    });
+  }
+
+  /** Top up hands after advancing a round (deck management, not a scoring transition).
+   *
+   * Draws from cards never dealt first. When those run out, discarded cards are
+   * recycled (shuffled with the injected RNG): a discarded id goes back into
+   * circulation only after leaving `discardPileCardIds`, and cards currently
+   * held in any hand are never drawn. Submitted answers keep their stored text
+   * copies, so recycling ids never alters history.
+   */
   private replenishHands(state: MatchState, decks: EngineDecks): MatchState {
     const inHands = new Set<string>();
     for (const hand of Object.values(state.handsByPlayerId)) for (const id of hand) inHands.add(id);
-    const pool = decks.answers.map((a) => a.id).filter((id) => !inHands.has(id) && !state.discardPileCardIds.includes(id));
-    // Deterministic-ish shuffle with injected rng.
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(this.rng() * (i + 1));
-      const tmp = pool[i] as string;
-      pool[i] = pool[j] as string;
-      pool[j] = tmp;
-    }
+    const fresh = decks.answers.map((a) => a.id).filter((id) => !inHands.has(id) && !state.discardPileCardIds.includes(id));
+    const pool = this.shuffled(fresh);
+    const draw = (): string | null => {
+      if (pool.length > 0) {
+        const id = pool.pop() as string;
+        inHands.add(id);
+        return id;
+      }
+      // Recycle discards that are not currently held in any hand.
+      const recycled = this.shuffled(state.discardPileCardIds.filter((id) => !inHands.has(id)));
+      if (recycled.length === 0) return null;
+      state.discardPileCardIds = state.discardPileCardIds.filter((id) => inHands.has(id));
+      for (const id of recycled) pool.push(id);
+      const id = pool.pop() as string;
+      inHands.add(id);
+      return id;
+    };
     for (const playerId of state.playerOrder) {
       const player = state.players.find((p) => p.playerId === playerId);
       if (!player || !player.active) continue;
       const hand = state.handsByPlayerId[playerId] ?? [];
-      while (hand.length < state.config.handSize && pool.length > 0) {
-        hand.push(pool.pop() as string);
+      while (hand.length < state.config.handSize) {
+        const id = draw();
+        if (id === null) break; // deck (including discards) exhausted: keep the smaller hand
+        hand.push(id);
       }
       state.handsByPlayerId[playerId] = hand;
     }
     return state;
+  }
+
+  private shuffled(ids: string[]): string[] {
+    const arr = [...new Set(ids)];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      const tmp = arr[i] as string;
+      arr[i] = arr[j] as string;
+      arr[j] = tmp;
+    }
+    return arr;
   }
 
   /** Mirror connection/leave state from the rooms DB into the match snapshot. */

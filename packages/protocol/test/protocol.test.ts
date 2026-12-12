@@ -99,3 +99,24 @@ test('builds match.state and match.hand events', () => {
   });
   assert.equal(hand.type, 'match.hand');
 });
+
+test('accepts match.deck_info without session', () => {
+  const result = parseClientCommand({
+    v: PROTOCOL_VERSION, type: 'match.deck_info',
+    payload: {},
+  });
+  assert.equal(result.ok, true);
+  const withMode = parseClientCommand({
+    v: PROTOCOL_VERSION, type: 'match.deck_info',
+    payload: { mode: 'chaos' },
+  });
+  assert.equal(withMode.ok, true);
+});
+
+test('builds match.deck_info event', () => {
+  const event = makeServerEvent({
+    v: PROTOCOL_VERSION, type: 'match.deck_info',
+    payload: { decks: [{ mode: 'familiar' as const, questions: 24, answers: 100 }] },
+  });
+  assert.equal(event.type, 'match.deck_info');
+});

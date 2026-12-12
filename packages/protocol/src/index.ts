@@ -117,6 +117,10 @@ const MatchCastVotePayloadSchema = MatchSessionPayloadSchema.extend({
   anonymousAnswerId: z.string().min(1).max(120),
 });
 
+const MatchDeckInfoPayloadSchema = z.object({
+  mode: z.enum(['familiar', 'adult', 'chaos']).optional(),
+});
+
 export const ClientCommandSchema = z.discriminatedUnion('type', [
   MessageEnvelopeSchema.extend({ type: z.literal('client.hello'), payload: ClientHelloPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('client.ping'), payload: PingPayloadSchema }),
@@ -131,6 +135,7 @@ export const ClientCommandSchema = z.discriminatedUnion('type', [
   MessageEnvelopeSchema.extend({ type: z.literal('match.submit_answer'), requestId: z.string().min(1), payload: MatchSubmitAnswerPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('match.cast_vote'), requestId: z.string().min(1), payload: MatchCastVotePayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('match.get_state'), requestId: z.string().min(1), payload: MatchSessionPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.deck_info'), payload: MatchDeckInfoPayloadSchema }),
 ]);
 
 export type ClientCommand = z.infer<typeof ClientCommandSchema>;
@@ -278,6 +283,16 @@ export const ServerEventSchema = z.discriminatedUnion('type', [
       roomCode: z.string(),
       roundIndex: z.number().int(),
       hand: z.array(MatchHandCardSchema),
+    }),
+  }),
+  MessageEnvelopeSchema.extend({
+    type: z.literal('match.deck_info'),
+    payload: z.object({
+      decks: z.array(z.object({
+        mode: z.enum(['familiar', 'adult', 'chaos']),
+        questions: z.number().int().nonnegative(),
+        answers: z.number().int().nonnegative(),
+      })),
     }),
   }),
 ]);

@@ -229,6 +229,7 @@ export class RoomHub {
         case 'match.submit_answer': return this.onMatchSubmit(socket, command);
         case 'match.cast_vote': return this.onMatchVote(socket, command);
         case 'match.get_state': return this.onMatchGetState(socket, command);
+        case 'match.deck_info': return this.onMatchDeckInfo(socket, command);
         default:
           this.sendError(socket, 'INVALID_COMMAND', 'Comando no soportado.', command.requestId);
       }
@@ -361,5 +362,16 @@ export class RoomHub {
     if (ctx?.playerId && ctx?.roomCode === code) {
       this.sendMatchToSocket(socket, code, ctx.playerId);
     }
+  }
+
+  private onMatchDeckInfo(socket: WebSocket, command: any) {
+    // Public endpoint (no session): lets the create-room UI clamp the config
+    // to what the decks can actually deal, before a game is configured.
+    const svc = this.requireMatchService();
+    const mode = command.payload?.mode as 'familiar' | 'adult' | 'chaos' | undefined;
+    this.send(socket, makeServerEvent({
+      v: PROTOCOL_VERSION, type: 'match.deck_info',
+      payload: { decks: svc.getDeckInfo(mode) },
+    }));
   }
 }

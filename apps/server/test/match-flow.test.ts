@@ -83,10 +83,16 @@ test('full match lifecycle: start, submit, vote, results, advance, finish', () =
       view0.hand.map((c) => c.id).sort(),
     );
 
-    // Everyone submits (card kind; server resolves text authoritatively).
+    // Everyone submits a valid answer for the round format (server resolves card text).
     for (const s of [s1, s2, s3]) {
-      const hand = ctx.matchService.forPlayer(code, s.sessionToken, true).hand;
-      ctx.matchService.submitAnswer(code, s.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+      const current = ctx.matchService.forPlayer(code, s.sessionToken, true);
+      const fmt = current.match!.round!.question.responseFormat;
+      if (fmt === 'free_text') {
+        ctx.matchService.submitAnswer(code, s.sessionToken, { kind: 'free_text', text: `texto de ${s.playerId.slice(0, 4)}` });
+      } else {
+        const hand = current.hand;
+        ctx.matchService.submitAnswer(code, s.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+      }
     }
 
     // All submitted -> responses auto-closed and revealed anonymously.
@@ -143,15 +149,16 @@ test('full match lifecycle: start, submit, vote, results, advance, finish', () =
     assert.equal(view.match?.round?.phase, 'collecting_responses');
     assert.equal(view.hand.length, 3);
 
-    // Round 2: everyone submits again, votes, results.
+    // Round 2: everyone submits again (format-aware), votes, results.
     for (const s of [s1, s2, s3]) {
-      const hand = ctx.matchService.forPlayer(code, s.sessionToken, true).hand;
-      if (hand.length > 0) {
+      const current = ctx.matchService.forPlayer(code, s.sessionToken, true);
+      const fmt = current.match!.round!.question.responseFormat;
+      const hand = current.hand;
+      if ((fmt === 'cards' || fmt === 'hybrid') && hand.length > 0) {
         ctx.matchService.submitAnswer(code, s.sessionToken, { kind: 'card', cardId: hand[0]!.id });
       } else {
-        // No cards left: free-text only if the question allows it.
-        const q = ctx.matchService.forPlayer(code, s.sessionToken, true).match!.round!.question;
-        assert.ok(q.responseFormat !== 'cards');
+        // No cards left or text-only question: free text.
+        assert.ok(fmt !== 'cards');
         ctx.matchService.submitAnswer(code, s.sessionToken, { kind: 'free_text', text: 'respuesta libre' });
       }
     }
@@ -204,22 +211,37 @@ test('duplicate submissions and votes are rejected; unknown cards rejected', () 
     const { code, sessions } = createRoomWithPlayers(ctx.roomService, ['Ana', 'Beto', 'Carla']);
     const [s1, s2, s3] = sessions as [typeof sessions[0], typeof sessions[0], typeof sessions[0]];
     ctx.matchService.startMatch(code, s1.sessionToken);
-    const hand = ctx.matchService.forPlayer(code, s1.sessionToken, true).hand;
-    ctx.matchService.submitAnswer(code, s1.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+    const fmt = () => ctx.matchService.forPlayer(code, s1.sessionToken, true).match!.round!.question.responseFormat;
+    const validSubmit = (s: { sessionToken: string }, text: string) => {
+      if (fmt() === 'free_text') {
+        ctx.matchService.submitAnswer(code, s.sessionToken, { kind: 'free_text', text });
+      } else {
+        const hand = ctx.matchService.forPlayer(code, s.sessionToken, true).hand;
+        ctx.matchService.submitAnswer(code, s.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+      }
+    };
+    validSubmit(s1, 'primera respuesta');
     assert.throws(
-      () => ctx.matchService.submitAnswer(code, s1.sessionToken, { kind: 'card', cardId: hand[1]!.id }),
+      () => {
+        if (fmt() === 'free_text') {
+          ctx.matchService.submitAnswer(code, s1.sessionToken, { kind: 'free_text', text: 'duplicada' });
+        } else {
+          const hand = ctx.matchService.forPlayer(code, s1.sessionToken, true).hand;
+          ctx.matchService.submitAnswer(code, s1.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+        }
+      },
       /Ya enviaste/,
     );
     // Card not in hand is rejected (server resolves text authoritatively).
-    assert.throws(
-      () => ctx.matchService.submitAnswer(code, s2.sessionToken, { kind: 'card', cardId: 'no-existe' }),
-      /desconocida/,
-    );
-    // Reach voting, then a second vote by the same player is rejected.
-    for (const s of [s2, s3]) {
-      const h = ctx.matchService.forPlayer(code, s.sessionToken, true).hand;
-      ctx.matchService.submitAnswer(code, s.sessionToken, { kind: 'card', cardId: h[0]!.id });
+    if (fmt() !== 'free_text') {
+      assert.throws(
+        () => ctx.matchService.submitAnswer(code, s2.sessionToken, { kind: 'card', cardId: 'no-existe' }),
+        /desconocida/,
+      );
     }
+    // Reach voting, then a second vote by the same player is rejected.
+    validSubmit(s2, 'segunda respuesta');
+    validSubmit(s3, 'tercera respuesta');
     const voting = ctx.matchService.forPlayer(code, s1.sessionToken, true);
     assert.equal(voting.match?.round?.phase, 'voting');
     const target = voting.match!.round!.revealedAnswers.find((a) => {
@@ -264,15 +286,25 @@ test('reconnection during a match restores hand and public state', () => {
     const { code, sessions } = createRoomWithPlayers(ctx.roomService, ['Ana', 'Beto', 'Carla']);
     const [s1] = sessions as [typeof sessions[0]];
     ctx.matchService.startMatch(code, s1.sessionToken);
-    const hand = ctx.matchService.forPlayer(code, s1.sessionToken, true).hand;
-    ctx.matchService.submitAnswer(code, s1.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+    const first = ctx.matchService.forPlayer(code, s1.sessionToken, true);
+    const fmt = first.match!.round!.question.responseFormat;
+    if (fmt === 'free_text') {
+      ctx.matchService.submitAnswer(code, s1.sessionToken, { kind: 'free_text', text: 'texto inicial' });
+    } else {
+      const hand = first.hand;
+      ctx.matchService.submitAnswer(code, s1.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+    }
 
     // Simulate disconnect + reconnect: session-based view still has the submission recorded.
     ctx.roomService.disconnectBySocket(s1.sessionToken, code);
     const reconnected = ctx.roomService.reconnectRoom(code, s1.sessionToken);
     const view = ctx.matchService.forPlayer(code, reconnected.session.sessionToken, true);
     assert.ok(view.match?.round?.submittedPlayerIds.includes(reconnected.session.playerId));
-    assert.equal(view.hand.length, 2); // submitted card consumed
+    if (fmt === 'free_text') {
+      assert.equal(view.hand.length, 3); // text answers do not consume cards
+    } else {
+      assert.equal(view.hand.length, 2); // submitted card consumed
+    }
   } finally {
     cleanup(ctx);
   }
@@ -369,11 +401,19 @@ test('3 clients over WebSocket: create, join, start, submit, vote stay in sync',
     clients.push({ ws: p2, token: joined2.payload.session.sessionToken, n: 6 });
     clients.push({ ws: p3, token: joined3.payload.session.sessionToken, n: 7 });
     for (const c of clients) {
-      const hand = handsByWs.get(c.ws)!;
-      send(c.ws, {
-        v: '1.0', type: 'match.submit_answer', requestId: req(c.n),
-        payload: { roomCode: code, sessionToken: c.token, kind: 'card', cardId: hand.payload.hand[0].id },
-      });
+      const cHand = handsByWs.get(c.ws)!;
+      const fmt = started.payload.match.round.question.responseFormat as string;
+      if (fmt === 'free_text') {
+        send(c.ws, {
+          v: '1.0', type: 'match.submit_answer', requestId: req(c.n),
+          payload: { roomCode: code, sessionToken: c.token, kind: 'free_text', text: `texto de ${c.n}` },
+        });
+      } else {
+        send(c.ws, {
+          v: '1.0', type: 'match.submit_answer', requestId: req(c.n),
+          payload: { roomCode: code, sessionToken: c.token, kind: 'card', cardId: cHand.payload.hand[0].id },
+        });
+      }
     }
     // All submitted -> everyone observes the voting phase with anonymous answers.
     const voting = await waitFor(host, (m) => m.type === 'match.state' && m.payload.match?.round?.phase === 'voting');
