@@ -103,6 +103,18 @@ const migrations: Migration[] = [
       -- disconnected players keep expires_at as their reconnect deadline.
     `,
   },
+  {
+    id: '003_match_state_and_adult_acceptance',
+    sql: `
+      CREATE TABLE IF NOT EXISTS matches (
+        room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+        state_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      ALTER TABLE players ADD COLUMN adult_accepted INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

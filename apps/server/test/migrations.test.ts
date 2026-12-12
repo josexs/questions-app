@@ -134,7 +134,13 @@ test('migration 001 -> 002 upgrades existing data safely and is idempotent', () 
     // Migration runner idempotent: running again does not reapply.
     runMigrations(db2);
     const versions = db2.prepare(`SELECT id FROM schema_migrations ORDER BY id`).all() as any[];
-    assert.deepEqual(versions.map((v) => v.id), ['001_init_rooms_players_sessions', '002_session_lifecycle_and_alias_policy']);
+    assert.deepEqual(versions.map((v) => v.id), ['001_init_rooms_players_sessions', '002_session_lifecycle_and_alias_policy', '003_match_state_and_adult_acceptance']);
+
+    // 003 adds the matches table and the adult_accepted column (default 0 preserves old rows).
+    const matchTables = db2.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='matches'`).all() as any[];
+    assert.equal(matchTables.length, 1);
+    const cols = db2.prepare(`PRAGMA table_info(players)`).all() as Array<{ name: string }>;
+    assert.ok(cols.some((c) => c.name === 'adult_accepted'));
 
     // Data still intact after second run.
     const sessionsAfter = db2.prepare(`SELECT id, expires_at FROM sessions WHERE id IN ('s1','s2') ORDER BY id`).all() as any[];
