@@ -615,7 +615,9 @@ function sendVote() {
             <span class="card-label">PREGUNTA</span>
             <p class="question-text">{{ round.question.text }}</p>
             <div class="question-foot">
-              <span>{{ round.question.responseFormat === 'hybrid' ? 'Carta o texto libre' : round.question.responseFormat === 'free_text' ? 'Respuesta libre' : 'Elige una carta' }}</span>
+              <span v-if="round.question.responseFormat === 'hybrid'">Carta o texto libre</span>
+            <span v-else-if="round.question.responseFormat === 'free_text'">Solo texto libre</span>
+            <span v-else>Elige una carta</span>
               <span class="answers-count">{{ round.submittedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }} listas</span>
             </div>
           </div>
@@ -624,9 +626,11 @@ function sendVote() {
           <div class="area-head row-head">
             <div>
               <h2>Tu jugada</h2>
-              <p>Desliza y toca una carta. La mala idea correcta está ahí.</p>
+              <p v-if="round.question.responseFormat === 'cards'">Desliza y toca una carta. La mala idea correcta está ahí.</p>
+              <p v-else-if="round.question.responseFormat === 'free_text'">Esta pregunta es de texto libre: no hay cartas, escribe tu barbaridad.</p>
+              <p v-else>Elige una carta de tu mano o escribe la tuya.</p>
             </div>
-            <span class="swipe-hint" aria-hidden="true">desliza →</span>
+            <span class="swipe-hint" aria-hidden="true" v-if="round.question.responseFormat !== 'free_text'">desliza →</span>
           </div>
           <div v-if="round.question.responseFormat !== 'free_text'" class="hand">
             <button v-for="(card, i) in hand" :key="card.id" class="answer-card"
@@ -639,7 +643,7 @@ function sendVote() {
               <p>{{ card.text }}</p>
             </button>
           </div>
-          <p v-if="round.question.responseFormat !== 'free_text' && hand.length === 0" class="muted-note">Sin cartas en mano: usa texto libre o espera a la próxima ronda.</p>
+          <p v-if="round.question.responseFormat !== 'free_text' && hand.length === 0" class="muted-note">{{ round.question.responseFormat === 'cards' ? 'No te quedan cartas en mano: esta ronda no puedes responder.' : 'Sin cartas en mano: usa texto libre o espera a la próxima ronda.' }}</p>
           <div v-if="round.question.responseFormat !== 'cards'" class="free-text">
             <label class="field">
               <span>O escribe la tuya ({{ round.question.responseFormat === 'hybrid' ? 'híbrido: carta o texto' : 'libre' }})</span>
