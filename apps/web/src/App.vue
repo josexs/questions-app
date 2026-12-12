@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { appConfig } from './config';
 import { RoomSocket } from './ws';
 
@@ -54,6 +54,7 @@ const showAnswerForm = ref(false);
 const joinAdultAccepted = ref(false);
 const createAdultConfirmed = ref(false);
 const createMode = ref<'familiar' | 'adult' | 'chaos'>('familiar');
+const deckInfo = ref<Array<{ mode: string; questions: number; answers: number }>>([]);
 const now = ref(Date.now());
 
 const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
@@ -75,6 +76,18 @@ function flashNotice(msg: string) { notice.value = msg; setTimeout(() => { notic
 
 const isHost = computed(() => !!room.value && !!me.value && room.value.hostPlayerId === me.value.playerId);
 const connectedPlayers = computed(() => room.value?.players.filter((p) => p.connectionStatus === 'connected') ?? []);
+const deckForMode = computed(() => deckInfo.value.find((d) => d.mode === createMode.value) ?? null);
+const maxHandSize = computed(() => {
+  const answers = deckForMode.value?.answers ?? 120;
+  return Math.max(3, Math.min(12, Math.floor(answers / Math.max(3, Number(form.maxPlayers) || 3))));
+});
+const maxRounds = computed(() => {
+  const questions = deckForMode.value?.questions ?? 30;
+  return Math.max(1, Math.min(15, questions));
+});
+function requestDeckInfo() {
+  socket.send({ v: '1.0', type: 'match.deck_info', payload: {} });
+}
 const modeLabel = computed(() => ({ familiar: 'Familiar', adult: 'Adulto +18', chaos: 'Caos' } as const)[room.value?.config.mode ?? 'familiar']);
 const round = computed(() => match.value?.round ?? null);
 const phase = computed(() => round.value?.phase ?? null);
@@ -182,6 +195,10 @@ socket.on((msg) => {
     handRoundIndex.value = typeof msg.payload?.roundIndex === 'number' ? msg.payload.roundIndex : handRoundIndex.value;
     return;
   }
+  if (msg.type === 'match.deck_info') {
+    if (Array.isArray(msg.payload?.decks)) deckInfo.value = msg.payload.decks;
+    return;
+  }
   if (msg.type === 'room.error' || msg.type === 'server.error') {
     loading.value = false; actionLoading.value = false;
     error.value = msg.payload?.message ?? 'Error inesperado.';
@@ -207,11 +224,24 @@ onMounted(async () => {
 });
 onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); });
 
+// Keep the create form within what the decks can actually deal. The server
+// re-validates at start with a clear error, but the UI must not offer
+// configurations that cannot start.
+watch([createMode, () => form.maxPlayers], () => {
+  requestDeckInfo();
+  if (form.handSize > maxHandSize.value) form.handSize = maxHandSize.value;
+  if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
+});
+watch(view, (v) => { if (v === 'create') requestDeckInfo(); });
+
 function createRoom() {
   if (createMode.value === 'adult' && !createAdultConfirmed.value) {
     error.value = 'Confirma que la partida es para mayores de 18.';
     return;
   }
+  // Clamp to what the decks can actually deal (server re-validates with a clear error).
+  if (form.handSize > maxHandSize.value) form.handSize = maxHandSize.value;
+  if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
   error.value = null; loading.value = true;
   socket.send({
     v: '1.0', type: 'room.create', requestId: reqId(),
@@ -379,13 +409,20 @@ function sendVote() {
             <label class="check"><input type="checkbox" v-model="createAdultConfirmed" /> <span>Confirmo que esta partida es para mayores de 18.</span></label>
           </div>
           <div class="sliders">
+            <p class="muted-note deck-hint" v-if="deckForMode">Mazo {{ { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' }[createMode] }}: {{ deckForMode.answers }} respuestas · {{ deckForMode.questions }} preguntas. Los límites se ajustan a lo que el mazo puede repartir.</p>
+            <p class="muted-note deck-hint" v-else>Cargando tamaño del mazo…</p>
+            <label class="field">
+              <div class="field-row"><span>Máx. jugadores</span><strong class="value">{{ form.maxPlayers }}</strong></div>
+              <input type="range" min="3" max="10" v-model.number="form.maxPlayers" class="range" />
+            </label>
             <label class="field">
               <div class="field-row"><span>Rondas</span><strong class="value">{{ form.rounds }}</strong></div>
-              <input type="range" min="1" max="15" v-model.number="form.rounds" class="range" />
+              <input type="range" min="1" :max="maxRounds" v-model.number="form.rounds" class="range" />
             </label>
             <label class="field">
               <div class="field-row"><span>Cartas por jugador</span><strong class="value">{{ form.handSize }}</strong></div>
-              <input type="range" min="3" max="12" v-model.number="form.handSize" class="range" />
+              <input type="range" min="3" :max="maxHandSize" v-model.number="form.handSize" class="range" />
+              <div class="range-hints"><span>3</span><span>máx. {{ maxHandSize }} según mazo</span></div>
             </label>
             <label class="field">
               <div class="field-row"><span>Tiempo para responder</span><strong class="value">{{ form.answerSeconds }}s</strong></div>
@@ -742,6 +779,8 @@ function sendVote() {
 .field-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .value { color: var(--acid); font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; }
 .range { width: 100%; accent-color: var(--acid); min-height: 44px; cursor: pointer; }
+.range-hints { display: flex; justify-content: space-between; color: var(--muted); font-size: .75rem; margin-top: -4px; }
+.deck-hint { margin: 0 0 16px; }
 .mode-cards { display: grid; gap: 12px; grid-template-columns: 1fr; }
 .mode-card { background: #171420; border: 2px solid rgba(255,255,255,.1); color: var(--ink); padding: 16px; border-radius: 18px; text-align: left; cursor: pointer; min-height: 72px; }
 .mode-card strong { display: block; font-size: 1.05rem; margin: 0 0 4px; font-family: 'Bricolage Grotesque', sans-serif; }
