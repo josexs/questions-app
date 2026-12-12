@@ -182,8 +182,10 @@ socket.on((msg) => {
   if (msg.type === 'match.state') {
     if (msg.payload?.room) room.value = msg.payload.room;
     match.value = msg.payload.match ?? null;
-    if (match.value && view.value !== 'game') enterGameView();
-    if (match.value?.status === 'finished' && view.value !== 'game') view.value = 'game';
+    // Match broadcasts update data only. They must not override explicit navigation
+    // (e.g. the player choosing Inicio while the server keeps broadcasting state).
+    // Enter the game automatically only while transitioning from the lobby.
+    if (match.value && view.value === 'lobby') enterGameView();
     // New round started: reset local selections.
     if (match.value?.round && match.value.round.roundIndex !== handRoundIndex.value && hand.value.length > 0) {
       selectedCard.value = null; votedId.value = null; freeText.value = '';
