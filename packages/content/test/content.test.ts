@@ -126,8 +126,9 @@ test('base packs are playable (question mix and hand-sized decks)', async () => 
     assert.ok(questions.some((c) => c.responseFormat === 'cards'), `${pack.id} needs cards questions`);
     assert.ok(questions.some((c) => c.responseFormat === 'free_text'), `${pack.id} needs free_text questions`);
     assert.ok(questions.some((c) => c.responseFormat === 'hybrid'), `${pack.id} needs hybrid questions`);
-    // A 3-player default hand (7 cards each) needs at least 21 unique answers.
-    assert.ok(answers.length >= 21, `${pack.id} needs a hand-sized answer deck`);
+    // A 10-player default game (7 cards each) needs at least 70 unique answers.
+    // Smaller decks are honest starter content only if the server caps the config.
+    assert.ok(answers.length >= 70, `${pack.id} needs a 10-player answer deck`);
     assertPackModeIsolation(pack, pack.mode);
   }
   // Familiar pack must be 100% family-rated.

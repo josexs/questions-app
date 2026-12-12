@@ -1,1 +1,1246 @@
-{"cards": [{"active": true, "contentRating": "adult", "id": "aq-cards-1", "modes": ["adult"], "responseFormat": "cards", "tags": ["base", "citas"], "text": "Su perfil de citas dice que le gusta ____. Mentira: le gusta ____.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aq-cards-2", "modes": ["adult"], "responseFormat": "cards", "tags": ["base", "resaca"], "text": "La resaca de ayer se explica con una sola palabra: ____.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aq-cards-3", "modes": ["adult"], "responseFormat": "cards", "tags": ["base", "ex"], "text": "El mensaje que nunca debiste enviar a tu ex decía: ____.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aq-cards-4", "modes": ["adult"], "responseFormat": "cards", "tags": ["base", "fiesta"], "text": "Lo último que recuerdas de la despedida de soltero es ____.", "type": "question"}, {"active": true, "contentRating": "familiar", "id": "aq-text-1", "modes": ["adult"], "responseFormat": "free_text", "tags": ["base", "ligoteo"], "text": "Escribe tu peor frase para ligar. Sin vergüenza.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aq-text-2", "modes": ["adult"], "responseFormat": "free_text", "tags": ["base", "secretos"], "text": "Confiesa algo que jamás contarías sobrio.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aq-text-3", "modes": ["adult"], "responseFormat": "free_text", "tags": ["base", "trabajo"], "text": "El verdadero motivo de tu última baja laboral: ____.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aq-hyb-1", "modes": ["adult"], "responseFormat": "hybrid", "tags": ["base", "cena"], "text": "En la cena de empresa, el jefe brindó por ____.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aq-hyb-2", "modes": ["adult"], "responseFormat": "hybrid", "tags": ["base", "hotel"], "text": "La reseña del hotel decía 'habitación con vistas a ____'.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aq-hyb-3", "modes": ["adult"], "responseFormat": "hybrid", "tags": ["base", "boda"], "text": "El discurso del padrino se torció cuando mencionó ____.", "type": "question"}, {"active": true, "contentRating": "adult", "id": "aa-01", "modes": ["adult"], "tags": ["base"], "text": "Un ligue que solo habla de su ex.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-02", "modes": ["adult"], "tags": ["base"], "text": "La vergüenza ajena en directo.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-03", "modes": ["adult"], "tags": ["base"], "text": "Un 'solo una copa más'.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-04", "modes": ["adult"], "tags": ["base"], "text": "El baño de la discoteca a las 5 AM.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-05", "modes": ["adult"], "tags": ["base"], "text": "Un mensaje de '¿estás despierto?' a las 2 AM.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-06", "modes": ["adult"], "tags": ["base"], "text": "La resaca de los domingos.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-07", "modes": ["adult"], "tags": ["base"], "text": "Un karaoke de reguetón antiguo.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-08", "modes": ["adult"], "tags": ["base"], "text": "El amigo que siempre desaparece.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-09", "modes": ["adult"], "tags": ["base"], "text": "Una cita a ciegas con final inesperado.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-10", "modes": ["adult"], "tags": ["base"], "text": "El 'ya nos veremos' que nunca llega.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-11", "modes": ["adult"], "tags": ["base"], "text": "Un after que se alarga hasta el lunes.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-12", "modes": ["adult"], "tags": ["base"], "text": "La foto comprometedora del grupo.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-13", "modes": ["adult"], "tags": ["base"], "text": "Un brindis que acabó en reto.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-14", "modes": ["adult"], "tags": ["base"], "text": "El taxista cotilla.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-15", "modes": ["adult"], "tags": ["base"], "text": "Una despedida que nadie recuerda.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-16", "modes": ["adult"], "tags": ["base"], "text": "El 'te quiero' de la tercera copa.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-17", "modes": ["adult"], "tags": ["base"], "text": "Un match que resultó ser tu vecino.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-18", "modes": ["adult"], "tags": ["base"], "text": "La lista de bloqueados del móvil.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-19", "modes": ["adult"], "tags": ["base"], "text": "Un chupito de algo azul.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-20", "modes": ["adult"], "tags": ["base"], "text": "El portero que te conoce por tu nombre.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-21", "modes": ["adult"], "tags": ["base"], "text": "Una videollamada en el momento equivocado.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-22", "modes": ["adult"], "tags": ["base"], "text": "El 'estoy a cinco minutos' de siempre.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-23", "modes": ["adult"], "tags": ["base"], "text": "Un disfraz que enseña demasiado.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-24", "modes": ["adult"], "tags": ["base"], "text": "La cuenta del bar dividida a gritos.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-25", "modes": ["adult"], "tags": ["base"], "text": "Un 'última copa' que fueron siete.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-26", "modes": ["adult"], "tags": ["base"], "text": "El amigo que liga por ti.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-27", "modes": ["adult"], "tags": ["base"], "text": "Una noche de hotel que salió cara.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-28", "modes": ["adult"], "tags": ["base"], "text": "El despertador del día después.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-29", "modes": ["adult"], "tags": ["base"], "text": "Un piropo que salió fatal.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-30", "modes": ["adult"], "tags": ["base"], "text": "La discoteca con suelo pegajoso.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-31", "modes": ["adult"], "tags": ["base"], "text": "Un 'quedamos y vemos' peligroso.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-32", "modes": ["adult"], "tags": ["base"], "text": "El afterwork que se descontroló.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-33", "modes": ["adult"], "tags": ["base"], "text": "Una resaca con amnesia selectiva.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-34", "modes": ["adult"], "tags": ["base"], "text": "El ligue del verano que volvió.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-35", "modes": ["adult"], "tags": ["base"], "text": "Un reto de verdad o reto.", "type": "answer"}, {"active": true, "contentRating": "adult", "id": "aa-36", "modes": ["adult"], "tags": ["base"], "text": "La última copa antes de cerrar.", "type": "answer"}], "id": "base-adult", "language": "es", "mode": "adult", "name": "Adulto Base", "version": "1.0.0"}
+{
+  "cards": [
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-cards-1",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "cards",
+      "tags": [
+        "base",
+        "citas"
+      ],
+      "text": "Su perfil de citas dice que le gusta ____. Mentira: le gusta ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-cards-2",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "cards",
+      "tags": [
+        "base",
+        "resaca"
+      ],
+      "text": "La resaca de ayer se explica con una sola palabra: ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-cards-3",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "cards",
+      "tags": [
+        "base",
+        "ex"
+      ],
+      "text": "El mensaje que nunca debiste enviar a tu ex decía: ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-cards-4",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "cards",
+      "tags": [
+        "base",
+        "fiesta"
+      ],
+      "text": "Lo último que recuerdas de la despedida de soltero es ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "familiar",
+      "id": "aq-text-1",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "free_text",
+      "tags": [
+        "base",
+        "ligoteo"
+      ],
+      "text": "Escribe tu peor frase para ligar. Sin vergüenza.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-text-2",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "free_text",
+      "tags": [
+        "base",
+        "secretos"
+      ],
+      "text": "Confiesa algo que jamás contarías sobrio.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-text-3",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "free_text",
+      "tags": [
+        "base",
+        "trabajo"
+      ],
+      "text": "El verdadero motivo de tu última baja laboral: ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-hyb-1",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "hybrid",
+      "tags": [
+        "base",
+        "cena"
+      ],
+      "text": "En la cena de empresa, el jefe brindó por ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-hyb-2",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "hybrid",
+      "tags": [
+        "base",
+        "hotel"
+      ],
+      "text": "La reseña del hotel decía 'habitación con vistas a ____'.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aq-hyb-3",
+      "modes": [
+        "adult"
+      ],
+      "responseFormat": "hybrid",
+      "tags": [
+        "base",
+        "boda"
+      ],
+      "text": "El discurso del padrino se torció cuando mencionó ____.",
+      "type": "question"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-01",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un ligue que solo habla de su ex.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-02",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La vergüenza ajena en directo.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-03",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un 'solo una copa más'.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-04",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El baño de la discoteca a las 5 AM.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-05",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un mensaje de '¿estás despierto?' a las 2 AM.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-06",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La resaca de los domingos.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-07",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un karaoke de reguetón antiguo.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-08",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El amigo que siempre desaparece.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-09",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una cita a ciegas con final inesperado.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-10",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El 'ya nos veremos' que nunca llega.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-11",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un after que se alarga hasta el lunes.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-12",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La foto comprometedora del grupo.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-13",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un brindis que acabó en reto.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-14",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El taxista cotilla.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-15",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una despedida que nadie recuerda.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-16",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El 'te quiero' de la tercera copa.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-17",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un match que resultó ser tu vecino.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-18",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La lista de bloqueados del móvil.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-19",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un chupito de algo azul.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-20",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El portero que te conoce por tu nombre.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-21",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una videollamada en el momento equivocado.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-22",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El 'estoy a cinco minutos' de siempre.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-23",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un disfraz que enseña demasiado.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-24",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La cuenta del bar dividida a gritos.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-25",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un 'última copa' que fueron siete.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-26",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El amigo que liga por ti.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-27",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una noche de hotel que salió cara.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-28",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El despertador del día después.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-29",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un piropo que salió fatal.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-30",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La discoteca con suelo pegajoso.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-31",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un 'quedamos y vemos' peligroso.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-32",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El afterwork que se descontroló.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-33",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Una resaca con amnesia selectiva.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-34",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "El ligue del verano que volvió.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-35",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "Un reto de verdad o reto.",
+      "type": "answer"
+    },
+    {
+      "active": true,
+      "contentRating": "adult",
+      "id": "aa-36",
+      "modes": [
+        "adult"
+      ],
+      "tags": [
+        "base"
+      ],
+      "text": "La última copa antes de cerrar.",
+      "type": "answer"
+    },
+    {
+      "id": "aa-37",
+      "type": "answer",
+      "text": "Un after que acabó en comisaría.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-38",
+      "type": "answer",
+      "text": "El 'solo amigos' que no cuajó.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-39",
+      "type": "answer",
+      "text": "Una cita con tu ex y su nueva pareja.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-40",
+      "type": "answer",
+      "text": "El mensaje borrado a tiempo.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-41",
+      "type": "answer",
+      "text": "Un ligue que roncaba.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-42",
+      "type": "answer",
+      "text": "La resaca con prueba de embarazo ajena.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-43",
+      "type": "answer",
+      "text": "Un trío de WhatsApp incómodo.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-44",
+      "type": "answer",
+      "text": "El amigo que vomitó en el taxi.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-45",
+      "type": "answer",
+      "text": "Una noche sin recordar el nombre.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-46",
+      "type": "answer",
+      "text": "El 'estoy enfermo' con pulsera de festival.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-47",
+      "type": "answer",
+      "text": "Un polvo de reconciliación.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-48",
+      "type": "answer",
+      "text": "La suegra en la despedida.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-49",
+      "type": "answer",
+      "text": "Un striptease fallido.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-50",
+      "type": "answer",
+      "text": "El condón caducado.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-51",
+      "type": "answer",
+      "text": "Una orgía de cotilleos.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-52",
+      "type": "answer",
+      "text": "El ligue que resultó ser primo lejano.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-53",
+      "type": "answer",
+      "text": "Un motel de carretera.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-54",
+      "type": "answer",
+      "text": "La cámara del ascensor.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-55",
+      "type": "answer",
+      "text": "Un beso con regusto a tequila.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-56",
+      "type": "answer",
+      "text": "El 'mi casa o la tuya' decisivo.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-57",
+      "type": "answer",
+      "text": "Una resaca moral de manual.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-58",
+      "type": "answer",
+      "text": "El amigo que contó todo.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-59",
+      "type": "answer",
+      "text": "Un reto que salió ardiendo.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-60",
+      "type": "answer",
+      "text": "La foto en la ducha ajena.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-61",
+      "type": "answer",
+      "text": "Un domingo de arrepentimiento.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-62",
+      "type": "answer",
+      "text": "El ex que vuelve en Navidad.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-63",
+      "type": "answer",
+      "text": "Una apuesta de strip-póker.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-64",
+      "type": "answer",
+      "text": "El vecino quejándose a las 6 AM.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-65",
+      "type": "answer",
+      "text": "Un tacón roto huyendo.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-66",
+      "type": "answer",
+      "text": "La cartera vacía al amanecer.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-67",
+      "type": "answer",
+      "text": "Un 'te llamo' que nunca llegó.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-68",
+      "type": "answer",
+      "text": "El after del after del after.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-69",
+      "type": "answer",
+      "text": "Una resaca con tatuaje nuevo.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-70",
+      "type": "answer",
+      "text": "El ligue que hablaba dormido.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-71",
+      "type": "answer",
+      "text": "Un despertar en otra ciudad.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-72",
+      "type": "answer",
+      "text": "La vergüenza del karaoke prohibido.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-73",
+      "type": "answer",
+      "text": "Un contrato de arras firmado de fiesta.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-74",
+      "type": "answer",
+      "text": "La última copa que era la primera.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aa-75",
+      "type": "answer",
+      "text": "Un brindis por los ex.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aq-cards-5",
+      "type": "question",
+      "text": "El grupo se quedó en silencio cuando alguien sacó ____.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "responseFormat": "cards",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aq-cards-6",
+      "type": "question",
+      "text": "La cámara de seguridad del hotel grabó ____.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "responseFormat": "cards",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aq-text-4",
+      "type": "question",
+      "text": "Describe tu peor resaca con detalle científico.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "responseFormat": "free_text",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aq-text-5",
+      "type": "question",
+      "text": "¿Qué le dirías a tu yo de hace 5 años? Sé brutal.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "responseFormat": "free_text",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aq-hyb-4",
+      "type": "question",
+      "text": "El tatuaje que te hiciste de fiesta dice ____.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "responseFormat": "hybrid",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aq-hyb-5",
+      "type": "question",
+      "text": "La excusa para llegar tarde al trabajo fue ____.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "responseFormat": "hybrid",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aq-cards-7",
+      "type": "question",
+      "text": "La lista de bloqueados creció por culpa de ____.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "responseFormat": "cards",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    },
+    {
+      "id": "aq-text-6",
+      "type": "question",
+      "text": "Confiesa tu placer más culpable de madrugada.",
+      "modes": [
+        "adult"
+      ],
+      "contentRating": "adult",
+      "responseFormat": "free_text",
+      "tags": [
+        "base"
+      ],
+      "active": true
+    }
+  ],
+  "id": "base-adult",
+  "language": "es",
+  "mode": "adult",
+  "name": "Adulto Base",
+  "version": "1.0.0"
+}
