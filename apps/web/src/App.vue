@@ -42,6 +42,7 @@ const loading = ref(false);
 const actionLoading = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
+const connected = ref(true);
 const room = ref<Room | null>(null);
 const me = ref<{ playerId: string; roomCode: string; sessionToken: string; alias: string } | null>(null);
 const match = ref<PublicMatch | null>(null);
@@ -151,9 +152,27 @@ function refreshMatch() {
   socket.send({ v: '1.0', type: 'match.get_state', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
 }
 
+socket.onStatus((online) => {
+  connected.value = online;
+  // Re-sync lightweight public data dropped while offline.
+  if (online && view.value === 'create') requestDeckInfo();
+  if (online && me.value && view.value === 'game') refreshMatch();
+});
+
 socket.on((msg) => {
   if (msg.type === 'room.created' || msg.type === 'room.joined') {
     const s = msg.payload.session;
+    const incomingRoom = msg.payload.room as Room;
+    // A stored session may point to a room whose match already finished (or
+    // expired) while the tab was closed. Never pull the user into a dead room
+    // on entry: drop the stale session and stay on home with an explanation.
+    // Live rooms (waiting / in_progress) still restore as before.
+    if (incomingRoom.status === 'finished' || incomingRoom.status === 'expired') {
+      clearSession(); room.value = null; match.value = null; hand.value = [];
+      loading.value = false; error.value = null; view.value = 'home';
+      notice.value = 'Tu partida anterior ya terminó. Crea una sala nueva o únete con un código.';
+      return;
+    }
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
     room.value = msg.payload.room;
     match.value = null; hand.value = []; selectedCard.value = null; votedId.value = null;
@@ -166,6 +185,8 @@ socket.on((msg) => {
   }
   if (msg.type === 'room.state' || msg.type === 'room.player_joined' || msg.type === 'room.player_left' ||
       msg.type === 'room.player_disconnected' || msg.type === 'room.player_reconnected' || msg.type === 'room.config_updated') {
+    // No session (e.g. stale one just dropped): ignore background updates for old rooms.
+    if (!me.value) return;
     if (msg.payload?.room) {
       const wasStatus = room.value?.status;
       const nextRoom = msg.payload.room as Room;
@@ -180,6 +201,7 @@ socket.on((msg) => {
     return;
   }
   if (msg.type === 'match.state') {
+    if (!me.value) return;
     if (msg.payload?.room) room.value = msg.payload.room;
     match.value = msg.payload.match ?? null;
     // Match broadcasts update data only. They must not override explicit navigation
@@ -193,6 +215,7 @@ socket.on((msg) => {
     return;
   }
   if (msg.type === 'match.hand') {
+    if (!me.value) return;
     hand.value = Array.isArray(msg.payload?.hand) ? msg.payload.hand : [];
     handRoundIndex.value = typeof msg.payload?.roundIndex === 'number' ? msg.payload.roundIndex : handRoundIndex.value;
     return;
@@ -211,7 +234,20 @@ socket.on((msg) => {
 });
 
 async function ensureSocket() {
-  try { await socket.connect(); } catch { /* reconnect logic handles */ }
+  // Retry with backoff: a failed first connect (e.g. server starting up)
+  // must never leave the app bricked with no feedback and no retry.
+  let delayMs = 500;
+  for (;;) {
+    try {
+      await socket.connect();
+      connected.value = true;
+      return;
+    } catch {
+      connected.value = false;
+      await new Promise((r) => setTimeout(r, delayMs));
+      delayMs = Math.min(delayMs * 2, 8000);
+    }
+  }
 }
 
 onMounted(async () => {
@@ -341,6 +377,7 @@ function sendVote() {
     </header>
 
     <p v-if="error" class="banner error-banner" role="alert">{{ error }} <button class="link-btn" @click="error = null">cerrar</button></p>
+    <p v-else-if="!connected" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
     <p v-if="notice" class="banner ok-banner" role="status">{{ notice }}</p>
 
     <!-- HOME -->
@@ -736,6 +773,7 @@ function sendVote() {
 .me-chip { color: var(--muted); font-weight: 700; font-size: .85rem; }
 .banner { position: relative; z-index: 2; margin: 12px auto 0; max-width: 1180px; padding: 12px 16px; border-radius: 14px; font-weight: 600; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 .error-banner { background: rgba(255,92,168,.12); border: 1px solid rgba(255,92,168,.4); }
+.warn-banner { background: rgba(255,176,32,.1); border: 1px solid rgba(255,176,32,.4); }
 .ok-banner { background: rgba(215,255,95,.1); border: 1px solid rgba(215,255,95,.35); }
 .link-btn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .screen { position: relative; z-index: 1; padding: 20px 16px 40px; max-width: 1180px; margin: 0 auto; width: 100%; }
