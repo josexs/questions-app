@@ -113,3 +113,33 @@ test('loadContentPacks validates all packs', async () => {
 test('special effect ids are explicit allowlist', () => {
   assert.deepEqual([...SPECIAL_EFFECT_IDS], ['double_points', 'swap_hand', 'skip_vote']);
 });
+
+test('base packs are playable (question mix and hand-sized decks)', async () => {
+  const familiar = parseContentPack(await loadJson('../packs/base-familiar.json'));
+  const adult = parseContentPack(await loadJson('../packs/base-adult.json'));
+  const chaos = parseContentPack(await loadJson('../packs/base-chaos.json'));
+
+  for (const pack of [familiar, adult, chaos]) {
+    const questions = getPackQuestions(pack);
+    const answers = getPackAnswerCards(pack);
+    // Every response format must be playable.
+    assert.ok(questions.some((c) => c.responseFormat === 'cards'), `${pack.id} needs cards questions`);
+    assert.ok(questions.some((c) => c.responseFormat === 'free_text'), `${pack.id} needs free_text questions`);
+    assert.ok(questions.some((c) => c.responseFormat === 'hybrid'), `${pack.id} needs hybrid questions`);
+    // A 3-player default hand (7 cards each) needs at least 21 unique answers.
+    assert.ok(answers.length >= 21, `${pack.id} needs a hand-sized answer deck`);
+    assertPackModeIsolation(pack, pack.mode);
+  }
+  // Familiar pack must be 100% family-rated.
+  assert.ok(familiar.cards.every((c) => c.contentRating === 'familiar'));
+});
+
+test('chaos base pack special cards use allowlisted effects', async () => {
+  const chaos = parseContentPack(await loadJson('../packs/base-chaos.json'));
+  const specials = chaos.cards.filter((c) => c.type === 'special');
+  assert.ok(specials.length >= 1);
+  for (const s of specials) {
+    assert.ok(s.type === 'special' && 'effect' in s);
+    assert.ok((SPECIAL_EFFECT_IDS as readonly string[]).includes((s as { effect: { id: string } }).effect.id));
+  }
+});
