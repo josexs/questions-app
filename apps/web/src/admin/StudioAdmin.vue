@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { adminFetch, adminLogin, adminLogout, adminMe, NEXT_STATUS, type AdminUser, type StudioCard } from './api';
+import { adminFetch, adminLogin, adminLogout, adminMe, adminListUsers, adminCreateUser, adminUpdateUser, adminRevokeUserSessions, adminChangePassword, NEXT_STATUS, type AdminUser, type ManagedAdminUser, type StudioCard } from './api';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, clampPage, pageCount, pageOffset, visibleRange } from './paging';
 import ConfirmButton from './ConfirmButton.vue';
 
@@ -11,7 +11,20 @@ const adminUser = ref<AdminUser | null>(null);
 const authed = ref(false);
 const booting = ref(false);
 const banner = ref<{ kind: 'ok' | 'err'; text: string } | null>(null);
-const tab = ref<'biblio' | 'generar' | 'propuestas'>('biblio');
+const tab = ref<'biblio' | 'generar' | 'propuestas' | 'users'>('biblio');
+
+const isOwner = computed(() => adminUser.value?.role === 'owner');
+const canPublish = computed(() => isOwner.value);
+
+const STATUS_LABEL: Record<StudioCard['status'], string> = {
+  draft: 'Borrador',
+  pending: 'En revisión',
+  approved: 'Aprobada',
+  published: 'Publicada',
+  rejected: 'Rechazada',
+  inactive: 'Inactiva',
+  archived: 'Archivada',
+};
 
 function say(kind: 'ok' | 'err', text: string) {
   banner.value = { kind, text };
@@ -23,7 +36,7 @@ async function restoreSession() {
     const me = await adminMe();
     adminUser.value = me.user;
     authed.value = true;
-    await Promise.all([loadCards(), loadStatus()]);
+    await Promise.all([loadCards(), loadStatus(), loadUsers()]);
   } catch {
     authed.value = false;
     adminUser.value = null;
@@ -41,8 +54,8 @@ async function login() {
     adminUser.value = res.user;
     authed.value = true;
     password.value = '';
-    await Promise.all([loadCards(), loadStatus()]);
-    say('ok', `Sesión iniciada como ${res.user.username}.`);
+    await Promise.all([loadCards(), loadStatus(), loadUsers()]);
+    say('ok', `Sesión iniciada como ${res.user.username} (${res.user.role === 'owner' ? 'propietario' : 'editor'}).`);
   } catch (e) {
     authed.value = false;
     adminUser.value = null;
@@ -61,12 +74,122 @@ async function logout() {
   authed.value = false;
   adminUser.value = null;
   password.value = '';
+  tab.value = 'biblio';
   say('ok', 'Sesión cerrada.');
+}
+
+// ---------------------------------------------------------------- usuarios (solo owner)
+const users = ref<ManagedAdminUser[]>([]);
+const loadingUsers = ref(false);
+const newAdmin = ref({ username: '', password: '', role: 'editor' as 'owner' | 'editor' });
+const showNewAdmin = ref(false);
+const pwForm = ref({ current: '', next: '', confirm: '' });
+
+async function loadUsers() {
+  if (!isOwner.value) return;
+  loadingUsers.value = true;
+  try {
+    const res = await adminListUsers();
+    users.value = res.users;
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'Error cargando administradores.');
+  } finally {
+    loadingUsers.value = false;
+  }
+}
+
+function genTempPassword(): string {
+  const chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789-_.';
+  const n = 16;
+  let out = '';
+  const buf = crypto.getRandomValues(new Uint8Array(n));
+  for (let i = 0; i < n; i++) out += chars[buf[i]! % chars.length];
+  return out;
+}
+
+function suggestPassword() {
+  newAdmin.value.password = genTempPassword();
+}
+
+async function createAdminUser() {
+  if (busyId.value) return;
+  const u = newAdmin.value.username.trim();
+  if (u.length < 3) { say('err', 'El usuario debe tener al menos 3 caracteres.'); return; }
+  if (newAdmin.value.password.length < 12) { say('err', 'La contraseña temporal debe tener al menos 12 caracteres.'); return; }
+  busyId.value = 'new-admin';
+  try {
+    await adminCreateUser({ username: u, password: newAdmin.value.password, role: newAdmin.value.role });
+    say('ok', `Administrador ${u} creado con rol ${newAdmin.value.role}. Comparte la contraseña por un canal seguro y pídele que la cambie al entrar.`);
+    newAdmin.value = { username: '', password: '', role: 'editor' };
+    showNewAdmin.value = false;
+    await loadUsers();
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudo crear el administrador.');
+  } finally {
+    busyId.value = null;
+  }
+}
+
+async function setUserRole(id: string, role: 'owner' | 'editor') {
+  if (busyId.value) return;
+  busyId.value = 'role-' + id;
+  try {
+    await adminUpdateUser(id, { role });
+    await loadUsers();
+    say('ok', 'Rol actualizado.');
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudo cambiar el rol.');
+  } finally {
+    busyId.value = null;
+  }
+}
+
+async function setUserDisabled(id: string, disabled: boolean) {
+  if (busyId.value) return;
+  busyId.value = 'dis-' + id;
+  try {
+    await adminUpdateUser(id, { disabled });
+    await loadUsers();
+    say('ok', disabled ? 'Acceso revocado: el usuario ya no puede entrar y sus sesiones se cerraron.' : 'Usuario rehabilitado.');
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudo actualizar el acceso.');
+  } finally {
+    busyId.value = null;
+  }
+}
+
+async function revokeSessions(id: string) {
+  if (busyId.value) return;
+  busyId.value = 'rev-' + id;
+  try {
+    const res = await adminRevokeUserSessions(id);
+    say('ok', `Sesiones cerradas (${res.revoked}).`);
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudieron revocar las sesiones.');
+  } finally {
+    busyId.value = null;
+  }
+}
+
+async function changeOwnPassword() {
+  if (busyId.value) return;
+  if (pwForm.value.next !== pwForm.value.confirm) { say('err', 'La nueva contraseña y su confirmación no coinciden.'); return; }
+  if (pwForm.value.next.length < 12) { say('err', 'La nueva contraseña debe tener al menos 12 caracteres.'); return; }
+  busyId.value = 'pw-change';
+  try {
+    await adminChangePassword(pwForm.value.current, pwForm.value.next);
+    pwForm.value = { current: '', next: '', confirm: '' };
+    say('ok', 'Contraseña actualizada.');
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudo cambiar la contraseña.');
+  } finally {
+    busyId.value = null;
+  }
 }
 
 // ---------------------------------------------------------------- biblioteca
 const fMode = ref('');
-const fKind = ref('');
+const fKind = ref('question');
 const fStatus = ref('');
 const fCategory = ref('');
 const fRating = ref('');
@@ -98,7 +221,7 @@ const range = computed(() => visibleRange(page.value, pageSize.value, totalCards
 const activeFilters = computed(() => {
   const out: Array<{ key: string; label: string }> = [];
   if (fMode.value) out.push({ key: 'fMode', label: `Modo: ${fMode.value}` });
-  if (fKind.value) out.push({ key: 'fKind', label: `Tipo: ${fKind.value}` });
+  if (fKind.value && fKind.value !== 'question') out.push({ key: 'fKind', label: `Tipo: ${fKind.value}` });
   if (fStatus.value) out.push({ key: 'fStatus', label: `Estado: ${fStatus.value}` });
   if (fCategory.value) out.push({ key: 'fCategory', label: `Cat: ${fCategory.value}` });
   if (fRating.value) out.push({ key: 'fRating', label: `Rating: ${fRating.value}` });
@@ -107,7 +230,7 @@ const activeFilters = computed(() => {
 });
 
 function clearFilters() {
-  fMode.value = ''; fKind.value = ''; fStatus.value = '';
+  fMode.value = ''; fKind.value = 'question'; fStatus.value = '';
   fCategory.value = ''; fRating.value = ''; fSearch.value = '';
   page.value = 1;
   loadCards();
@@ -115,7 +238,7 @@ function clearFilters() {
 
 function removeFilter(key: string) {
   if (key === 'fMode') fMode.value = '';
-  if (key === 'fKind') fKind.value = '';
+  if (key === 'fKind') fKind.value = 'question';
   if (key === 'fStatus') fStatus.value = '';
   if (key === 'fCategory') fCategory.value = '';
   if (key === 'fRating') fRating.value = '';
@@ -145,7 +268,15 @@ function canEdit(c: StudioCard): boolean {
   return c.kind !== 'special' && c.status !== 'published';
 }
 
-const draft = ref({ kind: 'question' as 'question' | 'answer', mode: 'familiar' as StudioCard['mode'], responseFormat: 'cards' as 'cards' | 'free_text' | 'hybrid', text: '', category: 'general', isUnit: true, answersText: '', allowFreeText: true });
+const draft = ref({ mode: 'familiar' as StudioCard['mode'], text: '', category: 'general', answersText: '', allowFreeText: true });
+const draftAnswerCount = computed(() => draft.value.answersText.split('\n').map((l) => l.trim()).filter(Boolean).length);
+const draftErrors = computed(() => {
+  const errs: string[] = [];
+  if (!draft.value.text.trim()) errs.push('Escribe la pregunta.');
+  else if (draft.value.text.includes('____')) errs.push('La pregunta no lleva marcador ____: las respuestas se eligen aparte.');
+  if (draftAnswerCount.value < 5) errs.push(`Añade al menos 5 respuestas propias (llevas ${draftAnswerCount.value}).`);
+  return errs;
+});
 
 async function loadCards() {
   loadingCards.value = true;
@@ -178,19 +309,21 @@ async function loadCards() {
 
 async function createCard() {
   if (busyId.value) return;
+  if (draftErrors.value.length) { say('err', draftErrors.value.join(' ')); return; }
   busyId.value = 'nuevo';
   try {
-    const body: Record<string, unknown> = { kind: draft.value.kind, mode: draft.value.mode, text: draft.value.text, category: draft.value.category || 'general' };
-    if (draft.value.kind === 'question') {
-      if (draft.value.isUnit) {
-        // Nuevo modelo editorial: pregunta con respuestas propias, sin marcador.
-        const answers = draft.value.answersText.split('\n').map((l) => l.trim()).filter(Boolean).map((text) => ({ text }));
-        body.answers = answers;
-        body.allowFreeText = draft.value.allowFreeText;
-      } else {
-        body.responseFormat = draft.value.responseFormat;
-      }
-    }
+    // Flujo pregunta-céntrico: siempre se crea una unidad editorial
+    // (pregunta con sus respuestas propias). Las respuestas sueltas del
+    // modelo legado no se crean desde aquí.
+    const answers = draft.value.answersText.split('\n').map((l) => l.trim()).filter(Boolean).map((text) => ({ text }));
+    const body: Record<string, unknown> = {
+      kind: 'question',
+      mode: draft.value.mode,
+      text: draft.value.text.trim(),
+      category: draft.value.category || 'general',
+      answers,
+      allowFreeText: draft.value.allowFreeText,
+    };
     const res = await adminFetch<{ card: StudioCard; warnings: Array<{ message: string }> }>('/admin/cards', { method: 'POST', body });
     showCreate.value = false;
     draft.value.text = '';
@@ -231,7 +364,7 @@ async function buildAssistPrompt() {
         tone: assist.value.tone.trim() || undefined,
         context: assist.value.context.trim() || undefined,
         preferences: assist.value.preferences.trim() || undefined,
-        questionDraft: draft.value.kind === 'question' && draft.value.text.trim() ? draft.value.text.trim() : undefined,
+        questionDraft: draft.value.text.trim() ? draft.value.text.trim() : undefined,
         answerCount: assist.value.answerCount,
       },
     });
@@ -418,6 +551,10 @@ async function duplicate(id: string) {
 }
 
 function askStatus(id: string, status: string) {
+  if (status === 'published' && !canPublish.value) {
+    say('err', 'Solo el propietario puede publicar. Guarda como aprobada y pide revisión.');
+    return;
+  }
   const needsConfirm = status === 'published' || status === 'inactive' || status === 'archived';
   if (!needsConfirm) {
     setStatus(id, status);
@@ -641,6 +778,7 @@ onMounted(() => {
         <h2>Content Studio</h2>
       </div>
       <div v-if="authed" class="studio-head-actions">
+        <span v-if="adminUser" class="badge" :class="isOwner ? 'unit' : 'mode'">{{ adminUser.username }} · {{ isOwner ? 'propietario' : 'editor' }}</span>
         <span v-if="pendingCount" class="pending-chip">{{ pendingCount }} pendientes</span>
         <button class="btn btn-secondary btn-sm" @click="logout">Cerrar sesión</button>
       </div>
@@ -668,13 +806,15 @@ onMounted(() => {
 
     <template v-else>
       <nav class="tabs" role="tablist" aria-label="Secciones del Content Studio">
-        <button role="tab" :aria-selected="tab === 'biblio'" :class="{ active: tab === 'biblio' }" @click="tab = 'biblio'">Biblioteca</button>
+        <button role="tab" :aria-selected="tab === 'biblio'" :class="{ active: tab === 'biblio' }" @click="tab = 'biblio'">Preguntas</button>
         <button role="tab" :aria-selected="tab === 'generar'" :class="{ active: tab === 'generar' }" @click="tab = 'generar'">Generar</button>
         <button role="tab" :aria-selected="tab === 'propuestas'" :class="{ active: tab === 'propuestas' }" @click="tab = 'propuestas'">Propuestas</button>
+        <button role="tab" :aria-selected="tab === 'users'" :class="{ active: tab === 'users' }" @click="tab = 'users'; loadUsers()">{{ isOwner ? 'Administradores' : 'Mi cuenta' }}</button>
       </nav>
 
       <!-- BIBLIOTECA -->
-      <section v-if="tab === 'biblio'" class="panel" aria-label="Biblioteca de contenido">
+      <section v-if="tab === 'biblio'" class="panel" aria-label="Preguntas de contenido">
+        <p class="muted">Cada pregunta es una unidad editorial con sus propias respuestas. Crea la pregunta, añade al menos 5 respuestas y muévela por <strong>Borrador → En revisión → Aprobada → Publicada</strong>. Solo el propietario publica.</p>
         <div class="filters" role="search">
           <label>Modo
             <select v-model="fMode" @change="applyFilters">
@@ -685,11 +825,11 @@ onMounted(() => {
             </select>
           </label>
           <label>Tipo
-            <select v-model="fKind" @change="applyFilters">
-              <option value="">Todos</option>
+            <select v-model="fKind" @change="applyFilters" title="El flujo principal son preguntas; las respuestas sueltas son legado">
               <option value="question">Preguntas</option>
-              <option value="answer">Respuestas</option>
-              <option value="special">Especiales</option>
+              <option value="">Todo (incluye legado)</option>
+              <option value="answer">Respuestas sueltas (legado)</option>
+              <option value="special">Especiales (solo lectura)</option>
             </select>
           </label>
           <label>Estado
@@ -722,7 +862,7 @@ onMounted(() => {
           </label>
           <button class="btn btn-secondary btn-sm" :disabled="loadingCards" @click="applyFilters">Filtrar</button>
           <button class="btn btn-secondary btn-sm" :disabled="!activeFilters.length" @click="clearFilters">Limpiar</button>
-          <button class="btn btn-primary btn-sm" @click="showCreate = !showCreate">+ Nueva</button>
+          <button class="btn btn-primary btn-sm" @click="showCreate = !showCreate">+ Nueva pregunta</button>
         </div>
 
         <div v-if="activeFilters.length" class="chips" aria-label="Filtros activos">
@@ -739,14 +879,9 @@ onMounted(() => {
         </div>
 
         <div v-if="showCreate" class="card-form">
-          <h4>Nueva carta (borrador)</h4>
+          <h4>Nueva pregunta (se guarda como borrador)</h4>
+          <p class="muted">Sin selectores: escribe la pregunta y sus respuestas. Se publica solo tras revisión y aprobación.</p>
           <div class="form-grid">
-            <label>Tipo
-              <select v-model="draft.kind">
-                <option value="question">Pregunta</option>
-                <option value="answer">Respuesta</option>
-              </select>
-            </label>
             <label>Modo
               <select v-model="draft.mode">
                 <option value="familiar">Familiar</option>
@@ -754,25 +889,19 @@ onMounted(() => {
                 <option value="chaos">Chaos</option>
               </select>
             </label>
-            <label v-if="draft.kind === 'question' && !draft.isUnit">Formato
-              <select v-model="draft.responseFormat">
-                <option value="cards">cards</option>
-                <option value="free_text">free_text</option>
-                <option value="hybrid">hybrid</option>
-              </select>
-            </label>
-            <label>Categoría <input v-model="draft.category" class="input" maxlength="40" /></label>
+            <label>Categoría <input v-model="draft.category" class="input" maxlength="40" placeholder="Ej: cocina, calle, trabajo" /></label>
+            <label class="check"><input v-model="draft.allowFreeText" type="checkbox" /> Admite respuesta libre además de elegir carta</label>
           </div>
-          <label v-if="draft.kind === 'question'" class="check"><input v-model="draft.isUnit" type="checkbox" /> Unidad editorial (pregunta con respuestas propias, sin ____)</label>
-          <label v-if="draft.kind === 'question' && draft.isUnit" class="check"><input v-model="draft.allowFreeText" type="checkbox" /> Admite respuesta libre además de elegir carta</label>
-          <label>Texto
-            <textarea v-model="draft.text" class="input" rows="2" maxlength="280" :placeholder="draft.kind === 'question' && draft.isUnit ? 'Pregunta sin marcador ____ (ej: ¿Qué hay en la nevera a las 3am?)' : 'cards/hybrid: exactamente un ____ · free_text: sin marcador'" />
+          <label>Pregunta (sin marcador ____)
+            <textarea v-model="draft.text" class="input" rows="2" maxlength="280" placeholder="Ej: ¿Qué hay en la nevera a las 3am?" />
           </label>
-          <label v-if="draft.kind === 'question' && draft.isUnit">Respuestas propias (una por línea, mín. 5 para publicar)
-            <textarea v-model="draft.answersText" class="input" rows="4" maxlength="3000" placeholder="Una respuesta por línea" />
+          <label>Respuestas propias (una por línea, mínimo 5 para poder publicar)
+            <textarea v-model="draft.answersText" class="input" rows="4" maxlength="3000" placeholder="Una respuesta por línea&#10;Ej: Un tupper misterioso&#10;La luz encendida" />
           </label>
+          <p class="muted" role="status">Respuestas: {{ draftAnswerCount }} / 5 mínimas · Estado inicial: Borrador</p>
+          <p v-if="draftErrors.length" class="muted" role="alert">Falta: {{ draftErrors.join(' ') }}</p>
           <div class="row">
-            <button class="btn btn-primary btn-sm" :disabled="!draft.text.trim() || busyId === 'nuevo'" @click="createCard">{{ busyId === 'nuevo' ? 'Creando…' : 'Crear borrador' }}</button>
+            <button class="btn btn-primary btn-sm" :disabled="!draft.text.trim() || draftAnswerCount < 1 || busyId === 'nuevo'" @click="createCard">{{ busyId === 'nuevo' ? 'Creando…' : 'Crear borrador' }}</button>
             <button class="btn btn-secondary btn-sm" @click="showCreate = false">Cancelar</button>
             <button class="btn btn-secondary btn-sm" @click="showAssist = !showAssist; if (showAssist && !assist.context) useDraftAsContext()">{{ showAssist ? 'Ocultar asistencia' : 'Asistencia OpenCode' }}</button>
           </div>
@@ -807,7 +936,7 @@ onMounted(() => {
         <p v-if="loadingCards" class="muted" role="status">Cargando…</p>
         <template v-else>
           <p v-if="!cards.length && totalCards > 0" class="empty" role="status">Sin resultados con estos filtros. <button class="link-btn" @click="clearFilters">Limpiar filtros</button></p>
-          <p v-else-if="!cards.length" class="empty" role="status">La biblioteca está vacía. Crea tu primer borrador arriba: se publicará solo cuando tú lo apruebes y publiques.</p>
+          <p v-else-if="!cards.length" class="empty" role="status">No hay preguntas todavía. Crea tu primera pregunta arriba: entrará como borrador y se publicará solo tras revisión.</p>
           <template v-else>
             <ul class="card-list">
               <li v-for="c in cards" :key="c.id" class="card-row" :class="{ special: c.kind === 'special' }">
@@ -822,10 +951,11 @@ onMounted(() => {
                     <span v-if="c.kind === 'special'" class="badge effect">efecto {{ effectId(c) }}</span>
                     <span class="badge rating">{{ c.contentRating ?? '—' }}</span>
                     <span class="badge cat">{{ c.category }}</span>
-                    <span class="badge status" :data-s="c.status">{{ c.status }}</span>
+                    <span class="badge status" :data-s="c.status">{{ STATUS_LABEL[c.status] ?? c.status }}</span>
                   </p>
                   <p v-if="c.kind === 'special'" class="muted">Solo lectura: conserva el efecto de juego original.</p>
                   <p v-else-if="c.status === 'published'" class="muted">Publicada: duplícala para editar sin tocar el mazo.</p>
+                  <p v-else-if="c.is_unit" class="muted">Pregunta con {{ c.answers?.length ?? 0 }} respuestas propias · libre: {{ c.allow_free_text ? 'sí' : 'no' }}.</p>
                 </div>
                 <div class="card-actions">
                   <button v-if="canEdit(c)" class="btn-mini" :disabled="!!busyId" @click="editing = { ...c }">Editar</button>
@@ -833,10 +963,11 @@ onMounted(() => {
                   <button class="btn-mini" @click="showHistory(c.id)">Historial</button>
                     <ConfirmButton v-if="c.kind !== 'special' && c.status !== 'published'" :disabled="!!busyId" action-label="Eliminar carta" @confirm="deleteCard(c.id)" />
                   <button v-if="c.kind === 'question'" class="btn-mini" :disabled="combosBusy" @click="showCombos(c.id)">Vista previa</button>
-                  <button v-if="c.is_unit && canEdit(c)" class="btn-mini accent" @click="openUnit(c.id)">Respuestas</button>
+                  <button v-if="c.is_unit" class="btn-mini accent" @click="openUnit(c.id)">Respuestas ({{ c.answers?.length ?? 0 }})</button>
                   <template v-for="s in (NEXT_STATUS[c.status] ?? [])" :key="s">
-                    <button class="btn-mini accent" :disabled="busyId === 'status-' + c.id" @click="askStatus(c.id, s)">→ {{ s }}</button>
+                    <button v-if="s !== 'published' || canPublish" class="btn-mini accent" :disabled="busyId === 'status-' + c.id" @click="askStatus(c.id, s)" :title="s === 'published' ? 'Publicar: entra en los mazos (solo propietario)' : 'Cambiar estado'">→ {{ STATUS_LABEL[s] ?? s }}</button>
                   </template>
+                  <span v-if="(NEXT_STATUS[c.status] ?? []).includes('published') && !canPublish" class="muted">Publicar: solo propietario</span>
                 </div>
               </li>
             </ul>
@@ -1026,6 +1157,85 @@ onMounted(() => {
             </li>
           </ul>
         </div>
+      </section>
+
+      <!-- ADMINISTRADORES (solo owner) + MI CUENTA (todos) -->
+      <section v-if="tab === 'users'" class="panel" aria-label="Gestión de administradores">
+        <template v-if="isOwner">
+        <h3>Administradores</h3>
+        <p class="muted">Cada colaborador entra con su propio usuario y contraseña. <strong>Editor</strong>: crea y edita preguntas, pero no publica ni gestiona usuarios. <strong>Propietario</strong>: publica y gestiona accesos. Nunca compartas tu cuenta.</p>
+        <div class="row">
+          <button class="btn btn-primary btn-sm" @click="showNewAdmin = !showNewAdmin">{{ showNewAdmin ? 'Ocultar formulario' : '+ Invitar administrador' }}</button>
+          <button class="btn btn-secondary btn-sm" :disabled="loadingUsers" @click="loadUsers">Recargar</button>
+        </div>
+        <div v-if="showNewAdmin" class="card-form">
+          <h4>Nuevo administrador (alta segura)</h4>
+          <div class="form-grid">
+            <label>Usuario <input v-model="newAdmin.username" class="input" maxlength="64" placeholder="Ej: maria.edita" autocomplete="off" /></label>
+            <label>Rol
+              <select v-model="newAdmin.role">
+                <option value="editor">Editor (recomendado)</option>
+                <option value="owner">Propietario</option>
+              </select>
+            </label>
+          </div>
+          <label>Contraseña temporal (mín. 12 caracteres; compártela por un canal seguro)
+            <input v-model="newAdmin.password" class="input" type="text" maxlength="256" placeholder="Se pide cambio al entrar" autocomplete="off" />
+          </label>
+          <div class="row">
+            <button class="btn btn-secondary btn-sm" @click="suggestPassword">Generar contraseña</button>
+            <button class="btn btn-primary btn-sm" :disabled="!newAdmin.username.trim() || newAdmin.password.length < 12 || busyId === 'new-admin'" @click="createAdminUser">{{ busyId === 'new-admin' ? 'Creando…' : 'Crear acceso' }}</button>
+          </div>
+          <p class="muted">El nuevo administrador debe cambiar su contraseña en «Mi cuenta» al entrar.</p>
+        </div>
+        <p v-if="loadingUsers" class="muted" role="status">Cargando administradores…</p>
+        <ul v-else class="card-list">
+          <li v-for="u in users" :key="u.id" class="card-row">
+            <div class="card-main">
+              <p class="card-text">{{ u.username }} <span v-if="u.id === adminUser?.id" class="muted">(tú)</span></p>
+              <p class="badges">
+                <span class="badge" :class="u.role === 'owner' ? 'unit' : 'mode'">{{ u.role === 'owner' ? 'propietario' : 'editor' }}</span>
+                <span v-if="u.disabledAt" class="badge status" data-s="rejected">acceso revocado</span>
+                <span v-else class="badge status" data-s="published">activo</span>
+                <span class="badge cat">último acceso: {{ u.lastLoginAt ?? 'nunca' }}</span>
+              </p>
+            </div>
+            <div class="card-actions">
+              <button v-if="u.role !== 'owner'" class="btn-mini" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserRole(u.id, 'owner')">Hacer propietario</button>
+              <button v-if="u.role !== 'editor'" class="btn-mini" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserRole(u.id, 'editor')">Pasar a editor</button>
+              <button v-if="!u.disabledAt" class="btn-mini danger" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserDisabled(u.id, true)">Revocar acceso</button>
+              <button v-else class="btn-mini accent" :disabled="!!busyId" @click="setUserDisabled(u.id, false)">Rehabilitar</button>
+              <button class="btn-mini" :disabled="!!busyId" @click="revokeSessions(u.id)">Cerrar sesiones</button>
+            </div>
+          </li>
+        </ul>
+        <div class="card-form">
+          <h4>Mi cuenta</h4>
+          <div class="form-grid">
+            <label>Actual <input v-model="pwForm.current" class="input" type="password" autocomplete="current-password" /></label>
+            <label>Nueva (mín. 12) <input v-model="pwForm.next" class="input" type="password" autocomplete="new-password" /></label>
+            <label>Confirmar <input v-model="pwForm.confirm" class="input" type="password" autocomplete="new-password" @keyup.enter="changeOwnPassword" /></label>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" :disabled="!pwForm.current || pwForm.next.length < 12 || busyId === 'pw-change'" @click="changeOwnPassword">{{ busyId === 'pw-change' ? 'Guardando…' : 'Cambiar mi contraseña' }}</button>
+          </div>
+        </div>
+        </template>
+        <template v-else>
+          <h3>Mi cuenta</h3>
+          <p class="muted">Has entrado como <strong>{{ adminUser?.username }}</strong> (editor). Puedes crear y editar preguntas, pero no publicar ni gestionar usuarios.</p>
+          <div class="card-form">
+            <h4>Cambiar mi contraseña</h4>
+            <div class="form-grid">
+              <label>Actual <input v-model="pwForm.current" class="input" type="password" autocomplete="current-password" /></label>
+              <label>Nueva (mín. 12) <input v-model="pwForm.next" class="input" type="password" autocomplete="new-password" /></label>
+              <label>Confirmar <input v-model="pwForm.confirm" class="input" type="password" autocomplete="new-password" @keyup.enter="changeOwnPassword" /></label>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" :disabled="!pwForm.current || pwForm.next.length < 12 || busyId === 'pw-change'" @click="changeOwnPassword">{{ busyId === 'pw-change' ? 'Guardando…' : 'Cambiar mi contraseña' }}</button>
+            </div>
+          </div>
+        </template>
       </section>
 
     </template>

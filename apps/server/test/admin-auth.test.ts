@@ -66,7 +66,7 @@ test('login por sesión crea cookie HttpOnly y permite /admin/status + /me; logo
   assert.doesNotMatch(cookieLine, /super-secret-password/);
   const loginBody = login.json() as { user: { username: string; role: string } };
   assert.equal(loginBody.user.username, 'Owner');
-  assert.equal(loginBody.user.role, 'admin');
+  assert.equal(loginBody.user.role, 'owner');
 
   const me = await built.app.inject({ method: 'GET', url: '/admin/auth/me', headers: { cookie: cookie! } });
   assert.equal(me.statusCode, 200);
