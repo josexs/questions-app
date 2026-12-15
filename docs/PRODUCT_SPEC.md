@@ -16,7 +16,7 @@ A private online party card game for friends. Players answer funny or absurd pro
 
 | Area | Decision |
 |---|---|
-| Voting | All eligible players vote anonymously. Players cannot vote for their own answer. |
+| Voting | All eligible players vote anonymously. Players cannot vote for their own answer, except with exactly 2 eligible voters, where self-voting is allowed. |
 | Match control | Automatic round progression. The room creator configures and starts the match; they are not a permanent judge. |
 | Timers | Configurable timers for response and voting phases. |
 | Identity | Guest access using alias + room code. No account required. |
@@ -52,23 +52,29 @@ Absurd combinations, unusual challenges and selected special rules. Keep the fir
 ## 5. Card and content model
 
 ### Card families
-- **Question cards:** present a prompt or situation.
-- **Answer cards:** predefined responses dealt into players' hands.
-- **Special cards:** optional rule modifiers used by Chaos or compatible packs.
+- **Question cards:** present a prompt or situation. Each question is an **editorial unit**: it carries its own set of 5–10 answers and is published only as a complete unit.
+- **Answer cards:** predefined responses that belong exclusively to one question. They are never dealt into hands, never shared across questions and never mixed with other units.
+- **Special cards:** optional rule modifiers used by Chaos or compatible packs (editorial data only; no executable mechanics).
 
 ### Response formats
-Each question defines exactly one format:
-- `cards`: only predefined answer cards.
-- `free_text`: only a player-written answer.
-- `hybrid`: player chooses either a predefined card or free text.
+Each published unit defines how players may answer, via its own answers plus an optional free-text flag (`allow_free_text`):
+- `cards`: choose one of the unit's answers (unit without free text).
+- `hybrid`: choose one of the unit's answers or write a free-text answer (unit with free text).
+- `free_text` (legacy flat cards only): only a player-written answer. Flat legacy cards never enter matches; the engine only selects complete units.
 
 ### Content packages
-Initial packages:
-- Familiar Base.
-- Adult Base.
-- Chaos Base.
 
-Packages and cards must be data-driven so new packs can be added without rewriting the game engine.
+The legacy editorial library was permanently discarded (December 2026): no legacy questions, answers or specials are kept, archived, restorable or consultable, and no fallback may recover them.
+
+The new library is built from scratch in Content Studio (MongoDB is the single source of playable content). Packages and cards remain data-driven so new packs can be added without rewriting the game engine.
+
+- Quality over quantity: natural, understandable, funny, mode-appropriate questions; answers that combine into coherent, funny pairings. No bulk generation of hundreds of cards.
+- The product owner creates and approves all content, assisted by AI for drafting, variants, duplicate/ambiguity detection, naturalness review and combo evaluation.
+- AI assistance never publishes: proposals enter as drafts and publication always requires human approval. No real LLM integration is claimed until a provider is implemented and configured.
+- Only units with status `published` enter the decks (flat legacy cards, loose answers and specials are ignored by the engine even if published). The `base-*.json` files are a legacy portable format and the former seed baseline, not the runtime source, and must not reintroduce discarded content. Production boot never inserts cards from them (not even as drafts): an empty database stays empty and new content is created exclusively in Content Studio. An empty published set is valid and starting a match without enough published content is rejected with an explicit error.
+- A unit is publishable only with at least 5 of its own answers; the question text never carries a blank marker.
+- A match requires at least as many published units as configured rounds (validated before starting; questions never repeat within a match while alternatives exist). Content exhaustion mid-match is impossible: the unit set is fixed when the match starts.
+- QA fixtures live only in isolated in-memory databases and never mix with the real library.
 
 ### Suggested card metadata
 - Stable ID, text, type, category, pack, compatible modes, content rating and active status.
@@ -77,15 +83,17 @@ Packages and cards must be data-driven so new packs can be added without rewriti
 
 ## 6. Standard round lifecycle
 
-1. **Question:** server selects a compatible question from enabled packs and broadcasts it.
-2. **Response:** each eligible player submits one valid answer using the question's response format. The response timer is configurable.
+1. **Question:** the server selects a compatible published unit (never repeated within the match while alternatives exist) and broadcasts the question together with its full answer set and the free-text flag. There is no per-player hand.
+2. **Response:** each eligible player submits one valid answer: one of the unit's answers, or a free-text answer when the unit allows it. The server rejects answers from other units, unknown cards, disabled free text, empty/oversized text and duplicate submissions. The response timer is configurable.
 3. **Close submissions:** phase ends when all eligible players submit or the deadline expires. Missing responses are recorded as missed.
-4. **Anonymous reveal:** valid answers are shuffled and shown without author identity.
-5. **Voting:** every eligible player may cast one anonymous vote for another player's answer. The server rejects self-votes, duplicate votes and late/invalid votes. Voting timer is configurable.
-6. **Results:** reveal votes and winner, award points and update the leaderboard.
-7. **Next round:** replenish hands as needed and automatically advance after a short results interval.
+4. **Anonymous reveal:** valid answers are shuffled once and shown without author identity, in a stable order that does not change between reads or reconnects. The internal player-to-answer mapping is never sent to clients during voting — not in payloads, state, events or API responses.
+5. **Voting:** every eligible player may cast one anonymous vote for another player's answer. The server rejects self-votes (except when there are exactly 2 eligible voters, where self-voting is allowed), duplicate votes and late/invalid votes. Voting timer is configurable.
+6. **Results:** reveal votes, winning answers and points, and update the leaderboard. Winning authors are revealed by alias (existing behavior); non-winning answers stay anonymous.
+7. **Next round:** automatically advance after a short results interval with a new, unused unit. The last round finishes the match.
 
 The server is authoritative for deadlines and phase transitions. Client clocks are display-only.
+
+Free-text answers are never merged with each other or with editorial answers, even when the text is identical: each submission is its own anonymous entry, keeping vote attribution and scoring unambiguous. Free-text answers are never saved into Content Studio.
 
 ## 7. Scoring
 
@@ -197,10 +205,10 @@ The MVP is acceptable when:
 4. The lobby is synchronized.
 5. The creator can configure and start the match.
 6. A complete match progresses automatically through the configured rounds.
-7. Card-only, free-text and hybrid question formats work.
-8. Answer cards are dealt and replenished correctly.
-9. Answers are revealed anonymously.
-10. All eligible players can vote, without self-voting or duplicate votes.
+7. Unit questions work: every round offers the unit's own answers, with optional free text per `allow_free_text`.
+8. Units never repeat within a match while alternatives exist; insufficient units reject the start with a clear error.
+9. Answers are revealed anonymously (stable order, no authorship in any payload).
+10. All eligible players can vote, without self-voting (except with exactly 2 eligible voters, where self-voting is allowed) or duplicate votes.
 11. Scoring, ties and leaderboard are correct.
 12. Response and voting timers are configurable and enforced server-side.
 13. Reconnection restores match state without losing or duplicating actions.

@@ -11,12 +11,14 @@ Status: **domain/content foundation implemented** (no WS/DB/UI integration in th
 ## Domain model (pure)
 
 Core types (`packages/domain/src/game.ts`):
-- `MatchState`: id, roomId, status (`pending|in_progress|finished`), config, players, stable `playerOrder`, `handsByPlayerId`, `discardPileCardIds`, `scoresByPlayerId`, rounds, `currentRoundIndex`, `usedQuestionIds`.
-- `MatchConfig`: rounds, handSize, answerSeconds, voteSeconds, resultsSeconds, mode.
+- `MatchState`: id, roomId, status (`pending|in_progress|finished`), config, players, stable `playerOrder`, `handsByPlayerId` (legacy, always empty since Fase G), `discardPileCardIds` (legacy, unused), `scoresByPlayerId`, rounds, `currentRoundIndex`, `usedQuestionIds`.
+- `MatchConfig`: rounds, handSize (legacy: validated but ignored by the engine), answerSeconds, voteSeconds, resultsSeconds, mode.
 - `MatchPlayer`: playerId, alias, seat, connected, active.
+- `QuestionCard`: id, text, responseFormat (derived: `hybrid` iff the unit allows free text, else `cards`), mode, `answers` (the unit's own options), `allowFreeText`.
 - `RoundState`: roundIndex, question, phase, deadlines, `eligiblePlayerIds` snapshot, `submissionsByPlayerId`, `revealOrder` (anonymous), `anonymousToPlayerId` (internal mapping), `votesByVoterPlayerId` (internal), result.
 - `Submission`: playerId, kind (`card|free_text`), cardId?, text, submittedAtMs.
 - `RevealedAnswer` (public): anonymousId, text, kind (no author).
+- `PublicRoundProjection` (public): round, `offeredAnswers` (unit options, identical for all players), `allowFreeText`, plus phase/deadlines/eligibility/vote counts (no author or voter mappings).
 - `VoteRecord` (internal): voterPlayerId + anonymousAnswerId.
 - `RoundResult`: winningAnonymousIds, winnerPlayerIds, pointsByPlayerId, votesByAnonymousAnswerId, scoresAfterRound.
 
@@ -31,23 +33,25 @@ Round phases (`RoundPhase`):
 4. `votes_closed` — voting closed (transition step).
 5. `results` — round result computed and shown until results deadline.
 
-Transitions (pure functions): `createMatch` -> `dealHands` -> `startMatch` -> (`submitAnswer`*) -> `closeResponses` -> `revealAnswers` -> (`castVote`*) -> `closeVotes` -> `resolveRound` -> `advanceRound` (next round) or `advanceRound/finishMatch` (complete).
+Transitions (pure functions): `createMatch` -> `startMatch` (requires a unit question with its own answers) -> (`submitAnswer`*) -> `closeResponses` -> `revealAnswers` -> (`castVote`*) -> `closeVotes` -> `resolveRound` -> `advanceRound` (next unused unit) or `finishMatch` (complete).
 
 Invalid phase/action transitions throw typed `DomainError` (no silent mutation). `resolveRound` is idempotent when already resolved.
 
 ## Response validation
 
-- Formats: `cards` (cardId from player hand + card text), `free_text` (plain text), `hybrid` (either).
+- Formats derive from the unit: `cards` (unit without free text), `hybrid` (unit with free text). There are no hand-only or text-only units.
+- `card`: cardId must belong to the active unit's answer set (never another unit, never a shared deck). The answer text is taken from the unit, never from the client. The same option may be chosen by several players (options are not consumed; no discards).
+- `free_text`: allowed only when the unit's `allowFreeText` is true. Normalized (trim/collapse spaces), non-empty, max 280 chars, rejects obvious HTML/control chars; not silently truncated. Rendering must still escape output.
+- Identical texts are never merged: each submission is its own anonymous entry (1:1 submission → anonymousId → player), keeping vote attribution unambiguous.
 - One submission per eligible active player per round; duplicates rejected.
-- Card must be in player hand; consumed on submit and recorded in discard pile (cannot be reused).
-- Free text normalized (trim/collapse spaces), non-empty, max 280 chars, rejects obvious HTML/control chars; not silently truncated. Rendering must still escape output.
 - Late submissions rejected (`nowMs > responseDeadlineAtMs`).
 
 ## Anonymous voting
 
 - Only during `voting` phase and before/at deadline.
 - One vote per eligible active voter; duplicate rejected.
-- Self-vote rejected (internal mapping used for validation).
+- Self-vote rejected with 3+ eligible voters; allowed with exactly 2
+  (internal mapping used for validation).
 - Invalid anonymous answer target rejected.
 - Public projection exposes revealed answers without author and vote counts by anonymousId; it does **not** expose voter->answer mapping or anonymousId->author mapping.
 
@@ -73,7 +77,7 @@ Invalid phase/action transitions throw typed `DomainError` (no silent mutation).
 - `voteSeconds`: 10-120 (default 30)
 - `resultsSeconds`: 3-30 (default 8)
 - `rounds`: 1-30 (default 10)
-- `handSize`: 3-12 (default 7)
+- `handSize`: 3-12 (default 7) — legacy: still validated for protocol compatibility, ignored by the engine (no hands since Fase G)
 - free text max length: 280 chars
 
 ## Content schema
@@ -89,7 +93,7 @@ Invalid phase/action transitions throw typed `DomainError` (no silent mutation).
 
 ## Product ambiguities / proposed resolutions
 
-- **Eligible voters when no submission:** spec states "every eligible player can vote"; engine allows eligible active players to vote even if they did not submit (cannot self-vote only when own answer exists). Proposed, deterministic.
+- **Eligible voters when no submission:** spec states "every eligible player can vote"; engine allows eligible active players to vote even if they did not submit (cannot self-vote only when own answer exists and there are 3+ eligible voters). Proposed, deterministic.
 - **No-vote rounds:** treated as no winner / 0 points (spec defines points for winning/tied winning answers only).
 - **Exact deadline boundary:** submission/vote at exact `deadline` is accepted; after deadline rejected; closure allowed at/after deadline. Proposed deterministic rule.
 - **Disconnect handling in domain:** represented by `connected/active` flags; disconnected-but-active players remain eligible until marked left/inactive; closure requires active eligible actors or deadline.

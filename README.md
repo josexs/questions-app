@@ -1,15 +1,29 @@
 # Party Card Game (`questions-app`)
 
-Mobile-first multiplayer party card game (MVP foundation).
+Mobile-first multiplayer party card game for friends (private rooms, anonymous voting, server-authoritative matches). Status: **playable MVP, preparing for private beta** (see `docs/PRODUCT_SPEC.md` for the approved baseline). Not a public launch.
 
-> Status: **foundation/scaffold only**. The game engine, rooms, voting, and match flows are not implemented yet.
+## What is implemented
+
+- Private rooms with shareable code (2–10 players), guest aliases, no accounts.
+- Room creation + lobby with live updates, host configuration (mode, rounds, timers) and host transfer.
+- Complete match loop: unit questions (each with its own 5–10 answers), card or free-text answers, anonymous reveal, one vote per player, scoring (+3 per winning answer, ties share), rounds without repeats, rematch with history.
+- Reconnection with the same identity, expired-session cleanup, duplicate/concurrency protection.
+- Content Studio (`#/admin`, `ADMIN_TOKEN`): editorial library of question units, proposals with `studio-proposals/2` import, review flow (`draft → pending → approved → published`), assist prompts.
+- QA: isolated in-memory environments, multi-client WebSocket end-to-end (`npm run qa -w @party/server`).
+
+## How a match works
+
+1. The host creates a room and shares the code; guests join with an alias.
+2. The host configures mode/rounds/timers and starts. Rounds = published units; starting without enough units is rejected with a clear error.
+3. Each round offers the unit's own answers (plus free text when the unit allows it). Everyone answers, answers are revealed anonymously in stable order, everyone votes (no self-votes, except with exactly 2 voters).
+4. Winners score, leaderboard updates, next round starts automatically; rematch available at the end.
 
 ## Stack (approved foundation)
 
 - **Frontend:** Vue 3 + Vite + TypeScript (`apps/web`)
 - **Backend:** Node.js + Fastify + WebSocket + TypeScript (`apps/server`)
 - **Shared packages:** `packages/domain`, `packages/protocol`, `packages/content`
-- **Persistence:** SQLite (WAL) via Node built-in `node:sqlite`
+- **Persistence:** MongoDB Atlas (official `mongodb` driver, no ODM; isolated in-memory MongoDB for tests and QA)
 - **No Redis / no runtime AI / no paid gameplay services** in MVP
 
 ## Requirements
@@ -33,10 +47,18 @@ npm run dev:server
 npm run dev:web
 ```
 
-- Server: http://localhost:3000
-- Health check: http://localhost:3000/health
-- WebSocket: ws://localhost:3000/ws
+- Server: http://localhost:3002
+- Health check: http://localhost:3002/health
+- WebSocket: ws://localhost:3002/ws
 - Web (Vite): http://localhost:5173
+
+## Editorial library (new, from scratch)
+
+- The legacy question/answer/special library was permanently discarded (December 2026). Nothing is kept, archived or restorable.
+- Content is rebuilt from zero in Content Studio by the product owner, with AI as drafting/review assistant only.
+- AI never publishes: proposals enter as drafts; publication always requires human approval.
+- MongoDB is the single source of playable content; only `published` cards deal. QA fixtures are in-memory only.
+- Production boot performs no file-seed: an empty database stays empty; new cards are created exclusively in Content Studio.
 
 ## Session / reconnection policy (Task 03)
 
@@ -61,6 +83,10 @@ npm run typecheck
 npm run test
 npm run build
 ```
+
+## Beta privada
+
+- `docs/PRIVATE_BETA_CHECKLIST.md`: configuración y comprobaciones antes de una beta (sin secretos, sin accesos reales).
 
 ## Repo notes
 

@@ -12,7 +12,7 @@ naturales y coherentes con cada modo al leerlas en voz alta.
 
 ## 1. Requisitos previos
 
-- App levantada en local: `npm run dev:server` (:3000) y `npm run dev:web` (:5173).
+- App levantada en local: `npm run dev:server` (:3002) y `npm run dev:web` (:5173).
 - Contenido actual: Familiar 24P/100R · Adulto 18P/75R · Caos 18P/75R (+2 especiales).
 - Jugadores: 2–10 por sala (el servidor exige mínimo 2 conectados).
 - Modo Adulto: solo mayores de 18; cada participante acepta el aviso +18.

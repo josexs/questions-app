@@ -8,9 +8,9 @@ Estado a fecha del último commit de `feat/match-integration`.
 ┌─────────────┐   WS match.* / room.*   ┌──────────────────┐
 │  Web (Vue)  │ ◄─────────────────────► │  Fastify + WS    │
 │  Dark Chaos │   match.state (público) │  RoomHub         │
-│  Caos en la │   match.hand (privado)  │  RoomService     │
-│  Mesa       │                         │  MatchService ◄──┼── SQLite WAL
-└─────────────┘                         │  packs base-*    │   (rooms, players,
+│  Caos en la │   match.hand (legado,   │  RoomService     │
+│  Mesa       │   siempre vacío)        │  MatchService ◄──┼── MongoDB
+└─────────────┘                         │  unidades publ.  │   (rooms, players,
                                         └──────────────────┘    sessions, matches)
                                                  │ engine puro
                                         ┌────────▼─────────┐
@@ -21,59 +21,67 @@ Estado a fecha del último commit de `feat/match-integration`.
 
 - El servidor es la única autoridad: puntuaciones, fases, deadlines, validez de
   respuestas/votos y anonimato se deciden en `@party/domain` + `MatchService`.
-- El cliente solo renderiza proyecciones públicas (`projectMatchPublic`) y su
-  mano privada (`match.hand`). Los textos de carta los resuelve el servidor
-  desde el mazo (el cliente envía solo `cardId`).
-- Persistencia: cada mutación guarda el `MatchState` JSON en la tabla `matches`
-  (migración 003). Los timers son in-memory y se re-arman al arrancar
+- El cliente solo renderiza la proyección pública (`projectMatchPublic`): la
+  pregunta con sus `offeredAnswers` y `allowFreeText`. Los textos de carta los
+  resuelve el servidor desde la unidad activa (el cliente envía solo `cardId`
+  de una opción de la ronda, o texto libre si la unidad lo permite).
+- Persistencia: cada mutación guarda el `MatchState` JSON en la colección
+  `matches` de MongoDB. Los timers son in-memory y se re-arman al arrancar
   (`resumeAll`) a partir de los deadlines almacenados.
-- Contenido: `packages/content/packs/base-{familiar,adult,chaos}.json`
-  (starter packs con las tres respuestas `cards`/`free_text`/`hybrid`).
-  Los packs del mismo modo se combinan; `dev-fixture-*` y `sample` siguen
-  disponibles para tests.
+- Contenido: unidades editoriales publicadas en Content Studio (MongoDB es la
+  única fuente). Solo entran preguntas con respuestas propias; las planas,
+  las respuestas sueltas y las especiales se ignoran. Sin fallback a JSON:
+  con la biblioteca vacía el inicio se rechaza.
 
 ## Flujo conectado (verificado con 3 navegadores reales)
 
 Crear sala → compartir código/enlace → unirse → lobby en vivo → empezar
-(host, mín. 2) → repartir manos privadas → responder (carta/texto/híbrido) →
-cierre automático → revelado anónimo → votar (sin auto-voto ni duplicados) →
-resultados (+3, empates comparten) → avance automático → … → final y
-clasificación. Desconexión/reconexión conserva mano y envíos.
+(host, mín. 2) → ofrecer las respuestas de la unidad → responder (carta de la
+unidad/texto libre si lo permite) →
+cierre automático → revelado anónimo (orden estable) → votar (sin auto-voto con 3+ votantes,
+permitido con 2, sin duplicados) →
+resultados (+3, empates comparten) → avance automático con unidad nueva → … → final y
+clasificación. Desconexión/reconexión conserva envíos y la misma vista anónima.
 
 ## Reglas respetadas del motor
 
-Sin auto-voto, sin votos/respuestas duplicadas, una respuesta por jugador y
-ronda, carta consumida al usarla, texto libre 1–280 sin HTML, deadlines
+Sin auto-voto (con 3+ votantes; permitido con 2), sin votos/respuestas duplicadas, una respuesta por jugador y
+ronda, carta siempre de la unidad activa (las opciones no se consumen; varios jugadores pueden elegir la misma),
+texto libre 1–280 sin HTML solo si la unidad lo permite, textos idénticos sin fusionar, deadlines
 absolutos del servidor, puntuación 3/0 con empates, ganadores por total.
 
-## Mazos y límites efectivos (auditoría PR #4)
+## Mazos y límites efectivos (Fase G: unidades editoriales)
+
+> Nota (2026-12-13): la biblioteca editorial antigua descrita abajo fue
+> eliminada definitivamente de Atlas (`studio_cards = 0`, sin copias).
+> Los tamaños y contenidos citados son históricos; la biblioteca nueva se
+> construye desde cero en Content Studio. Solo las unidades `published`
+> (pregunta + 5–10 respuestas propias) entran en los mazos; con la biblioteca
+> vacía el inicio se rechaza.
 
 - Tamaños: Familiar 24 preguntas/100 respuestas · Adulto 18/75 · Caos 18/75
   (`base-*`; dev-fixtures y sample se combinan en el mismo mazo por modo).
-- El motor exige `jugadores × mano` cartas únicas al repartir y no repite
-  preguntas: el servidor valida antes de iniciar (falla rápido con mensaje
-  accionable, sin escrituras parciales) y la UI limita los sliders con
-  `match.deck_info` (p. ej. Adulto 10 jug. → mano máx. 8; rondas máx. 15 en UI).
-- Reposición: al avanzar ronda se rellena desde cartas nunca repartidas; si se
-  agotan, se reciclan descartes no retenidos en manos (RNG inyectado,
-  determinista en tests). Invariantes: sin duplicados en una mano, nunca se
-  reparte una carta retenida en otra mano, el historial enviado no se altera.
-- Límites efectivos: Familiar 10 jug. × mano 10 y 24 rondas · Adulto/Caos
-  10 jug. × mano 7 y 18 rondas. Configuraciones imposibles se rechazan al
-  iniciar (test: 10 jug. × mano 12 → "necesitas 120").
+  **Histórico (modelo plano anterior a Fase G)**: los `base-*` ya no alimentan
+  partidas; el motor ignora preguntas sin respuestas propias.
+- El motor exige al menos tantas unidades publicadas como rondas configuradas
+  y no repite preguntas mientras haya alternativas: el servidor valida antes
+  de iniciar (falla rápido con mensaje accionable, sin escrituras parciales)
+  y la UI limita las rondas con `match.deck_info` (unidades por modo).
+- Sin manos ni reposición: cada ronda ofrece las respuestas de su unidad;
+  los envíos las referencian sin consumirlas. No hay reciclaje de descartes.
+- Configuraciones imposibles se rechazan al iniciar (tests: 0 unidades →
+  "No hay unidades publicadas"; 1 unidad con 2 rondas → "insuficientes
+  para 2 rondas").
 
 ## Pendiente (no inventado, documentado)
 
-- Revancha con la misma sala (tras `finished` hay que crear sala nueva).
 - Entrar a mitad de partida (`join` sigue limitado a salas `waiting`).
-- Edición de configuración en el lobby (el protocolo `room.update_config`
-  existe; falta UI de anfitrión).
-- Efectos de cartas especiales de Caos (solo datos `effect.id` + aviso
-  "efecto visual" en el texto; sin ejecución en el motor).
-- Catálogo de contenido ampliado (los `base-*` son starter packs).
+- Efectos de cartas especiales de Caos (solo datos `effect.id`; sin ejecución en el motor).
+- Catálogo de contenido ampliado (la biblioteca nueva se construye en Content Studio).
 - Contador atrás como display (el servidor manda); sonidos/hápticos.
 - Tests E2E modernos (protractor legacy no se usa); la cobertura real está en
-  `apps/server/test/match-flow.test.ts` (ciclo completo + 3 clientes WS).
+  `apps/server/test/match-flow.test.ts` (ciclo completo + 3 clientes WS) y el QA
+  aislado `npm run qa` (21 pasos E2E con unidades en memoria).
 
 ## Nombre del juego
 
@@ -84,8 +92,8 @@ Chaos). Renombrado en la app real y en el prototipo (sigue funcionando igual).
 
 ```bash
 npm install
-npm run dev:server   # :3000 (SQLite ./data/party-game.db, crea .env si falta)
-npm run dev:web      # :5173
+npm run dev:server   # :3002 (MongoDB según .env; MONGODB_DB=questions)
+npm run dev:web      # :5190
 ```
 
 Abrir http://localhost:5173 en 3 ventanas/pestañas (o móviles en la misma
