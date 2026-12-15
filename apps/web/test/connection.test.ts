@@ -8,7 +8,10 @@ import {
   WAKING_AFTER_MS,
   WAKING_MESSAGE,
   decideEntryAction,
+  isRecoverableOfflineError,
   phaseForElapsed,
+  reconcileBootPhaseOnStatus,
+  reconnectResync,
   waitForBackend,
 } from '../src/connection.js';
 
@@ -148,4 +151,34 @@ test('8. transiciones visuales: connecting → waking según el tiempo', () => {
   assert.ok(WAKING_MESSAGE.includes('minuto'));
   assert.ok(FAILED_MESSAGE.includes('Reintentar'));
   assert.ok(OFFLINE_ACTION_MESSAGE.length > 0);
+});
+
+test('9. error offline recuperable: solo se limpia el aviso de conexión', () => {
+  assert.equal(isRecoverableOfflineError(OFFLINE_ACTION_MESSAGE), true);
+  assert.equal(isRecoverableOfflineError('Error de dominio: sala llena'), false);
+  assert.equal(isRecoverableOfflineError('No se pudo contactar con la sala. Comprueba tu conexión e inténtalo de nuevo.'), false);
+  assert.equal(isRecoverableOfflineError(null), false);
+});
+
+test('10. reconciliación de boot: un online real promueve a ready; la caída posterior conserva ready', () => {
+  assert.equal(reconcileBootPhaseOnStatus('connecting', true), 'ready');
+  assert.equal(reconcileBootPhaseOnStatus('waking', true), 'ready');
+  assert.equal(reconcileBootPhaseOnStatus('failed', true), 'ready');
+  assert.equal(reconcileBootPhaseOnStatus('ready', true), 'ready');
+  // Tras estar operativo, una caída no revierte a failed (la UI muestra reconectando).
+  assert.equal(reconcileBootPhaseOnStatus('ready', false), 'ready');
+  assert.equal(reconcileBootPhaseOnStatus('failed', false), 'failed');
+});
+
+test('A4 resincronización: solo lecturas idempotentes, nunca acciones', () => {
+  // En create se relee el mazo; en partida con sesión, el estado del match.
+  assert.deepEqual(reconnectResync('create', true, false), { deckInfo: true, matchState: false });
+  assert.deepEqual(reconnectResync('game', true, true), { deckInfo: false, matchState: true });
+  // Sin conexión no se pide nada; sin sesión no se pide estado de partida.
+  assert.deepEqual(reconnectResync('create', false, false), { deckInfo: false, matchState: false });
+  assert.deepEqual(reconnectResync('game', false, true), { deckInfo: false, matchState: false });
+  assert.deepEqual(reconnectResync('game', true, false), { deckInfo: false, matchState: false });
+  // Home/lobby: ninguna lectura automática.
+  assert.deepEqual(reconnectResync('home', true, false), { deckInfo: false, matchState: false });
+  assert.deepEqual(reconnectResync('lobby', true, true), { deckInfo: false, matchState: false });
 });

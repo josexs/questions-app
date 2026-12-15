@@ -8,12 +8,17 @@ export class RoomSocket {
   private handlers = new Set<Handler>();
   private statusHandlers = new Set<StatusHandler>();
   private reconnectTimer: number | null = null;
-  private lastSession: { roomCode: string; sessionToken: string } | null = null;
   private connecting: Promise<void> | null = null;
   private userClosed = false;
 
   /** Single-flight connect with timeout. Never hangs forever. */
   connect(timeoutMs = 8000): Promise<void> {
+    // Reuse an already-open transport: avoids duplicate sockets and
+    // inconsistent status events when boot/manual retry races with the
+    // socket's own reconnect loop.
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return Promise.resolve();
+    }
     if (this.connecting) return this.connecting;
     this.userClosed = false;
     this.connecting = this.doConnect(timeoutMs).finally(() => {
@@ -25,29 +30,45 @@ export class RoomSocket {
   private doConnect(timeoutMs: number): Promise<void> {
     return new Promise((resolve, reject) => {
       let settled = false;
+      // Cada intento crea su propia instancia y la registra como vigente.
+      // Los listeners solo actúan si su instancia sigue siendo la actual:
+      // un evento tardío de un socket antiguo nunca puede degradar una
+      // conexión nueva ni programar reconexiones espurias.
+      const sock = new WebSocket(appConfig.wsUrl);
+      this.ws = sock;
+      const isCurrent = () => this.ws === sock;
+      // Un solo aviso de caída por intento: error/timeout/close convergen aquí.
+      let notifiedDown = false;
+      const markDown = () => {
+        if (notifiedDown) return;
+        notifiedDown = true;
+        if (isCurrent()) this.emitStatus(false);
+      };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        try { this.ws?.close(); } catch { /* ignore */ }
-        this.emitStatus(false);
+        // El timeout cierra exclusivamente su propia instancia.
+        try { sock.close(); } catch { /* ignore */ }
+        markDown();
         reject(new Error('WebSocket connect timeout'));
       }, timeoutMs);
       const done = (ok: boolean, err?: unknown) => {
-        if (settled) return;
+        if (settled || !isCurrent()) return;
         settled = true;
         clearTimeout(timer);
         if (ok) {
           this.emitStatus(true);
           resolve();
         } else {
-          this.emitStatus(false);
+          markDown();
           reject(err instanceof Error ? err : new Error('WebSocket failed to connect'));
         }
       };
-      this.ws = new WebSocket(appConfig.wsUrl);
-      this.ws.addEventListener('open', () => done(true));
-      this.ws.addEventListener('error', (e) => done(false, e));
-      this.ws.addEventListener('message', (ev) => {
+      sock.addEventListener('open', () => done(true));
+      sock.addEventListener('error', (e) => done(false, e));
+      sock.addEventListener('message', (ev) => {
+        // Mensajes de una conexión antigua: pertenecen a otro transporte.
+        if (!isCurrent()) return;
         try {
           const msg = JSON.parse(String(ev.data));
           this.handlers.forEach((h) => h(msg));
@@ -55,10 +76,15 @@ export class RoomSocket {
           // ignore malformed
         }
       });
-      this.ws.addEventListener('close', () => {
-        this.emitStatus(false);
+      sock.addEventListener('close', () => {
+        // Close de una instancia que ya no es la vigente: ignorar.
+        if (!isCurrent()) return;
+        markDown();
         // Re-establish the transport even without a session yet, unless the
         // user explicitly closed it: a drop before login must not brick the UI.
+        // Transporte únicamente: no se envía ningún comando aquí. La capa de
+        // aplicación (App.vue) es la única responsable de `room.reconnect`,
+        // con un único requestId por intento lógico de restauración.
         if (!this.userClosed) this.scheduleReconnect();
       });
     });
@@ -93,25 +119,15 @@ export class RoomSocket {
     return !!this.ws && this.ws.readyState === WebSocket.OPEN;
   }
 
-  setSession(session: { roomCode: string; sessionToken: string } | null) {
-    this.lastSession = session;
-  }
-
   private scheduleReconnect() {
     if (this.reconnectTimer || this.userClosed) return;
     this.reconnectTimer = window.setTimeout(async () => {
       this.reconnectTimer = null;
       if (this.userClosed) return;
+      // Carrera close/open ya resuelta por otro camino: no reconectar.
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
       try {
         await this.connect();
-        if (this.lastSession) {
-          this.send({
-            v: '1.0',
-            type: 'room.reconnect',
-            requestId: crypto.randomUUID(),
-            payload: { roomCode: this.lastSession.roomCode, sessionToken: this.lastSession.sessionToken },
-          });
-        }
       } catch {
         this.scheduleReconnect();
       }
