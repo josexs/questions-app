@@ -48,6 +48,7 @@ test('rejects room.join without requestId', () => {
 test('accepts match commands with session auth', () => {
   for (const cmd of [
     { type: 'match.start', payload: { roomCode: 'ABC123', sessionToken: 'x'.repeat(20) } },
+    { type: 'match.rematch', payload: { roomCode: 'ABC123', sessionToken: 'x'.repeat(20) } },
     { type: 'match.submit_answer', payload: { roomCode: 'ABC123', sessionToken: 'x'.repeat(20), kind: 'card', cardId: 'fa-01' } },
     { type: 'match.submit_answer', payload: { roomCode: 'ABC123', sessionToken: 'x'.repeat(20), kind: 'free_text', text: 'hola' } },
     { type: 'match.cast_vote', payload: { roomCode: 'ABC123', sessionToken: 'x'.repeat(20), anonymousAnswerId: 'r0a1' } },
@@ -98,6 +99,39 @@ test('builds match.state and match.hand events', () => {
     payload: { roomCode: 'ABC123', roundIndex: 0, hand: [{ id: 'fa-01', text: 'Mi dignidad' }] },
   });
   assert.equal(hand.type, 'match.hand');
+});
+
+test('match.state round carries unit options without authors', () => {
+  const round = {
+    roundIndex: 0,
+    question: { id: 'u1', text: '¿Qué hay?', responseFormat: 'hybrid' as const },
+    offeredAnswers: [{ id: 'u1-a1', text: 'Un tupper' }, { id: 'u1-a2', text: 'Un paraguas' }],
+    allowFreeText: true,
+    phase: 'collecting_responses' as const,
+    responseDeadlineAtMs: 1, voteDeadlineAtMs: null, resultsDeadlineAtMs: null,
+    eligiblePlayerIds: ['p1'], submittedPlayerIds: [], revealedAnswers: [],
+    voteCountsByAnonymousId: {}, votedPlayerIds: [], result: null,
+  };
+  const state = makeServerEvent({
+    v: PROTOCOL_VERSION, type: 'match.state',
+    payload: {
+      room: {
+        id: 'r1', code: 'ABC123', status: 'in_progress' as const, hostPlayerId: 'p1',
+        config: { maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 8, mode: 'familiar' as const, adultHostConfirmed: false },
+        players: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      },
+      match: {
+        id: 'm1', roomId: 'r1', status: 'in_progress' as const,
+        config: { rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 8, mode: 'familiar' as const },
+        players: [], scoresByPlayerId: {}, currentRoundIndex: 0, round,
+      },
+    },
+  });
+  assert.equal(state.type, 'match.state');
+  if (state.type === 'match.state') {
+    assert.deepEqual(state.payload.match?.round?.offeredAnswers, round.offeredAnswers);
+    assert.equal(state.payload.match?.round?.allowFreeText, true);
+  }
 });
 
 test('accepts match.deck_info without session', () => {

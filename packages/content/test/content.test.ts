@@ -17,15 +17,15 @@ async function loadJson(rel: string) {
 }
 
 test('sample content pack validates', async () => {
-  const pack = parseContentPack(await loadJson('../packs/sample-familiar.json'));
+  const pack = parseContentPack(await loadJson('../packs/dev/sample-familiar.json'));
   assert.equal(pack.mode, 'familiar');
   assert.equal(pack.cards.length > 0, true);
 });
 
 test('dev fixture packs validate for all initial modes', async () => {
-  const familiar = parseContentPack(await loadJson('../packs/dev-fixture-familiar.json'));
-  const adult = parseContentPack(await loadJson('../packs/dev-fixture-adult.json'));
-  const chaos = parseContentPack(await loadJson('../packs/dev-fixture-chaos.json'));
+  const familiar = parseContentPack(await loadJson('../packs/dev/dev-fixture-familiar.json'));
+  const adult = parseContentPack(await loadJson('../packs/dev/dev-fixture-adult.json'));
+  const chaos = parseContentPack(await loadJson('../packs/dev/dev-fixture-chaos.json'));
   assert.equal(familiar.mode, 'familiar');
   assert.equal(adult.mode, 'adult');
   assert.equal(chaos.mode, 'chaos');
@@ -37,7 +37,7 @@ test('dev fixture packs validate for all initial modes', async () => {
 });
 
 test('adult content is rejected in familiar pack (rating isolation)', async () => {
-  const familiar = await loadJson('../packs/dev-fixture-familiar.json');
+  const familiar = await loadJson('../packs/dev/dev-fixture-familiar.json');
   familiar.cards[0].contentRating = 'adult';
   const result = validateContentPack(familiar);
   assert.equal(result.ok, false);
@@ -45,14 +45,14 @@ test('adult content is rejected in familiar pack (rating isolation)', async () =
 });
 
 test('adult mode card cannot leak into familiar pack modes', async () => {
-  const familiar = await loadJson('../packs/dev-fixture-familiar.json');
+  const familiar = await loadJson('../packs/dev/dev-fixture-familiar.json');
   familiar.cards[0].modes = ['familiar', 'adult'];
   const result = validateContentPack(familiar);
   assert.equal(result.ok, false);
 });
 
 test('familiar pack mode isolation guard rejects adult leak', async () => {
-  const adult = parseContentPack(await loadJson('../packs/dev-fixture-adult.json'));
+  const adult = parseContentPack(await loadJson('../packs/dev/dev-fixture-adult.json'));
   assert.throws(() => assertPackModeIsolation(adult, 'familiar'));
 });
 
@@ -64,7 +64,7 @@ test('invalid pack fails with useful errors', () => {
 });
 
 test('duplicate card ids are rejected', async () => {
-  const familiar = await loadJson('../packs/dev-fixture-familiar.json');
+  const familiar = await loadJson('../packs/dev/dev-fixture-familiar.json');
   familiar.cards[1].id = familiar.cards[0].id;
   const result = validateContentPack(familiar);
   assert.equal(result.ok, false);
@@ -72,7 +72,7 @@ test('duplicate card ids are rejected', async () => {
 });
 
 test('unknown special effect identifiers are rejected', async () => {
-  const chaos = await loadJson('../packs/dev-fixture-chaos.json');
+  const chaos = await loadJson('../packs/dev/dev-fixture-chaos.json');
   const special = chaos.cards.find((c: any) => c.type === 'special');
   special.effect.id = 'delete_database';
   const result = validateContentPack(chaos);
@@ -80,7 +80,7 @@ test('unknown special effect identifiers are rejected', async () => {
 });
 
 test('special cards are only allowed in chaos packs', async () => {
-  const familiar = await loadJson('../packs/dev-fixture-familiar.json');
+  const familiar = await loadJson('../packs/dev/dev-fixture-familiar.json');
   familiar.cards.push({
     id: 'bad-special',
     type: 'special',
@@ -97,15 +97,15 @@ test('special cards are only allowed in chaos packs', async () => {
 });
 
 test('question without responseFormat is rejected', async () => {
-  const familiar = await loadJson('../packs/dev-fixture-familiar.json');
+  const familiar = await loadJson('../packs/dev/dev-fixture-familiar.json');
   delete familiar.cards[0].responseFormat;
   const result = validateContentPack(familiar);
   assert.equal(result.ok, false);
 });
 
 test('loadContentPacks validates all packs', async () => {
-  const familiar = await loadJson('../packs/dev-fixture-familiar.json');
-  const adult = await loadJson('../packs/dev-fixture-adult.json');
+  const familiar = await loadJson('../packs/dev/dev-fixture-familiar.json');
+  const adult = await loadJson('../packs/dev/dev-fixture-adult.json');
   const packs = loadContentPacks([familiar, adult]);
   assert.equal(packs.length, 2);
 });
@@ -161,10 +161,10 @@ const ALL_PACK_FILES = [
   '../packs/base-familiar.json',
   '../packs/base-adult.json',
   '../packs/base-chaos.json',
-  '../packs/dev-fixture-familiar.json',
-  '../packs/dev-fixture-adult.json',
-  '../packs/dev-fixture-chaos.json',
-  '../packs/sample-familiar.json',
+  '../packs/dev/dev-fixture-familiar.json',
+  '../packs/dev/dev-fixture-adult.json',
+  '../packs/dev/dev-fixture-chaos.json',
+  '../packs/dev/sample-familiar.json',
 ];
 
 async function loadAllPacks() {

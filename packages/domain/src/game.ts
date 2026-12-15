@@ -27,11 +27,24 @@ export interface MatchPlayer {
   active: boolean;
 }
 
+export interface UnitAnswerOption {
+  id: string;
+  text: string;
+}
+
 export interface QuestionCard {
   id: string;
   text: string;
   responseFormat: ResponseFormat;
   mode: GameMode;
+  /**
+   * Respuestas propias de la unidad editorial (Fase G): el único conjunto
+   * elegible en la ronda. Vacío = pregunta plana legada (el motor la rechaza
+   * al cargar mazos; solo las unidades publicadas entran en partida).
+   */
+  answers: UnitAnswerOption[];
+  /** Si admite respuesta libre además de elegir carta. */
+  allowFreeText: boolean;
 }
 
 export interface AnswerCard {
@@ -107,8 +120,7 @@ export type DomainErrorCode =
   | 'PLAYER_NOT_ELIGIBLE'
   | 'DUPLICATE_SUBMISSION'
   | 'INVALID_SUBMISSION'
-  | 'CARD_NOT_IN_HAND'
-  | 'CARD_ALREADY_USED'
+  | 'ANSWER_NOT_IN_QUESTION'
   | 'INVALID_TEXT'
   | 'NOT_VOTING_PHASE'
   | 'NOT_RESPONSE_PHASE'
@@ -121,12 +133,13 @@ export type DomainErrorCode =
   | 'NOT_ALL_VOTED'
   | 'INVALID_CONFIG'
   | 'NO_QUESTIONS'
-  | 'NO_ANSWER_CARDS'
   | 'INSUFFICIENT_PLAYERS';
 
 export class DomainError extends Error {
-  constructor(public code: DomainErrorCode, message: string) {
+  code: DomainErrorCode;
+  constructor(code: DomainErrorCode, message: string) {
     super(message);
+    this.code = code;
   }
 }
 
@@ -138,6 +151,13 @@ export interface PublicVoteSummary {
 export interface PublicRoundProjection {
   roundIndex: number;
   question: Pick<QuestionCard, 'id' | 'text' | 'responseFormat'>;
+  /**
+   * Conjunto elegible de la unidad activa (Fase G): toda la ronda ve las
+   * mismas opciones, sin autores. Estable durante la votación.
+   */
+  offeredAnswers: UnitAnswerOption[];
+  /** Si la unidad admite respuesta libre además de elegir carta. */
+  allowFreeText: boolean;
   phase: RoundPhase;
   responseDeadlineAtMs: number;
   voteDeadlineAtMs: number | null;
@@ -270,28 +290,6 @@ export function createMatch(input: {
   };
 }
 
-export function dealHands(
-  state: MatchState,
-  answerDeck: AnswerCard[],
-  rng: () => number,
-): MatchState {
-  if (state.status !== 'pending') throw new DomainError('MATCH_ALREADY_STARTED', 'La partida ya comenzó.');
-  const next = cloneMatch(state);
-  const available = answerDeck
-    .filter((c) => c.mode === next.config.mode || next.config.mode === 'chaos')
-    .map((c) => c.id);
-  const unique = [...new Set(available)];
-  const needed = next.playerOrder.length * next.config.handSize;
-  if (unique.length < needed) throw new DomainError('NO_ANSWER_CARDS', 'No hay suficientes cartas de respuesta.');
-  const shuffled = shuffleDeterministic(unique, rng);
-  let cursor = 0;
-  for (const playerId of next.playerOrder) {
-    next.handsByPlayerId[playerId] = shuffled.slice(cursor, cursor + next.config.handSize);
-    cursor += next.config.handSize;
-  }
-  return next;
-}
-
 function requireInProgress(state: MatchState): void {
   if (state.status === 'pending') throw new DomainError('MATCH_NOT_STARTED', 'La partida no ha empezado.');
   if (state.status === 'finished') throw new DomainError('MATCH_ALREADY_FINISHED', 'La partida ya terminó.');
@@ -323,10 +321,9 @@ export function startMatch(state: MatchState, input: {
   if (input.question.mode !== state.config.mode) {
     throw new DomainError('INVALID_CONFIG', 'La pregunta no corresponde al modo de la partida.');
   }
-  // Ensure hands are dealt.
-  for (const playerId of state.playerOrder) {
-    const hand = state.handsByPlayerId[playerId] ?? [];
-    if (hand.length !== state.config.handSize) throw new DomainError('INVALID_CONFIG', 'Las manos no están repartidas correctamente.');
+  // Solo unidades editoriales: la pregunta trae su propio conjunto elegible.
+  if (!Array.isArray(input.question.answers) || input.question.answers.length === 0) {
+    throw new DomainError('INVALID_CONFIG', 'La pregunta no trae respuestas propias.');
   }
   const next = cloneMatch(state);
   next.status = 'in_progress';
@@ -357,7 +354,7 @@ function createRound(roundIndex: number, state: MatchState, question: QuestionCa
 }
 
 export type SubmitAnswerInput =
-  | { playerId: string; nowMs: number; kind: 'card'; cardId: string; cardText: string }
+  | { playerId: string; nowMs: number; kind: 'card'; cardId: string }
   | { playerId: string; nowMs: number; kind: 'free_text'; text: string };
 
 export function submitAnswer(state: MatchState, input: SubmitAnswerInput): MatchState {
@@ -374,17 +371,19 @@ export function submitAnswer(state: MatchState, input: SubmitAnswerInput): Match
   const fmt = round.question.responseFormat;
   if (input.kind === 'card' && fmt === 'free_text') throw new DomainError('INVALID_SUBMISSION', 'Esta pregunta requiere texto libre.');
   if (input.kind === 'free_text' && fmt === 'cards') throw new DomainError('INVALID_SUBMISSION', 'Esta pregunta requiere una carta.');
+  // La unidad puede cerrar el texto libre aunque el formato sea híbrido.
+  if (input.kind === 'free_text' && !round.question.allowFreeText) {
+    throw new DomainError('INVALID_SUBMISSION', 'Esta pregunta no admite texto libre.');
+  }
 
   let submission: Submission;
   if (input.kind === 'card') {
-    const hand = next.handsByPlayerId[input.playerId] ?? [];
-    if (!hand.includes(input.cardId)) throw new DomainError('CARD_NOT_IN_HAND', 'La carta no está en tu mano.');
-    if (next.discardPileCardIds.includes(input.cardId)) throw new DomainError('CARD_ALREADY_USED', 'La carta ya fue usada.');
-    const cardText = input.cardText.replace(/\s+/g, ' ').trim();
+    // La carta debe pertenecer al conjunto propio de la pregunta activa:
+    // nunca a otra pregunta ni a un mazo compartido. Sin manos ni descartes.
+    const option = round.question.answers.find((a) => a.id === input.cardId);
+    if (!option) throw new DomainError('ANSWER_NOT_IN_QUESTION', 'La carta no pertenece a esta pregunta.');
+    const cardText = option.text.replace(/\s+/g, ' ').trim();
     if (!cardText) throw new DomainError('INVALID_SUBMISSION', 'Falta el texto de la carta enviada.');
-    // Consume card from hand.
-    next.handsByPlayerId[input.playerId] = hand.filter((c) => c !== input.cardId);
-    next.discardPileCardIds.push(input.cardId);
     submission = { playerId: input.playerId, kind: 'card', cardId: input.cardId, text: cardText, submittedAtMs: input.nowMs };
   } else {
     const text = normalizeFreeText(input.text ?? '');
@@ -464,13 +463,20 @@ export function castVote(state: MatchState, input: {
   if (!voter.active) throw new DomainError('PLAYER_NOT_ELIGIBLE', 'El jugador no está activo.');
   if (!isEligible(round, input.voterPlayerId)) throw new DomainError('PLAYER_NOT_ELIGIBLE', 'El jugador no es elegible en esta ronda.');
   // Must have submitted? Spec says "Every eligible player can vote" / "all eligible voters voting may close...".
-  // Also cannot vote for own answer. A player who didn't submit can still vote? 
   // Spec: "Players who did not submit do not score that round" (scoring). "Every eligible player can vote" - says eligible player.
-  // We'll allow eligible active players to vote (including non-submitters) except self-vote is impossible if they didn't submit.
+  // We'll allow eligible active players to vote (including non-submitters). Self-vote is allowed
+  // only with exactly 2 eligible voters (see below); with 3+ it stays forbidden.
   if (round.votesByVoterPlayerId[input.voterPlayerId]) throw new DomainError('DUPLICATE_VOTE', 'Ya votaste.');
   const ownerPlayerId = round.anonymousToPlayerId[input.anonymousAnswerId];
   if (!ownerPlayerId) throw new DomainError('INVALID_VOTE_TARGET', 'Respuesta no encontrada.');
-  if (ownerPlayerId === input.voterPlayerId) throw new DomainError('SELF_VOTE', 'No puedes votar por tu propia respuesta.');
+  // Autovoto: prohibido con 3+ votantes elegibles; permitido solo cuando la
+  // votación es exactamente entre 2 (con 2 jugadores es absurdo impedirlo).
+  // Se usa el número de votantes elegibles activos de la ronda, no el total
+  // histórico de la sala: los desconectados no cuentan si están inactivos.
+  const eligibleVoterCount = activeEligibleVoterIds(next, round).length;
+  if (ownerPlayerId === input.voterPlayerId && eligibleVoterCount !== 2) {
+    throw new DomainError('SELF_VOTE', 'No puedes votar por tu propia respuesta.');
+  }
   round.votesByVoterPlayerId[input.voterPlayerId] = {
     voterPlayerId: input.voterPlayerId,
     anonymousAnswerId: input.anonymousAnswerId,
@@ -483,16 +489,25 @@ export function canCloseVotes(state: MatchState, nowMs: number): boolean {
   const round = currentRound(state);
   if (round.phase !== 'voting') return false;
   if (round.revealOrder.length === 0) return true; // nothing to vote on
-  const eligibleVoters = round.eligiblePlayerIds.filter((id) => {
-    const p = state.players.find((x) => x.playerId === id);
-    return !!p && p.active;
-  });
-  const allVoted = eligibleVoters.every((id) => !!round.votesByVoterPlayerId[id] || !canPlayerCastAnyVote(round, id));
+  const eligibleVoters = activeEligibleVoterIds(state, round);
+  const selfVoteAllowed = eligibleVoters.length === 2;
+  const allVoted = eligibleVoters.every((id) => !!round.votesByVoterPlayerId[id] || !canPlayerCastAnyVote(round, id, selfVoteAllowed));
   return allVoted || (round.voteDeadlineAtMs !== null && nowMs >= round.voteDeadlineAtMs);
 }
 
-function canPlayerCastAnyVote(round: RoundState, playerId: string): boolean {
+/** Votantes elegibles activos de la ronda (participantes válidos ahora mismo). */
+function activeEligibleVoterIds(state: MatchState, round: RoundState): string[] {
+  return round.eligiblePlayerIds.filter((id) => {
+    const p = state.players.find((x) => x.playerId === id);
+    return !!p && p.active;
+  });
+}
+
+function canPlayerCastAnyVote(round: RoundState, playerId: string, selfVoteAllowed = false): boolean {
   // Can vote if there is any revealed answer not owned by this player.
+  // With exactly 2 voters self-vote is allowed, so having any revealed
+  // answer (including only their own) is enough to be able to vote.
+  if (selfVoteAllowed) return round.revealOrder.length > 0;
   return round.revealOrder.some((a) => round.anonymousToPlayerId[a.anonymousId] !== playerId);
 }
 
@@ -652,6 +667,8 @@ export function projectRoundPublic(round: RoundState): PublicRoundProjection {
   return {
     roundIndex: round.roundIndex,
     question: { id: round.question.id, text: round.question.text, responseFormat: round.question.responseFormat },
+    offeredAnswers: round.question.answers.map((a) => ({ id: a.id, text: a.text })),
+    allowFreeText: round.question.allowFreeText,
     phase: round.phase,
     responseDeadlineAtMs: round.responseDeadlineAtMs,
     voteDeadlineAtMs: round.voteDeadlineAtMs,

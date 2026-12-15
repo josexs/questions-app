@@ -27,7 +27,7 @@
         "base",
         "resaca"
       ],
-      "text": "La resaca de ayer se explica con una sola palabra: ____.",
+      "text": "La resaca de ayer se resume en: ____.",
       "type": "question"
     },
     {
@@ -42,7 +42,7 @@
         "base",
         "ex"
       ],
-      "text": "El mensaje que nunca debiste enviar a tu ex decía: ____.",
+      "text": "Tu ex te bloqueó después de ____.",
       "type": "question"
     },
     {
@@ -1184,7 +1184,7 @@
     {
       "id": "aq-hyb-4",
       "type": "question",
-      "text": "El tatuaje que te hiciste de fiesta dice ____.",
+      "text": "El tatuaje que te hiciste de fiesta representa ____.",
       "modes": [
         "adult"
       ],

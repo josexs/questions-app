@@ -147,7 +147,7 @@
         "base",
         "poderes"
       ],
-      "text": "El superpoder más inútil sería ____.",
+      "text": "El nuevo superhéroe de barrio se llama ____.",
       "type": "question"
     },
     {
@@ -162,7 +162,7 @@
         "base",
         "moda"
       ],
-      "text": "La próxima moda de verano será ____.",
+      "text": "La próxima moda de verano la impone ____.",
       "type": "question"
     },
     {
@@ -177,7 +177,7 @@
         "base",
         "mascotas"
       ],
-      "text": "Si los perros pudieran hablar, lo primero que dirían es ____.",
+      "text": "Si los perros pudieran hablar, lo primero que pedirían sería ____.",
       "type": "question"
     },
     {
@@ -207,7 +207,7 @@
         "base",
         "barrio"
       ],
-      "text": "Lo primero que haría un alienígena al llegar a tu barrio es ____.",
+      "text": "Lo primero que visitaría un alienígena en tu barrio es ____.",
       "type": "question"
     },
     {
@@ -1527,7 +1527,7 @@
     {
       "id": "fq-cards-7",
       "type": "question",
-      "text": "La nueva atracción de la feria consiste en ____.",
+      "text": "En la feria este año hay ____.",
       "modes": [
         "familiar"
       ],
@@ -1541,7 +1541,7 @@
     {
       "id": "fq-cards-8",
       "type": "question",
-      "text": "El parte meteorológico anuncia ____ para todo el fin de semana.",
+      "text": "El pueblo lleva todo el fin de semana hablando de ____.",
       "modes": [
         "familiar"
       ],
@@ -1583,7 +1583,7 @@
     {
       "id": "fq-hyb-6",
       "type": "question",
-      "text": "El nuevo sabor de helado es ____.",
+      "text": "El nuevo sabor de helado sabe a ____.",
       "modes": [
         "familiar"
       ],
@@ -1597,7 +1597,7 @@
     {
       "id": "fq-hyb-7",
       "type": "question",
-      "text": "El lema de tu familia es ____.",
+      "text": "El grupo de la familia se llama ____.",
       "modes": [
         "familiar"
       ],

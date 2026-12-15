@@ -132,6 +132,7 @@ export const ClientCommandSchema = z.discriminatedUnion('type', [
   MessageEnvelopeSchema.extend({ type: z.literal('room.update_config'), requestId: z.string().min(1), payload: RoomUpdateConfigPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('room.accept_adult'), requestId: z.string().min(1), payload: MatchSessionPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('match.start'), requestId: z.string().min(1), payload: MatchStartPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.rematch'), requestId: z.string().min(1), payload: MatchStartPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('match.submit_answer'), requestId: z.string().min(1), payload: MatchSubmitAnswerPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('match.cast_vote'), requestId: z.string().min(1), payload: MatchCastVotePayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('match.get_state'), requestId: z.string().min(1), payload: MatchSessionPayloadSchema }),
@@ -179,6 +180,10 @@ const PublicRoundProjectionSchema = z.object({
     text: z.string(),
     responseFormat: z.enum(['cards', 'free_text', 'hybrid']),
   }),
+  /** Conjunto elegible de la unidad activa: visible para todos, sin autores. */
+  offeredAnswers: z.array(z.object({ id: z.string(), text: z.string() })),
+  /** Si la unidad admite respuesta libre además de elegir carta. */
+  allowFreeText: z.boolean(),
   phase: z.enum(['collecting_responses', 'responses_closed', 'voting', 'votes_closed', 'results']),
   responseDeadlineAtMs: z.number(),
   voteDeadlineAtMs: z.number().nullable(),
@@ -204,6 +209,7 @@ const PublicMatchProjectionSchema = z.object({
 });
 export type PublicMatchProjectionPayload = z.infer<typeof PublicMatchProjectionSchema>;
 
+/** Mano del jugador (Fase G: legado, siempre vacía; las opciones viajan en round.offeredAnswers). Se conserva por compatibilidad de protocolo. */
 const MatchHandCardSchema = z.object({ id: z.string(), text: z.string() });
 export type MatchHandCardPayload = z.infer<typeof MatchHandCardSchema>;
 export const ServerErrorPayloadSchema = z.object({

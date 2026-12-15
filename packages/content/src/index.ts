@@ -71,8 +71,10 @@ export type ContentPack = z.infer<typeof ContentPackSchema>;
 
 export type ContentValidationIssue = { path: string; message: string };
 export class ContentValidationError extends Error {
-  constructor(public issues: ContentValidationIssue[]) {
+  issues: ContentValidationIssue[];
+  constructor(issues: ContentValidationIssue[]) {
     super('Invalid content pack: ' + issues.map((i) => `${i.path}: ${i.message}`).join('; '));
+    this.issues = issues;
   }
 }
 
@@ -166,3 +168,5 @@ export function assertPackModeIsolation(pack: ContentPack, requestedMode: Conten
     if (bad) throw new ContentValidationError([{ path: `cards.${bad.id}`, message: 'Adult content leaked into familiar mode' }]);
   }
 }
+
+export * from './studio.js';

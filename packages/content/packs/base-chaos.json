@@ -1235,7 +1235,7 @@
     {
       "id": "cq-hyb-5",
       "type": "question",
-      "text": "Tu grito de guerra definitivo es ____.",
+      "text": "Tu grito de guerra definitivo invoca a ____.",
       "modes": [
         "chaos"
       ],

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DomainError,
   advanceRound,
   canCloseResponses,
   canCloseVotes,
@@ -9,7 +8,6 @@ import {
   closeResponses,
   closeVotes,
   createMatch,
-  dealHands,
   finishMatch,
   getMatchWinners,
   getTimerLimits,
@@ -20,7 +18,6 @@ import {
   revealAnswers,
   startMatch,
   submitAnswer,
-  type AnswerCard,
   type MatchState,
   type QuestionCard,
 } from '../src/index.ts';
@@ -34,18 +31,26 @@ const basePlayers = [
   { playerId: 'p3', alias: 'Carla', seat: 2 },
 ];
 
-const cardsDeck: AnswerCard[] = Array.from({ length: 30 }, (_, i) => ({ id: `c${i + 1}`, text: `Carta ${i + 1}`, mode: 'familiar' as const }));
-const questionCards: QuestionCard = { id: 'q1', text: 'Pregunta 1', responseFormat: 'cards', mode: 'familiar' };
-const questionFree: QuestionCard = { id: 'q2', text: 'Pregunta 2', responseFormat: 'free_text', mode: 'familiar' };
-const questionHybrid: QuestionCard = { id: 'q3', text: 'Pregunta 3', responseFormat: 'hybrid', mode: 'familiar' };
+function unitAnswers(n = 6, tag = ''): Array<{ id: string; text: string }> {
+  return Array.from({ length: n }, (_, i) => ({ id: `a${tag}${i + 1}`, text: `Respuesta ${tag}${i + 1}` }));
+}
+
+// Unidades editoriales (Fase G): la pregunta trae sus respuestas propias.
+const questionCards: QuestionCard = {
+  id: 'q1', text: '¿Qué hay en la nevera?', responseFormat: 'cards', mode: 'familiar',
+  answers: unitAnswers(6), allowFreeText: false,
+};
+const questionHybrid: QuestionCard = {
+  id: 'q3', text: '¿Qué se escucha?', responseFormat: 'hybrid', mode: 'familiar',
+  answers: unitAnswers(6, 'h'), allowFreeText: true,
+};
 
 function makeMatch(overrides: Partial<Parameters<typeof createMatch>[0]['config']> = {}): MatchState {
-  const m = createMatch({
+  return createMatch({
     id: 'm1', roomId: 'r1',
     config: { rounds: 2, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar', ...overrides },
     players: basePlayers,
   });
-  return dealHands(m, cardsDeck, rng);
 }
 
 function started(question: QuestionCard = questionCards): MatchState {
@@ -55,9 +60,10 @@ function started(question: QuestionCard = questionCards): MatchState {
 function submittedAll(state: MatchState, nowMs = 2000): MatchState {
   const round = state.rounds[state.currentRoundIndex]!;
   let s = state;
+  let i = 0;
   for (const pid of round.eligiblePlayerIds) {
-    const hand = s.handsByPlayerId[pid]!;
-    s = submitAnswer(s, { playerId: pid, nowMs, kind: 'card', cardId: hand[0]!, cardText: `Texto ${hand[0]}` });
+    const opt = round.question.answers[i++ % round.question.answers.length]!;
+    s = submitAnswer(s, { playerId: pid, nowMs, kind: 'card', cardId: opt.id });
   }
   return s;
 }
@@ -67,11 +73,13 @@ function toVoting(state: MatchState, nowMs = 2000): MatchState {
   return revealAnswers(closed, { nowMs, rng, anonymousIdFactory: (i) => `anon-${i}` });
 }
 
-test('createMatch creates pending match with hands empty and scores zero', () => {
+test('createMatch creates pending match with empty hands and scores zero', () => {
   const m = createMatch({ id: 'm1', roomId: 'r1', config: { rounds: 3, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' }, players: basePlayers });
   assert.equal(m.status, 'pending');
   assert.equal(m.currentRoundIndex, -1);
   assert.deepEqual(m.scoresByPlayerId, { p1: 0, p2: 0, p3: 0 });
+  // Sin manos desde Fase G: la ronda ofrece las respuestas de su unidad.
+  assert.deepEqual(m.handsByPlayerId, { p1: [], p2: [], p3: [] });
 });
 
 test('createMatch rejects insufficient players', () => {
@@ -84,16 +92,6 @@ test('createMatch accepts two players as the minimum', () => {
   assert.deepEqual(m.playerOrder, ['p1', 'p2']);
 });
 
-test('dealHands deals exact hand size and is deterministic with same rng', () => {
-  const m = createMatch({ id: 'm1', roomId: 'r1', config: { rounds: 1, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' }, players: basePlayers });
-  const a = dealHands(m, cardsDeck, rngSeq([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]));
-  const b = dealHands(m, cardsDeck, rngSeq([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]));
-  assert.deepEqual(a.handsByPlayerId, b.handsByPlayerId);
-  assert.equal(a.handsByPlayerId['p1']!.length, 3);
-  const all = Object.values(a.handsByPlayerId).flat();
-  assert.equal(new Set(all).size, all.length);
-});
-
 test('startMatch creates round 0 in collecting_responses with deadline', () => {
   const s = started();
   assert.equal(s.status, 'in_progress');
@@ -104,72 +102,80 @@ test('startMatch creates round 0 in collecting_responses with deadline', () => {
   assert.deepEqual(r.eligiblePlayerIds, ['p1', 'p2', 'p3']);
 });
 
-test('startMatch rejects invalid transition and mode mismatch', () => {
+test('startMatch rejects invalid transition, mode mismatch and answer-less questions', () => {
   const s = started();
   assert.throws(() => startMatch(s, { nowMs: 2000, question: questionCards, rng }), (e: any) => e.code === 'MATCH_ALREADY_STARTED');
   const m = makeMatch();
   assert.throws(() => startMatch(m, { nowMs: 1000, question: { ...questionCards, mode: 'adult' as any }, rng }), (e: any) => e.code === 'INVALID_CONFIG');
+  // Pregunta plana legada (sin respuestas propias): no inicia partida.
+  assert.throws(() => startMatch(makeMatch(), { nowMs: 1000, question: { ...questionCards, answers: [] }, rng }), (e: any) => e.code === 'INVALID_CONFIG');
 });
 
-test('submitAnswer accepts card, free_text and hybrid formats', () => {
-  // cards
+test('submitAnswer accepts unit card, hybrid card and hybrid free text', () => {
+  // cards-only unit
   let s = started(questionCards);
-  s = submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: s.handsByPlayerId['p1']![0]!, cardText: 'Carta' });
+  s = submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: questionCards.answers[0]!.id });
   assert.ok(s.rounds[0]!.submissionsByPlayerId['p1']);
+  assert.equal(s.rounds[0]!.submissionsByPlayerId['p1']!.text, questionCards.answers[0]!.text);
 
-  // free text
-  let f = started(questionFree);
-  f = submitAnswer(f, { playerId: 'p1', nowMs: 1500, kind: 'free_text', text: '  Hola   mundo  ' });
-  assert.equal(f.rounds[0]!.submissionsByPlayerId['p1']!.text, 'Hola mundo');
-
-  // hybrid card
+  // hybrid unit: card
   let h = started(questionHybrid);
-  h = submitAnswer(h, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: h.handsByPlayerId['p1']![0]!, cardText: 'Carta' });
+  h = submitAnswer(h, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: questionHybrid.answers[1]!.id });
   assert.equal(h.rounds[0]!.submissionsByPlayerId['p1']!.kind, 'card');
-  // hybrid text
+  // hybrid unit: free text (normalizado)
   let h2 = started(questionHybrid);
-  h2 = submitAnswer(h2, { playerId: 'p1', nowMs: 1500, kind: 'free_text', text: 'Texto libre' });
-  assert.equal(h2.rounds[0]!.submissionsByPlayerId['p1']!.kind, 'free_text');
+  h2 = submitAnswer(h2, { playerId: 'p1', nowMs: 1500, kind: 'free_text', text: '  Hola   mundo  ' });
+  assert.equal(h2.rounds[0]!.submissionsByPlayerId['p1']!.text, 'Hola mundo');
 });
 
-test('submitAnswer rejects wrong format for question', () => {
+test('submitAnswer rejects wrong format and disabled free text', () => {
   const s = started(questionCards);
   assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'free_text', text: 'hola' }), (e: any) => e.code === 'INVALID_SUBMISSION');
-  const f = started(questionFree);
-  assert.throws(() => submitAnswer(f, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: 'c1', cardText: 'x' }), (e: any) => e.code === 'INVALID_SUBMISSION');
+  const h = started(questionHybrid);
+  assert.throws(() => submitAnswer(h, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: 'c1' }), (e: any) => e.code === 'ANSWER_NOT_IN_QUESTION');
 });
 
-test('card submission validates ownership and consumes card', () => {
+test('card submission only accepts answers from the active unit (no hands, no discards)', () => {
   const s = started(questionCards);
-  const p1Hand = s.handsByPlayerId['p1']!;
-  assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: 'not-mine', cardText: 'x' }), (e: any) => e.code === 'CARD_NOT_IN_HAND');
-  const after = submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: p1Hand[0]!, cardText: 'Carta' });
-  assert.equal(after.handsByPlayerId['p1']!.includes(p1Hand[0]!), false);
-  assert.ok(after.discardPileCardIds.includes(p1Hand[0]!));
-  // cannot reuse consumed card later (simulate by trying to submit again in another state where card is gone)
-  assert.throws(() => submitAnswer(after, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: p1Hand[0]!, cardText: 'Carta' }), (e: any) => e.code === 'DUPLICATE_SUBMISSION');
+  // Carta de otra unidad: rechazada aunque exista en el mazo.
+  assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: questionHybrid.answers[0]!.id }), (e: any) => e.code === 'ANSWER_NOT_IN_QUESTION');
+  assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: 'no-existe' }), (e: any) => e.code === 'ANSWER_NOT_IN_QUESTION');
+  // La misma carta la pueden elegir varios jugadores (no se consume).
+  const after = submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: questionCards.answers[0]!.id });
+  const after2 = submitAnswer(after, { playerId: 'p2', nowMs: 1500, kind: 'card', cardId: questionCards.answers[0]!.id });
+  assert.equal(after2.rounds[0]!.submissionsByPlayerId['p1']!.text, after2.rounds[0]!.submissionsByPlayerId['p2']!.text);
 });
 
 test('duplicate submission is rejected', () => {
   let s = started(questionCards);
-  const card = s.handsByPlayerId['p1']![0]!;
-  s = submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: card, cardText: 'Carta' });
-  assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1600, kind: 'card', cardId: s.handsByPlayerId['p1']![0]!, cardText: 'Otra' }), (e: any) => e.code === 'DUPLICATE_SUBMISSION');
+  s = submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'card', cardId: questionCards.answers[0]!.id });
+  assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1600, kind: 'card', cardId: questionCards.answers[1]!.id }), (e: any) => e.code === 'DUPLICATE_SUBMISSION');
 });
 
 test('free text rejects empty/too long/html and does not silently truncate', () => {
-  const s = started(questionFree);
+  const s = started(questionHybrid);
   assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1, kind: 'free_text', text: '   ' }), (e: any) => e.code === 'INVALID_TEXT');
   assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1, kind: 'free_text', text: 'a'.repeat(281) }), (e: any) => e.code === 'INVALID_TEXT');
   assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 1, kind: 'free_text', text: '<b>hola</b>' }), (e: any) => e.code === 'INVALID_TEXT');
 });
 
+test('identical texts stay separate anonymous entries (no merging)', () => {
+  let s = started(questionHybrid);
+  s = submitAnswer(s, { playerId: 'p1', nowMs: 1500, kind: 'free_text', text: 'La misma idea' });
+  s = submitAnswer(s, { playerId: 'p2', nowMs: 1500, kind: 'free_text', text: 'La misma idea' });
+  s = submitAnswer(s, { playerId: 'p3', nowMs: 1500, kind: 'card', cardId: questionHybrid.answers[0]!.id });
+  const v = revealAnswers(closeResponses(s, { nowMs: 2000 }), { nowMs: 2000, rng, anonymousIdFactory: (i) => `m${i}` });
+  assert.equal(v.rounds[0]!.revealOrder.length, 3);
+  const owners = new Set(Object.values(v.rounds[0]!.anonymousToPlayerId));
+  assert.deepEqual([...owners].sort(), ['p1', 'p2', 'p3']);
+});
+
 test('late submission is rejected at/after boundary? deadline is inclusive for close, exclusive for submit', () => {
   const s = started(questionCards);
   // deadline is 1000 + 60000 = 61000. submit at 61001 should fail
-  assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 61001, kind: 'card', cardId: s.handsByPlayerId['p1']![0]!, cardText: 'Carta' }), (e: any) => e.code === 'DEADLINE_PASSED');
+  assert.throws(() => submitAnswer(s, { playerId: 'p1', nowMs: 61001, kind: 'card', cardId: questionCards.answers[0]!.id }), (e: any) => e.code === 'DEADLINE_PASSED');
   // at exact deadline allowed? code uses > deadline => rejected, so exact is accepted
-  const ok = submitAnswer(s, { playerId: 'p1', nowMs: 61000, kind: 'card', cardId: s.handsByPlayerId['p1']![0]!, cardText: 'Carta' });
+  const ok = submitAnswer(s, { playerId: 'p1', nowMs: 61000, kind: 'card', cardId: questionCards.answers[0]!.id });
   assert.ok(ok.rounds[0]!.submissionsByPlayerId['p1']);
 });
 
@@ -179,8 +185,8 @@ test('closeResponses requires all active submitted or deadline; reveal anonymize
   assert.equal(canCloseResponses(s, 2000), false);
   assert.throws(() => closeResponses(s, { nowMs: 2000 }), (e: any) => e.code === 'DEADLINE_NOT_REACHED');
   // submit 2 of 3
-  s = submitAnswer(s, { playerId: 'p1', nowMs: 2000, kind: 'card', cardId: s.handsByPlayerId['p1']![0]!, cardText: 'T1' });
-  s = submitAnswer(s, { playerId: 'p2', nowMs: 2000, kind: 'card', cardId: s.handsByPlayerId['p2']![0]!, cardText: 'T2' });
+  s = submitAnswer(s, { playerId: 'p1', nowMs: 2000, kind: 'card', cardId: questionCards.answers[0]!.id });
+  s = submitAnswer(s, { playerId: 'p2', nowMs: 2000, kind: 'card', cardId: questionCards.answers[1]!.id });
   assert.equal(canCloseResponses(s, 2000), false);
   // deadline allows close
   assert.equal(canCloseResponses(s, 61000), true);
@@ -229,6 +235,92 @@ test('castVote rejects self-vote, duplicate vote, invalid target, late vote, wro
   // wrong phase
   const inResponse = started();
   assert.throws(() => castVote(inResponse, { voterPlayerId: 'p1', anonymousAnswerId: 'x', nowMs: 1000 }), (e: any) => e.code === 'NOT_VOTING_PHASE');
+});
+
+function startedTwo(): MatchState {
+  const m = createMatch({
+    id: 'm2', roomId: 'r2',
+    config: { rounds: 1, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' },
+    players: basePlayers.slice(0, 2),
+  });
+  return startMatch(m, { nowMs: 1000, question: questionCards, rng });
+}
+
+function toVotingTwo(): MatchState {
+  return revealAnswers(closeResponses(submittedAll(startedTwo()), { nowMs: 2000 }), { nowMs: 2000, rng, anonymousIdFactory: (i) => `t${i}` });
+}
+
+function anonOf(s: MatchState, pid: string): string {
+  return Object.entries(s.rounds[0]!.anonymousToPlayerId).find(([, p]) => p === pid)![0];
+}
+
+test('2 jugadores: el autovoto está permitido (empate si ambos se votan)', () => {
+  let s = toVotingTwo();
+  const p1Anon = anonOf(s, 'p1');
+  const p2Anon = anonOf(s, 'p2');
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: p1Anon, nowMs: 3000 });
+  s = castVote(s, { voterPlayerId: 'p2', anonymousAnswerId: p2Anon, nowMs: 3000 });
+  s = resolveRound(closeVotes(s, { nowMs: 3000 }), { nowMs: 3000 });
+  const result = s.rounds[0]!.result!;
+  assert.deepEqual([...result.winnerPlayerIds].sort(), ['p1', 'p2']);
+  assert.equal(result.pointsByPlayerId['p1'], 3);
+  assert.equal(result.pointsByPlayerId['p2'], 3);
+});
+
+test('2 jugadores: votos cruzados empatan; 2-0 decide ganador', () => {
+  let s = toVotingTwo();
+  const p1Anon = anonOf(s, 'p1');
+  const p2Anon = anonOf(s, 'p2');
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: p2Anon, nowMs: 3000 });
+  s = castVote(s, { voterPlayerId: 'p2', anonymousAnswerId: p1Anon, nowMs: 3000 });
+  const tied = resolveRound(closeVotes(s, { nowMs: 3000 }), { nowMs: 3000 });
+  assert.deepEqual([...tied.rounds[0]!.result!.winnerPlayerIds].sort(), ['p1', 'p2']);
+
+  let t = toVotingTwo();
+  const q1 = anonOf(t, 'p1');
+  const q2 = anonOf(t, 'p2');
+  t = castVote(t, { voterPlayerId: 'p1', anonymousAnswerId: q2, nowMs: 3000 });
+  t = castVote(t, { voterPlayerId: 'p2', anonymousAnswerId: q2, nowMs: 3000 });
+  const won = resolveRound(closeVotes(t, { nowMs: 3000 }), { nowMs: 3000 });
+  assert.deepEqual(won.rounds[0]!.result!.winnerPlayerIds, ['p2']);
+  assert.equal(won.rounds[0]!.result!.pointsByPlayerId['p2'], 3);
+  assert.equal(won.rounds[0]!.result!.pointsByPlayerId['p1'], 0);
+});
+
+test('2 jugadores: duplicados e inválidos se rechazan; quien no envía puede votar', () => {
+  let s = toVotingTwo();
+  const p1Anon = anonOf(s, 'p1');
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: p1Anon, nowMs: 3000 });
+  assert.throws(() => castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: p1Anon, nowMs: 3001 }), (e: any) => e.code === 'DUPLICATE_VOTE');
+  assert.throws(() => castVote(s, { voterPlayerId: 'p2', anonymousAnswerId: 'nope', nowMs: 3001 }), (e: any) => e.code === 'INVALID_VOTE_TARGET');
+
+  // Ronda donde p2 no envía: solo hay una respuesta; ambos pueden votarla.
+  // (El cierre usa un nowMs posterior al deadline, como haría el temporizador.)
+  let u = startedTwo();
+  u = submitAnswer(u, { playerId: 'p1', nowMs: 2000, kind: 'card', cardId: questionCards.answers[0]!.id });
+  u = revealAnswers(closeResponses(u, { nowMs: 70_000 }), { nowMs: 70_000, rng, anonymousIdFactory: (i) => `u${i}` });
+  const only = anonOf(u, 'p1');
+  u = castVote(u, { voterPlayerId: 'p2', anonymousAnswerId: only, nowMs: 3000 });
+  u = castVote(u, { voterPlayerId: 'p1', anonymousAnswerId: only, nowMs: 3000 });
+  const done = resolveRound(closeVotes(u, { nowMs: 3000 }), { nowMs: 3000 });
+  assert.deepEqual(done.rounds[0]!.result!.winnerPlayerIds, ['p1']);
+});
+
+test('4 jugadores: el autovoto sigue prohibido', () => {
+  const four = [...basePlayers, { playerId: 'p4', alias: 'Dani', seat: 3 }];
+  let s = createMatch({
+    id: 'm4', roomId: 'r4',
+    config: { rounds: 1, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' },
+    players: four,
+  });
+  s = startMatch(s, { nowMs: 1000, question: questionCards, rng });
+  const opts = questionCards.answers;
+  for (const [idx, pid] of ['p1', 'p2', 'p3', 'p4'].entries()) {
+    s = submitAnswer(s, { playerId: pid, nowMs: 2000, kind: 'card', cardId: opts[idx % opts.length]!.id });
+  }
+  s = revealAnswers(closeResponses(s, { nowMs: 2000 }), { nowMs: 2000, rng, anonymousIdFactory: (i) => `f${i}` });
+  const p3Anon = anonOf(s, 'p3');
+  assert.throws(() => castVote(s, { voterPlayerId: 'p3', anonymousAnswerId: p3Anon, nowMs: 3000 }), (e: any) => e.code === 'SELF_VOTE');
 });
 
 test('scoring: winner gets 3, ties give 3 to each tied winner, no submissions/no votes score 0', () => {
@@ -286,12 +378,12 @@ test('no votes and no submissions produce no winners / zero points', () => {
 test('disconnected player: submission survives, missing submission handled by deadline, disconnected voter not required', () => {
   let s = started();
   // p1 submits then disconnects
-  s = submitAnswer(s, { playerId: 'p1', nowMs: 1000, kind: 'card', cardId: s.handsByPlayerId['p1']![0]!, cardText: 'T1' });
+  s = submitAnswer(s, { playerId: 'p1', nowMs: 1000, kind: 'card', cardId: questionCards.answers[0]!.id });
   s = markPlayerConnection(s, 'p1', false);
   // p2 disconnects before submitting
   s = markPlayerLeft(s, 'p2');
   // p3 submits
-  s = submitAnswer(s, { playerId: 'p3', nowMs: 1000, kind: 'card', cardId: s.handsByPlayerId['p3']![0]!, cardText: 'T3' });
+  s = submitAnswer(s, { playerId: 'p3', nowMs: 1000, kind: 'card', cardId: questionCards.answers[2]!.id });
   // all active eligible submitted (p2 inactive) => can close
   assert.equal(canCloseResponses(s, 1000), true);
   s = closeResponses(s, { nowMs: 1000 });
@@ -307,7 +399,7 @@ test('disconnected player: submission survives, missing submission handled by de
   assert.equal(canCloseVotes(s, s.rounds[0]!.voteDeadlineAtMs!), true);
 });
 
-test('match completion and next round flow', () => {
+test('match completion and next round flow (units never repeat while available)', () => {
   let s = started(questionCards);
   s = toVoting(s);
   const r = s.rounds[0]!;
@@ -323,10 +415,13 @@ test('match completion and next round flow', () => {
   assert.equal(s.rounds[0]!.resultsDeadlineAtMs, 5000 + 5000);
 
   // cannot advance before deadline
-  assert.throws(() => advanceRound(s, { nowMs: 9000, question: questionFree }), (e: any) => e.code === 'DEADLINE_NOT_REACHED');
+  assert.throws(() => advanceRound(s, { nowMs: 9000, question: questionHybrid }), (e: any) => e.code === 'DEADLINE_NOT_REACHED');
 
-  // advance to round 2
-  s = advanceRound(s, { nowMs: 10000, question: questionFree });
+  // repeating the used unit is rejected (no repeats while alternatives exist)
+  assert.throws(() => advanceRound(s, { nowMs: 10000, question: questionCards }), (e: any) => e.code === 'INVALID_CONFIG');
+
+  // advance to round 2 with a different unit
+  s = advanceRound(s, { nowMs: 10000, question: questionHybrid });
   assert.equal(s.status, 'in_progress');
   assert.equal(s.currentRoundIndex, 1);
   assert.equal(s.rounds[1]!.phase, 'collecting_responses');
@@ -350,7 +445,7 @@ test('invalid actions in wrong phases are rejected', () => {
   assert.throws(() => submitAnswer(pending, { playerId: 'p1', nowMs: 0, kind: 'free_text', text: 'x' }), (e: any) => e.code === 'MATCH_NOT_STARTED');
   assert.throws(() => closeResponses(pending, { nowMs: 0 }), (e: any) => e.code === 'MATCH_NOT_STARTED');
 
-  const s = started(questionFree);
+  const s = started(questionHybrid);
   // cannot reveal before close
   assert.throws(() => revealAnswers(s, { nowMs: 0, rng, anonymousIdFactory: (i) => `a${i}` }), (e: any) => e.code === 'INVALID_PHASE');
   // cannot close votes in response phase
@@ -358,7 +453,7 @@ test('invalid actions in wrong phases are rejected', () => {
 
   const voting = toVoting(started());
   // cannot submit during voting
-  assert.throws(() => submitAnswer(voting, { playerId: 'p1', nowMs: 0, kind: 'card', cardId: 'c1', cardText: 'x' }), (e: any) => e.code === 'NOT_RESPONSE_PHASE');
+  assert.throws(() => submitAnswer(voting, { playerId: 'p1', nowMs: 0, kind: 'card', cardId: 'c1' }), (e: any) => e.code === 'NOT_RESPONSE_PHASE');
   // cannot resolve before closeVotes
   assert.throws(() => resolveRound(voting, { nowMs: 0 }), (e: any) => e.code === 'INVALID_PHASE');
 });
@@ -376,14 +471,17 @@ test('resolveRound is idempotent and does not double-score', () => {
   assert.equal(resolved2.scoresByPlayerId['p2'], 3); // no double score
 });
 
-test('public projection hides author identity and voter identity', () => {
+test('public projection exposes unit options without authors and hides voter identity', () => {
   let s = toVoting(started());
   const r = s.rounds[0]!;
   const p2Anon = Object.entries(r.anonymousToPlayerId).find(([, pid]) => pid === 'p2')![0];
   s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: p2Anon, nowMs: 2000 });
   const pub = projectMatchPublic(s);
   const round = pub.round!;
-  // revealed answers have no author fields
+  // the whole unit set is visible, identical for every player, with no authors
+  assert.equal(round.offeredAnswers.length, 6);
+  assert.deepEqual(round.offeredAnswers.map((a) => a.id), questionCards.answers.map((a) => a.id));
+  assert.equal(round.allowFreeText, false);
   for (const a of round.revealedAnswers) {
     assert.equal('playerId' in a, false);
     assert.equal('alias' in a, false);
@@ -397,7 +495,7 @@ test('public projection hides author identity and voter identity', () => {
 });
 
 test('timer boundaries: exact deadline allows submit, after rejects; close allowed at deadline', () => {
-  const s = started(questionFree);
+  const s = started(questionHybrid);
   const deadline = s.rounds[0]!.responseDeadlineAtMs;
   const atDeadline = submitAnswer(s, { playerId: 'p1', nowMs: deadline, kind: 'free_text', text: 'ok' });
   assert.ok(atDeadline.rounds[0]!.submissionsByPlayerId['p1']);
@@ -416,14 +514,11 @@ test('finishMatch only from results', () => {
 });
 
 test('getMatchWinners returns tie on equal totals', () => {
-  let s = makeMatch({ rounds: 1 });
-  s = dealHands(s, cardsDeck, rng);
-  s = startMatch(s, { nowMs: 0, question: questionCards, rng });
-  s = toVoting(s);
+  const s = toVoting(started());
   // force no votes -> tie at 0
-  s = closeVotes(s, { nowMs: 999999 });
-  s = resolveRound(s, { nowMs: 999999 });
-  const winners = getMatchWinners(s);
+  const v = closeVotes(s, { nowMs: 999999 });
+  const r = resolveRound(v, { nowMs: 999999 });
+  const winners = getMatchWinners(r);
   assert.deepEqual(winners.sort(), ['p1', 'p2', 'p3']);
 });
 
