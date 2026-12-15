@@ -2,6 +2,24 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { appConfig } from './config';
 import { RoomSocket } from './ws';
+import { fetchHealth } from './health';
+import {
+  FAILED_MESSAGE,
+  HEALTH_TIMEOUT_MS,
+  OFFLINE_ACTION_MESSAGE,
+  WAKING_MESSAGE,
+  decideEntryAction,
+  waitForBackend,
+} from './connection';
+import StudioAdmin from './admin/StudioAdmin.vue';
+import {
+  JOIN_TIMEOUT_MESSAGE,
+  JOIN_TIMEOUT_MS,
+  STALE_RESTORE_NOTICE,
+  classifyRoomError,
+} from './entry-flow';
+import { changedFields, draftFromConfig } from './lobby-config';
+import { canConfirmVote, selfVoteAllowed } from './voting';
 
 type ConnectionStatus = 'connected' | 'disconnected' | 'left';
 type RoomPlayer = { id: string; alias: string; isHost: boolean; connectionStatus: ConnectionStatus; adultAccepted?: boolean };
@@ -15,9 +33,14 @@ type RoundResult = {
   winningAnonymousIds: string[]; winnerPlayerIds: string[]; pointsByPlayerId: Record<string, number>;
   votesByAnonymousAnswerId: Record<string, number>; scoresAfterRound: Record<string, number>;
 };
+type OfferedAnswer = { id: string; text: string };
 type PublicRound = {
   roundIndex: number;
   question: { id: string; text: string; responseFormat: 'cards' | 'free_text' | 'hybrid' };
+  /** Conjunto elegible de la unidad activa: idéntico para todos, sin autores. */
+  offeredAnswers: OfferedAnswer[];
+  /** Si la unidad admite respuesta libre además de elegir carta. */
+  allowFreeText: boolean;
   phase: MatchPhase;
   responseDeadlineAtMs: number;
   voteDeadlineAtMs: number | null;
@@ -35,20 +58,42 @@ type PublicMatch = {
   players: MatchPlayer[]; scoresByPlayerId: Record<string, number>;
   currentRoundIndex: number; round: PublicRound | null;
 };
-type HandCard = { id: string; text: string };
 
-const view = ref<'home' | 'create' | 'join' | 'lobby' | 'game'>('home');
+const view = ref<'home' | 'create' | 'join' | 'lobby' | 'game' | 'admin'>('home');
+
+function goAdmin() {
+  view.value = 'admin';
+  window.location.hash = '#/admin';
+}
+
+function goHome() {
+  error.value = null;
+  dropPendingCreate();
+  view.value = 'home';
+  window.location.hash = '#/';
+}
+function goCreate() {
+  error.value = null;
+  view.value = 'create';
+}
 const loading = ref(false);
 const actionLoading = ref(false);
+// Carga propia de la acción de votar: el flag global también lo usan
+// responder/iniciar/revancha con ventana de 3 s, y compartirlo dejaba el
+// botón de confirmar voto deshabilitado al abrirse la votación.
+const voteLoading = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
 const connected = ref(true);
+// Boot phase for cold starts (Render Free sleeps): 'connecting' is quiet,
+// 'waking' shows the non-blocking notice, 'failed' offers a retry. After
+// 'ready', later drops keep using the existing `connected` warn banner.
+const bootPhase = ref<'connecting' | 'waking' | 'ready' | 'failed'>('connecting');
 const room = ref<Room | null>(null);
 const me = ref<{ playerId: string; roomCode: string; sessionToken: string; alias: string } | null>(null);
 const match = ref<PublicMatch | null>(null);
-const hand = ref<HandCard[]>([]);
-const handRoundIndex = ref(-1);
-const selectedCard = ref<string | null>(null);
+const lastRoundIndex = ref(-1);
+const selectedAnswer = ref<string | null>(null);
 const votedId = ref<string | null>(null);
 const freeText = ref('');
 const showAnswerForm = ref(false);
@@ -61,6 +106,33 @@ const now = ref(Date.now());
 const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
 const socket = new RoomSocket();
 let clockTimer: number | null = null;
+
+// Entry flow: background session restore + blocking room join. The saved
+// session is only a *candidate* until the server confirms it; `me` is never
+// assigned optimistically. `ignoredEntryRequestIds` drops late answers to
+// joins/restores the user already cancelled or that already timed out.
+const restoringSession = ref(false);
+const pendingRestoreRequestId = ref<string | null>(null);
+const pendingJoinRequestId = ref<string | null>(null);
+const ignoredEntryRequestIds = new Set<string>();
+let joinTimer: number | null = null;
+// room.create has no blocking view, but without a timeout a lost response
+// would leave "Creando sala…" spinning forever. Mirror the join flow.
+const pendingCreateRequestId = ref<string | null>(null);
+let createTimer: number | null = null;
+
+function clearJoinTimer() {
+  if (joinTimer !== null) { window.clearTimeout(joinTimer); joinTimer = null; }
+}
+function clearCreateTimer() {
+  if (createTimer !== null) { window.clearTimeout(createTimer); createTimer = null; }
+}
+function dropPendingCreate() {
+  // Late answers to a superseded create must never yank the user elsewhere.
+  if (pendingCreateRequestId.value) ignoredEntryRequestIds.add(pendingCreateRequestId.value);
+  pendingCreateRequestId.value = null;
+  clearCreateTimer();
+}
 
 function saveSession() { if (me.value) localStorage.setItem('party.session', JSON.stringify(me.value)); }
 function loadSession() {
@@ -78,10 +150,6 @@ function flashNotice(msg: string) { notice.value = msg; setTimeout(() => { notic
 const isHost = computed(() => !!room.value && !!me.value && room.value.hostPlayerId === me.value.playerId);
 const connectedPlayers = computed(() => room.value?.players.filter((p) => p.connectionStatus === 'connected') ?? []);
 const deckForMode = computed(() => deckInfo.value.find((d) => d.mode === createMode.value) ?? null);
-const maxHandSize = computed(() => {
-  const answers = deckForMode.value?.answers ?? 120;
-  return Math.max(3, Math.min(12, Math.floor(answers / Math.max(2, Number(form.maxPlayers) || 2))));
-});
 const maxRounds = computed(() => {
   const questions = deckForMode.value?.questions ?? 30;
   return Math.max(1, Math.min(15, questions));
@@ -90,6 +158,48 @@ function requestDeckInfo() {
   socket.send({ v: '1.0', type: 'match.deck_info', payload: {} });
 }
 const modeLabel = computed(() => ({ familiar: 'Familiar', adult: 'Adulto +18', chaos: 'Caos' } as const)[room.value?.config.mode ?? 'familiar']);
+
+// Edición de configuración en el lobby (solo anfitrión). El servidor es la
+// única autoridad: se edita un borrador y se envían únicamente los campos que
+// difieren (changedFields). Ante un rechazo, el borrador se restaura desde
+// la sala confirmada; los no anfitriones solo ven valores del servidor.
+const editingConfig = ref(false);
+const savingConfig = ref(false);
+const pendingConfigRequestId = ref<string | null>(null);
+const configDraft = reactive<RoomConfig>({
+  maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30,
+  resultsSeconds: 8, mode: 'familiar', adultHostConfirmed: false,
+});
+const deckForDraftMode = computed(() => deckInfo.value.find((d) => d.mode === configDraft.mode) ?? null);
+const draftMaxRounds = computed(() => {
+  const questions = deckForDraftMode.value?.questions ?? 30;
+  return Math.max(1, Math.min(15, questions));
+});
+function startEditConfig() {
+  if (!room.value || !isHost.value) return;
+  Object.assign(configDraft, draftFromConfig(room.value.config));
+  editingConfig.value = true;
+  error.value = null;
+  requestDeckInfo();
+}
+function cancelEditConfig() {
+  editingConfig.value = false;
+  if (room.value) Object.assign(configDraft, draftFromConfig(room.value.config));
+}
+function setDraftMode(mode: RoomConfig['mode']) {
+  configDraft.mode = mode;
+  if (mode !== 'adult') configDraft.adultHostConfirmed = false;
+}
+function saveConfig() {
+  if (!me.value || !room.value || savingConfig.value) return;
+  const changes = changedFields(configDraft, room.value.config);
+  if (!changes) { editingConfig.value = false; return; }
+  const rid = reqId();
+  pendingConfigRequestId.value = rid;
+  savingConfig.value = true;
+  error.value = null;
+  socket.send({ v: '1.0', type: 'room.update_config', requestId: rid, payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, config: changes } });
+}
 const round = computed(() => match.value?.round ?? null);
 const phase = computed(() => round.value?.phase ?? null);
 const aliasById = computed(() => {
@@ -125,9 +235,9 @@ const iSubmitted = computed(() => !!me.value && (round.value?.submittedPlayerIds
 const iVoted = computed(() => !!me.value && (round.value?.votedPlayerIds.includes(me.value.playerId) ?? false));
 const canSubmit = computed(() => {
   if (!round.value || phase.value !== 'collecting_responses' || iSubmitted.value) return false;
-  if (round.value.question.responseFormat === 'cards') return selectedCard.value !== null;
-  if (round.value.question.responseFormat === 'free_text') return freeText.value.trim().length > 0;
-  return selectedCard.value !== null || freeText.value.trim().length > 0;
+  // La unidad siempre ofrece elegir carta; el texto libre es opcional.
+  if (!round.value.allowFreeText) return selectedAnswer.value !== null;
+  return selectedAnswer.value !== null || freeText.value.trim().length > 0;
 });
 const responseRemainingMs = computed(() => {
   if (!round.value || phase.value !== 'collecting_responses') return null;
@@ -144,7 +254,7 @@ function formatCountdown(ms: number | null): string {
 }
 
 function enterGameView() {
-  selectedCard.value = null; votedId.value = null; freeText.value = ''; showAnswerForm.value = false;
+  selectedAnswer.value = null; votedId.value = null; freeText.value = ''; showAnswerForm.value = false;
   view.value = 'game';
 }
 function refreshMatch() {
@@ -161,6 +271,16 @@ socket.onStatus((online) => {
 
 socket.on((msg) => {
   if (msg.type === 'room.created' || msg.type === 'room.joined') {
+    // Late answer to a cancelled/timed-out entry: ignore, never yank the user.
+    const incomingRequestId = (msg as { requestId?: unknown }).requestId;
+    if (typeof incomingRequestId === 'string' && ignoredEntryRequestIds.has(incomingRequestId)) return;
+    // Entry confirmed by the server: it owns `me`. Drop any pending entry state.
+    clearJoinTimer();
+    pendingJoinRequestId.value = null;
+    clearCreateTimer();
+    pendingCreateRequestId.value = null;
+    pendingRestoreRequestId.value = null;
+    restoringSession.value = false;
     const s = msg.payload.session;
     const incomingRoom = msg.payload.room as Room;
     // A stored session may point to a room whose match already finished (or
@@ -168,14 +288,14 @@ socket.on((msg) => {
     // on entry: drop the stale session and stay on home with an explanation.
     // Live rooms (waiting / in_progress) still restore as before.
     if (incomingRoom.status === 'finished' || incomingRoom.status === 'expired') {
-      clearSession(); room.value = null; match.value = null; hand.value = [];
+      clearSession(); room.value = null; match.value = null;
       loading.value = false; error.value = null; view.value = 'home';
       notice.value = 'Tu partida anterior ya terminó. Crea una sala nueva o únete con un código.';
       return;
     }
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
     room.value = msg.payload.room;
-    match.value = null; hand.value = []; selectedCard.value = null; votedId.value = null;
+    match.value = null; selectedAnswer.value = null; votedId.value = null;
     socket.setSession({ roomCode: s.roomCode, sessionToken: s.sessionToken });
     saveSession();
     loading.value = false; error.value = null;
@@ -187,6 +307,13 @@ socket.on((msg) => {
       msg.type === 'room.player_disconnected' || msg.type === 'room.player_reconnected' || msg.type === 'room.config_updated') {
     // No session (e.g. stale one just dropped): ignore background updates for old rooms.
     if (!me.value) return;
+    if (msg.type === 'room.config_updated' && typeof (msg as { requestId?: unknown }).requestId === 'string' &&
+        (msg as { requestId?: string }).requestId === pendingConfigRequestId.value) {
+      pendingConfigRequestId.value = null;
+      savingConfig.value = false;
+      editingConfig.value = false;
+      flashNotice('Configuración actualizada.');
+    }
     if (msg.payload?.room) {
       const wasStatus = room.value?.status;
       const nextRoom = msg.payload.room as Room;
@@ -208,16 +335,15 @@ socket.on((msg) => {
     // (e.g. the player choosing Inicio while the server keeps broadcasting state).
     // Enter the game automatically only while transitioning from the lobby.
     if (match.value && view.value === 'lobby') enterGameView();
-    // New round started: reset local selections.
-    if (match.value?.round && match.value.round.roundIndex !== handRoundIndex.value && hand.value.length > 0) {
-      selectedCard.value = null; votedId.value = null; freeText.value = '';
+    // New round started: reset local selections (roundIndex est estable por ronda).
+    if (match.value?.round && match.value.round.roundIndex !== lastRoundIndex.value) {
+      lastRoundIndex.value = match.value.round.roundIndex;
+      selectedAnswer.value = null; votedId.value = null; freeText.value = '';
     }
     return;
   }
   if (msg.type === 'match.hand') {
-    if (!me.value) return;
-    hand.value = Array.isArray(msg.payload?.hand) ? msg.payload.hand : [];
-    handRoundIndex.value = typeof msg.payload?.roundIndex === 'number' ? msg.payload.roundIndex : handRoundIndex.value;
+    // Legado (Fase G): siempre vacío; las opciones viajan en match.state.
     return;
   }
   if (msg.type === 'match.deck_info') {
@@ -225,7 +351,58 @@ socket.on((msg) => {
     return;
   }
   if (msg.type === 'room.error' || msg.type === 'server.error') {
+    const code = typeof msg.payload?.code === 'string' ? msg.payload.code : null;
+    const errRequestId =
+      typeof (msg as { requestId?: unknown }).requestId === 'string'
+        ? ((msg as { requestId?: string }).requestId as string)
+        : typeof msg.payload?.requestId === 'string'
+          ? (msg.payload.requestId as string)
+          : null;
+    const outcome = classifyRoomError({
+      restoring: restoringSession.value,
+      restoreRequestId: pendingRestoreRequestId.value,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      ignored: ignoredEntryRequestIds,
+      view: view.value,
+      code,
+      requestId: errRequestId,
+    });
+    if (outcome.kind === 'ignore-late') return;
+    if (outcome.kind === 'restore-stale') {
+      // Dead saved session on boot: quiet cleanup, neutral notice, no red banner.
+      restoringSession.value = false;
+      pendingRestoreRequestId.value = null;
+      clearSession(); room.value = null; match.value = null;
+      loading.value = false; error.value = null; view.value = 'home';
+      notice.value = STALE_RESTORE_NOTICE;
+      return;
+    }
+    if (outcome.kind === 'restore-failed') {
+      restoringSession.value = false;
+      pendingRestoreRequestId.value = null;
+      loading.value = false; actionLoading.value = false;
+      error.value = msg.payload?.message ?? 'Error inesperado.';
+      view.value = 'home';
+      return;
+    }
+    if (outcome.kind === 'join-failed') {
+      // Leave "Entrando..." immediately. Never touch a valid session here:
+      // the failed join never created one (`me` is only set on success).
+      clearJoinTimer();
+      pendingJoinRequestId.value = null;
+      loading.value = false; actionLoading.value = false;
+      error.value = msg.payload?.message ?? 'No se pudo entrar en la sala.';
+      view.value = 'home';
+      return;
+    }
     loading.value = false; actionLoading.value = false;
+    if (typeof errRequestId === 'string' && errRequestId === pendingConfigRequestId.value) {
+      // Rechazo del servidor al guardar configuración: recuperar el estado
+      // confirmado por el servidor en lugar de mostrar valores locales.
+      pendingConfigRequestId.value = null;
+      savingConfig.value = false;
+      if (room.value) Object.assign(configDraft, draftFromConfig(room.value.config));
+    }
     error.value = msg.payload?.message ?? 'Error inesperado.';
     if (msg.payload?.code === 'SESSION_EXPIRED' || msg.payload?.code === 'INVALID_SESSION') {
       clearSession(); room.value = null; match.value = null; view.value = 'home';
@@ -234,71 +411,158 @@ socket.on((msg) => {
 });
 
 async function ensureSocket() {
-  // Retry with backoff: a failed first connect (e.g. server starting up)
-  // must never leave the app bricked with no feedback and no retry.
-  let delayMs = 500;
-  for (;;) {
-    try {
-      await socket.connect();
-      connected.value = true;
-      return;
-    } catch {
-      connected.value = false;
-      await new Promise((r) => setTimeout(r, delayMs));
-      delayMs = Math.min(delayMs * 2, 8000);
-    }
+  // Bounded boot with visible phases: WS handshake attempts (with backoff)
+  // plus a supplementary /health probe. Readiness comes only from an OPEN
+  // socket. A failed first connect (e.g. server starting up) moves through
+  // 'waking' and ends in 'failed' with a retry instead of looping forever.
+  bootPhase.value = 'connecting';
+  try {
+    await waitForBackend({
+      connect: () => socket.connect(),
+      probeHttp: () => fetchHealth(appConfig.apiUrl, HEALTH_TIMEOUT_MS),
+      onPhase: (p) => { if (bootPhase.value === 'connecting') bootPhase.value = p; },
+    });
+    bootPhase.value = 'ready';
+    connected.value = true;
+  } catch {
+    bootPhase.value = 'failed';
+    connected.value = false;
   }
 }
 
+function retryConnection() {
+  if (bootPhase.value === 'connecting' || bootPhase.value === 'waking') return;
+  error.value = null;
+  void ensureSocket();
+}
+
 onMounted(async () => {
+  // Aceptar también la ruta /admin (además del hash #/admin): los
+  // despliegues estáticos y el dev server sirven index.html aquí.
+  if (window.location.pathname.replace(/\/+$/, '').endsWith('/admin')) {
+    window.location.hash = '#/admin';
+  }
+  if (window.location.hash === '#/admin') {
+    view.value = 'admin';
+    return;
+  }
   await ensureSocket();
   clockTimer = window.setInterval(() => { now.value = Date.now(); }, 500);
   const saved = loadSession();
   if (saved?.roomCode && saved?.sessionToken) {
-    me.value = saved;
+    // Candidate only: `me` stays null until the server confirms the session.
+    restoringSession.value = true;
+    const rid = reqId();
+    pendingRestoreRequestId.value = rid;
     socket.setSession({ roomCode: saved.roomCode, sessionToken: saved.sessionToken });
-    socket.send({ v: '1.0', type: 'room.reconnect', requestId: reqId(), payload: { roomCode: saved.roomCode, sessionToken: saved.sessionToken } });
+    socket.send({ v: '1.0', type: 'room.reconnect', requestId: rid, payload: { roomCode: saved.roomCode, sessionToken: saved.sessionToken } });
   }
 });
-onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); });
+onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); clearJoinTimer(); });
 
-// Keep the create form within what the decks can actually deal. The server
+// Keep the create form within what the units can actually offer. The server
 // re-validates at start with a clear error, but the UI must not offer
 // configurations that cannot start.
 watch([createMode, () => form.maxPlayers], () => {
   requestDeckInfo();
-  if (form.handSize > maxHandSize.value) form.handSize = maxHandSize.value;
   if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
 });
 watch(view, (v) => { if (v === 'create') requestDeckInfo(); });
+watch([() => configDraft.mode, () => configDraft.maxPlayers], () => {
+  requestDeckInfo();
+  if (configDraft.rounds > draftMaxRounds.value) configDraft.rounds = draftMaxRounds.value;
+});
 
 function createRoom() {
+  // Single gate: offline → message (never send into the void), busy →
+  // silent ignore (room.create is not idempotent: no auto-retry, no queue).
+  const gate = decideEntryAction(socket.connected, loading.value);
+  if (!gate.ok) {
+    if (!gate.silent) error.value = gate.message;
+    return;
+  }
   if (createMode.value === 'adult' && !createAdultConfirmed.value) {
     error.value = 'Confirma que la partida es para mayores de 18.';
     return;
   }
-  // Clamp to what the decks can actually deal (server re-validates with a clear error).
-  if (form.handSize > maxHandSize.value) form.handSize = maxHandSize.value;
+  // Clamp to what the units can actually offer (server re-validates with a clear error).
   if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
   error.value = null; loading.value = true;
-  socket.send({
-    v: '1.0', type: 'room.create', requestId: reqId(),
+  const rid = reqId();
+  pendingCreateRequestId.value = rid;
+  clearCreateTimer();
+  // No response (server down, timeout): never leave "Creando sala…" stuck.
+  createTimer = window.setTimeout(() => {
+    if (pendingCreateRequestId.value === rid && !me.value) {
+      dropPendingCreate();
+      loading.value = false;
+      error.value = JOIN_TIMEOUT_MESSAGE;
+    }
+  }, JOIN_TIMEOUT_MS);
+  const sent = socket.send({
+    v: '1.0', type: 'room.create', requestId: rid,
     payload: {
       alias: form.alias,
       config: {
-        maxPlayers: Number(form.maxPlayers), rounds: Number(form.rounds), handSize: Number(form.handSize),
+        maxPlayers: Number(form.maxPlayers), rounds: Number(form.rounds),
+        // Legado (Fase G): el motor ignora handSize; se conserva por compatibilidad.
+        handSize: 7,
         answerSeconds: Number(form.answerSeconds), voteSeconds: Number(form.voteSeconds),
         mode: createMode.value, adultHostConfirmed: createMode.value === 'adult' ? true : false,
       },
     },
   });
+  if (!sent) {
+    // Lost the race between the gate and the send: drop, no loading stuck.
+    dropPendingCreate();
+    loading.value = false;
+    error.value = OFFLINE_ACTION_MESSAGE;
+  }
 }
 function joinRoom() {
-  error.value = null; loading.value = true;
-  socket.send({
-    v: '1.0', type: 'room.join', requestId: reqId(),
+  // Same gate as create: offline → message before switching views, busy →
+  // silent ignore. room.join is not idempotent either: no auto-retry.
+  const gate = decideEntryAction(socket.connected, loading.value);
+  if (!gate.ok) {
+    if (!gate.silent) error.value = gate.message;
+    return;
+  }
+  if (!form.code.trim() || !form.alias.trim()) return;
+  error.value = null; loading.value = true; view.value = 'join';
+  const rid = reqId();
+  pendingJoinRequestId.value = rid;
+  clearJoinTimer();
+  // No response (server down, timeout): never leave the user stuck in "Entrando...".
+  joinTimer = window.setTimeout(() => {
+    if (pendingJoinRequestId.value === rid && view.value === 'join') {
+      ignoredEntryRequestIds.add(rid);
+      pendingJoinRequestId.value = null;
+      joinTimer = null;
+      loading.value = false;
+      error.value = JOIN_TIMEOUT_MESSAGE;
+      view.value = 'home';
+    }
+  }, JOIN_TIMEOUT_MS);
+  const sent = socket.send({
+    v: '1.0', type: 'room.join', requestId: rid,
     payload: { code: form.code.trim().toUpperCase(), alias: form.alias, adultAccepted: joinAdultAccepted.value },
   });
+  if (!sent) {
+    // Lost the race between the gate and the send: back out cleanly.
+    clearJoinTimer();
+    ignoredEntryRequestIds.add(rid);
+    pendingJoinRequestId.value = null;
+    loading.value = false;
+    error.value = OFFLINE_ACTION_MESSAGE;
+    view.value = 'home';
+  }
+}
+function cancelJoin() {
+  // Cancel cleanly: late answers to this attempt must never alter the UI.
+  if (pendingJoinRequestId.value) ignoredEntryRequestIds.add(pendingJoinRequestId.value);
+  pendingJoinRequestId.value = null;
+  clearJoinTimer();
+  loading.value = false; error.value = null; view.value = 'home';
 }
 function acceptAdultInLobby() {
   if (!me.value) return;
@@ -312,11 +576,12 @@ function leaveRoom() {
   // Detach this client from the current match completely. Any subsequent
   // match broadcasts are data-only and cannot restore the previous screen.
   clearSession();
+  error.value = null;
+  dropPendingCreate();
   room.value = null;
   match.value = null;
-  hand.value = [];
-  handRoundIndex.value = -1;
-  selectedCard.value = null;
+  lastRoundIndex.value = -1;
+  selectedAnswer.value = null;
   votedId.value = null;
   freeText.value = '';
   showAnswerForm.value = false;
@@ -334,31 +599,38 @@ function startMatch() {
   socket.send({ v: '1.0', type: 'match.start', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
   setTimeout(() => { actionLoading.value = false; }, 3000);
 }
+function requestRematch() {
+  if (!me.value || actionLoading.value) return;
+  error.value = null; actionLoading.value = true;
+  socket.send({ v: '1.0', type: 'match.rematch', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  setTimeout(() => { actionLoading.value = false; }, 3000);
+}
 function sendAnswer() {
   if (!me.value || !canSubmit.value) return;
   error.value = null; actionLoading.value = true;
-  const fmt = round.value!.question.responseFormat;
-  if (fmt === 'free_text' || (fmt === 'hybrid' && !selectedCard.value)) {
+  // La unidad siempre ofrece elegir carta; el texto libre solo si lo permite.
+  // Elegir carta tiene prioridad si hay selección (el servidor valida).
+  if (selectedAnswer.value) {
     socket.send({
       v: '1.0', type: 'match.submit_answer', requestId: reqId(),
-      payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'free_text', text: freeText.value.trim() },
+      payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'card', cardId: selectedAnswer.value },
     });
   } else {
     socket.send({
       v: '1.0', type: 'match.submit_answer', requestId: reqId(),
-      payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'card', cardId: selectedCard.value },
+      payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'free_text', text: freeText.value.trim() },
     });
   }
   setTimeout(() => { actionLoading.value = false; }, 3000);
 }
 function sendVote() {
   if (!me.value || !votedId.value || iVoted.value) return;
-  error.value = null; actionLoading.value = true;
+  error.value = null; voteLoading.value = true;
   socket.send({
     v: '1.0', type: 'match.cast_vote', requestId: reqId(),
     payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, anonymousAnswerId: votedId.value },
   });
-  setTimeout(() => { actionLoading.value = false; }, 3000);
+  setTimeout(() => { voteLoading.value = false; }, 3000);
 }
 </script>
 
@@ -377,18 +649,24 @@ function sendVote() {
     </header>
 
     <p v-if="error" class="banner error-banner" role="alert">{{ error }} <button class="link-btn" @click="error = null">cerrar</button></p>
-    <p v-else-if="!connected" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
+    <p v-else-if="bootPhase === 'failed'" class="banner error-banner" role="alert">{{ FAILED_MESSAGE }} <button class="link-btn" @click="retryConnection">Reintentar</button></p>
+    <p v-else-if="bootPhase === 'waking'" class="banner info-banner" role="status">{{ WAKING_MESSAGE }}</p>
+    <p v-else-if="!connected && bootPhase !== 'connecting'" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
     <p v-if="notice" class="banner ok-banner" role="status">{{ notice }}</p>
 
     <!-- HOME -->
-    <main v-if="view === 'home'" class="screen home">
+    <main v-if="view === 'admin'" class="screen admin">
+      <button class="back" @click="goHome">← Volver al juego</button>
+      <StudioAdmin />
+    </main>
+    <main v-else-if="view === 'home'" class="screen home">
       <section class="hero">
         <div class="hero-copy">
           <p class="eyebrow">Juego de cartas para gente maravillosa y cuestionable</p>
           <h1 class="display hero-title">Tus amigos tienen <span class="acid">la respuesta.</span><br />Tú tienes <span class="pink">el problema.</span></h1>
           <p class="lede">Crea una sala, comparte el código y jugad en tiempo real: responded, votad en anónimo y que gane la peor idea.</p>
           <div class="hero-actions">
-            <button class="cta full-mobile" @click="view = 'create'">Crear partida</button>
+            <button class="cta full-mobile" @click="goCreate">Crear partida</button>
             <div class="join-card">
               <p class="join-title">¿Tienes código?</p>
               <label class="field compact-field">
@@ -403,14 +681,14 @@ function sendVote() {
                 <input type="checkbox" v-model="joinAdultAccepted" />
                 <span>Acepto el aviso de contenido +18 (solo necesario en salas Adulto).</span>
               </label>
-              <button class="cta ghost full-mobile" :disabled="!form.code.trim() || !form.alias.trim()" @click="view = 'join'; joinRoom()">Unirse a la partida</button>
+              <button class="cta ghost full-mobile" :disabled="loading || !form.code.trim() || !form.alias.trim()" @click="joinRoom()">Unirse a la partida</button>
             </div>
           </div>
         </div>
         <div class="hero-cards" aria-hidden="true">
           <div class="float-card question-float">
             <span class="card-label">PREGUNTA</span>
-            <p>¿Qué llevó ____ a la cena familiar para arreglarlo todo?</p>
+            <p>¿Qué hay en la nevera a las 3 de la mañana?</p>
           </div>
           <div class="float-card answer-float a1">
             <span class="card-label dark">RESPUESTA</span>
@@ -425,11 +703,12 @@ function sendVote() {
         <div class="how-step"><span class="how-n">2</span><h3>Responde</h3><p>Elige carta o escribe tu barbaridad. El reloj no espera.</p></div>
         <div class="how-step"><span class="how-n">3</span><h3>Vota y gana</h3><p>Voto anónimo, puntos y drama. +3 a la ganadora.</p></div>
       </section>
+      <p class="admin-link"><a href="#/admin" @click.prevent="goAdmin">Content Studio (equipo editorial)</a></p>
     </main>
 
     <!-- CREATE -->
     <main v-else-if="view === 'create'" class="screen create">
-      <button class="back" @click="view = 'home'">← Volver</button>
+      <button class="back" @click="goHome">← Volver</button>
       <div class="section-head narrow">
         <p class="eyebrow">Nueva partida</p>
         <h1 class="display">Monta la <span class="acid">mesa.</span></h1>
@@ -460,8 +739,9 @@ function sendVote() {
             <label class="check"><input type="checkbox" v-model="createAdultConfirmed" /> <span>Confirmo que esta partida es para mayores de 18.</span></label>
           </div>
           <div class="sliders">
-            <p class="muted-note deck-hint" v-if="deckForMode">Mazo {{ { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' }[createMode] }}: {{ deckForMode.answers }} respuestas · {{ deckForMode.questions }} preguntas. Los límites se ajustan a lo que el mazo puede repartir.</p>
+            <p class="muted-note deck-hint" v-if="deckForMode">Mazo {{ { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' }[createMode] }}: {{ deckForMode.questions }} unidades publicadas. Los límites se ajustan a lo que el mazo puede ofrecer.</p>
             <p class="muted-note deck-hint" v-else>Cargando tamaño del mazo…</p>
+            <p v-if="deckForMode && deckForMode.questions === 0" class="muted-note deck-hint">⚠️ Sin unidades publicadas para este modo: publica desde Content Studio antes de jugar.</p>
             <label class="field">
               <div class="field-row"><span>Máx. jugadores</span><strong class="value">{{ form.maxPlayers }}</strong></div>
               <input type="range" min="2" max="10" v-model.number="form.maxPlayers" class="range" />
@@ -469,11 +749,6 @@ function sendVote() {
             <label class="field">
               <div class="field-row"><span>Rondas</span><strong class="value">{{ form.rounds }}</strong></div>
               <input type="range" min="1" :max="maxRounds" v-model.number="form.rounds" class="range" />
-            </label>
-            <label class="field">
-              <div class="field-row"><span>Cartas por jugador</span><strong class="value">{{ form.handSize }}</strong></div>
-              <input type="range" min="3" :max="maxHandSize" v-model.number="form.handSize" class="range" />
-              <div class="range-hints"><span>3</span><span>máx. {{ maxHandSize }} según mazo</span></div>
             </label>
             <label class="field">
               <div class="field-row"><span>Tiempo para responder</span><strong class="value">{{ form.answerSeconds }}s</strong></div>
@@ -493,14 +768,14 @@ function sendVote() {
 
     <!-- JOIN (confirm step) -->
     <main v-else-if="view === 'join'" class="screen create">
-      <button class="back" @click="view = 'home'">← Volver</button>
+      <button class="back" @click="cancelJoin()">← Volver</button>
       <div class="section-head narrow">
         <p class="eyebrow">Unirse</p>
         <h1 class="display">Entrando…</h1>
         <p class="lede">Conectando con la sala {{ form.code.toUpperCase() }}.</p>
       </div>
       <div class="panel"><p class="muted-note">Si la sala es de modo Adulto, tu aceptación +18 ya viaja con la solicitud.</p>
-        <button class="cta ghost" @click="view = 'home'">Cancelar</button>
+        <button class="cta ghost" @click="cancelJoin()">Cancelar</button>
       </div>
     </main>
 
@@ -549,14 +824,58 @@ function sendVote() {
         </div>
         <div class="panel side-panel">
           <p class="eyebrow">Reglas de esta partida</p>
+          <template v-if="!editingConfig">
           <div class="rules">
             <div class="rule"><span>{{ room.config.mode === 'adult' ? '🔞' : room.config.mode === 'chaos' ? '🌀' : '🧸' }}</span><div><strong>Modo {{ modeLabel }}</strong></div></div>
-            <div class="rule"><span>🎯</span><div><strong>{{ room.config.rounds }} rondas · {{ room.config.handSize }} cartas</strong></div></div>
+            <div class="rule"><span>🎯</span><div><strong>{{ room.config.rounds }} rondas · respuestas de la unidad</strong></div></div>
             <div class="rule"><span>⏱️</span><div><strong>{{ room.config.answerSeconds }}s / {{ room.config.voteSeconds }}s</strong><small>Responder / votar.</small></div></div>
+            <div class="rule"><span>🏁</span><div><strong>{{ room.config.resultsSeconds }}s</strong><small>Resultados.</small></div></div>
             <div class="rule"><span>🕶️</span><div><strong>Voto anónimo</strong><small>Sin auto-votos ni duplicados (el servidor los rechaza).</small></div></div>
           </div>
+          </template>
+          <template v-else>
+          <div class="field">
+            <span>Modo de juego</span>
+            <div class="mode-cards">
+              <button class="mode-card" :class="{ selected: configDraft.mode === 'familiar' }" :disabled="savingConfig" @click="setDraftMode('familiar')"><span class="mode-emoji">🧸</span><strong>Familiar</strong></button>
+              <button class="mode-card adult" :class="{ selected: configDraft.mode === 'adult' }" :disabled="savingConfig" @click="setDraftMode('adult')"><span class="mode-emoji">🔞</span><strong>Adulto +18</strong></button>
+              <button class="mode-card chaos" :class="{ selected: configDraft.mode === 'chaos' }" :disabled="savingConfig" @click="setDraftMode('chaos')"><span class="mode-emoji">🌀</span><strong>Caos</strong></button>
+            </div>
+          </div>
+          <div v-if="configDraft.mode === 'adult'" class="adult-warning">
+            <strong>🔞 Modo Adulto (+18)</strong>
+            <p>Solo para mayores de 18. Cada participante deberá aceptar el aviso.</p>
+            <label class="check"><input type="checkbox" v-model="configDraft.adultHostConfirmed" :disabled="savingConfig" /> <span>Confirmo que esta partida es para mayores de 18.</span></label>
+          </div>
+          <p class="muted-note deck-hint" v-if="deckForDraftMode">Mazo {{ { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' }[configDraft.mode] }}: {{ deckForDraftMode.questions }} unidades publicadas.</p>
+          <label class="field">
+            <div class="field-row"><span>Máx. jugadores</span><strong class="value">{{ configDraft.maxPlayers }}</strong></div>
+            <input type="range" min="2" max="10" v-model.number="configDraft.maxPlayers" class="range" :disabled="savingConfig" />
+          </label>
+          <label class="field">
+            <div class="field-row"><span>Rondas</span><strong class="value">{{ configDraft.rounds }}</strong></div>
+            <input type="range" min="1" :max="draftMaxRounds" v-model.number="configDraft.rounds" class="range" :disabled="savingConfig" />
+          </label>
+          <label class="field">
+            <div class="field-row"><span>Tiempo para responder</span><strong class="value">{{ configDraft.answerSeconds }}s</strong></div>
+            <input type="range" min="15" max="90" step="5" v-model.number="configDraft.answerSeconds" class="range" :disabled="savingConfig" />
+          </label>
+          <label class="field">
+            <div class="field-row"><span>Tiempo para votar</span><strong class="value">{{ configDraft.voteSeconds }}s</strong></div>
+            <input type="range" min="10" max="45" step="5" v-model.number="configDraft.voteSeconds" class="range" :disabled="savingConfig" />
+          </label>
+          <label class="field">
+            <div class="field-row"><span>Tiempo de resultados</span><strong class="value">{{ configDraft.resultsSeconds }}s</strong></div>
+            <input type="range" min="3" max="30" v-model.number="configDraft.resultsSeconds" class="range" :disabled="savingConfig" />
+          </label>
           <div class="lobby-cta-wrap">
-            <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading || connectedPlayers.length < 2" @click="startMatch">
+            <button class="cta big full-mobile" :disabled="savingConfig" @click="saveConfig">{{ savingConfig ? 'Guardando…' : 'Guardar cambios' }}</button>
+            <button class="cta ghost full-mobile" :disabled="savingConfig" @click="cancelEditConfig">Cancelar</button>
+          </div>
+          </template>
+          <div class="lobby-cta-wrap">
+            <button v-if="isHost && !editingConfig && room.status === 'waiting'" class="cta ghost full-mobile" :disabled="actionLoading" @click="startEditConfig">Editar configuración</button>
+            <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading || savingConfig || connectedPlayers.length < 2" @click="startMatch">
               {{ connectedPlayers.length < 2 ? 'Faltan jugadores (mín. 2)' : actionLoading ? 'Empezando…' : 'Empezar partida' }}
             </button>
             <p v-else class="muted-note">Esperando a que el anfitrión inicie la partida…</p>
@@ -603,9 +922,10 @@ function sendVote() {
           </div>
         </div>
         <div class="action-row">
+          <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading" @click="requestRematch">{{ actionLoading ? 'Empezando…' : 'Jugar revancha' }}</button>
+          <p v-else class="muted-note">Esperando a que el anfitrión inicie la revancha…</p>
           <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
         </div>
-        <p class="muted-note">Revancha con la misma sala: pendiente (de momento crea una sala nueva).</p>
       </template>
 
       <!-- RESPOND -->
@@ -615,9 +935,8 @@ function sendVote() {
             <span class="card-label">PREGUNTA</span>
             <p class="question-text">{{ round.question.text }}</p>
             <div class="question-foot">
-              <span v-if="round.question.responseFormat === 'hybrid'">Carta o texto libre</span>
-            <span v-else-if="round.question.responseFormat === 'free_text'">Solo texto libre</span>
-            <span v-else>Elige una carta</span>
+              <span v-if="round.allowFreeText">Elige una respuesta o escribe la tuya</span>
+              <span v-else>Elige una respuesta</span>
               <span class="answers-count">{{ round.submittedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }} listas</span>
             </div>
           </div>
@@ -626,28 +945,29 @@ function sendVote() {
           <div class="area-head row-head">
             <div>
               <h2>Tu jugada</h2>
-              <p v-if="round.question.responseFormat === 'cards'">Desliza y toca una carta. La mala idea correcta está ahí.</p>
-              <p v-else-if="round.question.responseFormat === 'free_text'">Esta pregunta es de texto libre: no hay cartas, escribe tu barbaridad.</p>
-              <p v-else>Elige una carta de tu mano o escribe la tuya.</p>
+              <p v-if="phase === 'responses_closed'">Cerrando respuestas… prepárate para votar.</p>
+              <p v-else-if="round.allowFreeText">Elige una de las respuestas o escribe la tuya. Nadie sabrá cuál es tuya al votar.</p>
+              <p v-else>Elige una de las respuestas. Nadie sabrá cuál es tuya al votar.</p>
             </div>
-            <span class="swipe-hint" aria-hidden="true" v-if="round.question.responseFormat !== 'free_text'">desliza →</span>
+            <span class="swipe-hint" aria-hidden="true">desliza →</span>
           </div>
-          <div v-if="round.question.responseFormat !== 'free_text'" class="hand">
-            <button v-for="(card, i) in hand" :key="card.id" class="answer-card"
-              :class="{ selected: selectedCard === card.id }"
-              @click="selectedCard = card.id">
+          <div class="options">
+            <button v-for="(opt, i) in round.offeredAnswers" :key="opt.id" class="answer-card"
+              :class="{ selected: selectedAnswer === opt.id }"
+              :disabled="phase !== 'collecting_responses'"
+              @click="selectedAnswer = opt.id">
               <div class="card-top-row">
                 <span class="card-label dark">RESPUESTA {{ i + 1 }}</span>
-                <span v-if="selectedCard === card.id" class="pick-mark">ELEGIDA</span>
+                <span v-if="selectedAnswer === opt.id" class="pick-mark">ELEGIDA</span>
               </div>
-              <p>{{ card.text }}</p>
+              <p>{{ opt.text }}</p>
             </button>
           </div>
-          <p v-if="round.question.responseFormat !== 'free_text' && hand.length === 0" class="muted-note">{{ round.question.responseFormat === 'cards' ? 'No te quedan cartas en mano: esta ronda no puedes responder.' : 'Sin cartas en mano: usa texto libre o espera a la próxima ronda.' }}</p>
-          <div v-if="round.question.responseFormat !== 'cards'" class="free-text">
+          <p v-if="round.offeredAnswers.length === 0" class="muted-note">Esta pregunta no trae respuestas: usa texto libre o espera a la próxima ronda.</p>
+          <div v-if="round.allowFreeText" class="free-text">
             <label class="field">
-              <span>O escribe la tuya ({{ round.question.responseFormat === 'hybrid' ? 'híbrido: carta o texto' : 'libre' }})</span>
-              <textarea v-model="freeText" class="input textarea" maxlength="280" placeholder="Escribe algo ingenioso… o terrible." />
+              <span>O escribe la tuya</span>
+              <textarea v-model="freeText" class="input textarea" maxlength="280" placeholder="Escribe algo ingenioso… o terrible." :disabled="phase !== 'collecting_responses'" />
               <small class="char-count">{{ freeText.trim().length }}/280</small>
             </label>
           </div>
@@ -659,7 +979,7 @@ function sendVote() {
           <div class="sticky-action-inner">
             <div class="sticky-summary">
               <span class="sticky-label">{{ iSubmitted ? 'Enviada' : 'Tu elección' }}</span>
-              <strong class="sticky-text">{{ iSubmitted ? 'Esperando al resto…' : selectedCard ? (hand.find((c) => c.id === selectedCard)?.text ?? '') : freeText.trim() ? 'Texto libre listo' : 'Toca una carta o escribe' }}</strong>
+              <strong class="sticky-text">{{ iSubmitted ? 'Esperando al resto…' : selectedAnswer ? (round.offeredAnswers.find((o) => o.id === selectedAnswer)?.text ?? '') : freeText.trim() ? 'Texto libre listo' : 'Toca una respuesta o escribe' }}</strong>
             </div>
             <button v-if="!iSubmitted" class="cta big action-btn" :disabled="!canSubmit || actionLoading" @click="sendAnswer">{{ actionLoading ? 'Enviando…' : 'Enviar respuesta' }}</button>
           </div>
@@ -670,7 +990,8 @@ function sendVote() {
       <template v-else-if="round && (phase === 'voting' || phase === 'votes_closed')">
         <div class="section-head narrow center compact-head">
           <h1 class="display small">¿Cuál merece <span class="pink">la gloria?</span></h1>
-          <p class="lede">Voto anónimo: nadie sabe quién escribió qué. Tu propia respuesta será rechazada por el servidor.</p>
+          <p v-if="round && selfVoteAllowed(round.eligiblePlayerIds.length)" class="lede">Voto anónimo: nadie sabe quién escribió qué. Con 2 jugadores también puedes votar tu propia respuesta.</p>
+          <p v-else class="lede">Voto anónimo: nadie sabe quién escribió qué. Tu propia respuesta será rechazada por el servidor.</p>
         </div>
         <div class="vote-grid">
           <button v-for="(ans, i) in round.revealedAnswers" :key="ans.anonymousId" class="vote-card"
@@ -692,7 +1013,7 @@ function sendVote() {
               <span class="sticky-label"><strong>{{ round.votedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }}</strong> han votado</span>
               <strong class="sticky-text">{{ iVoted ? 'Voto registrado' : votedId ? 'Voto listo para confirmar' : 'Elige una respuesta' }}</strong>
             </div>
-            <button v-if="!iVoted" class="cta big action-btn" :disabled="!votedId || actionLoading" @click="sendVote">{{ actionLoading ? 'Votando…' : votedId ? 'Confirmar voto' : 'Elige una respuesta' }}</button>
+            <button v-if="!iVoted" class="cta big action-btn" :disabled="!canConfirmVote(votedId, voteLoading, iVoted)" @click="sendVote">{{ voteLoading ? 'Votando…' : votedId ? 'Confirmar voto' : 'Elige una respuesta' }}</button>
           </div>
         </div>
       </template>
@@ -778,6 +1099,7 @@ function sendVote() {
 .banner { position: relative; z-index: 2; margin: 12px auto 0; max-width: 1180px; padding: 12px 16px; border-radius: 14px; font-weight: 600; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 .error-banner { background: rgba(255,92,168,.12); border: 1px solid rgba(255,92,168,.4); }
 .warn-banner { background: rgba(255,176,32,.1); border: 1px solid rgba(255,176,32,.4); }
+.info-banner { background: rgba(125,211,252,.1); border: 1px solid rgba(125,211,252,.4); }
 .ok-banner { background: rgba(215,255,95,.1); border: 1px solid rgba(215,255,95,.35); }
 .link-btn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .screen { position: relative; z-index: 1; padding: 20px 16px 40px; max-width: 1180px; margin: 0 auto; width: 100%; }
@@ -902,9 +1224,9 @@ function sendVote() {
 .area-head p { margin: 0; color: var(--muted); line-height: 1.5; }
 .swipe-hint { color: var(--muted); font-size: .78rem; font-weight: 700; white-space: nowrap; padding-bottom: 4px; }
 .sent-msg { color: var(--acid); font-weight: 700; line-height: 1.6; }
-.hand { display: grid; grid-auto-flow: column; grid-auto-columns: 78%; gap: 14px; overflow-x: auto; padding: 6px 2px 10px; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
-.hand::-webkit-scrollbar { height: 8px; }
-.hand::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 999px; }
+.options { display: grid; grid-auto-flow: column; grid-auto-columns: 78%; gap: 14px; overflow-x: auto; padding: 6px 2px 10px; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+.options::-webkit-scrollbar { height: 8px; }
+.options::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 999px; }
 .answer-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 24px; padding: 20px; text-align: left; min-height: 168px; cursor: pointer; box-shadow: 0 10px 24px rgba(0,0,0,.2); transition: transform .14s, box-shadow .14s; position: relative; scroll-snap-align: start; display: flex; flex-direction: column; }
 .answer-card:hover:not(:disabled) { transform: translateY(-4px); box-shadow: 0 18px 30px rgba(0,0,0,.28); }
 .answer-card p { font-size: 1.12rem; line-height: 1.35; font-weight: 700; margin: 14px 0 0; }
@@ -965,7 +1287,7 @@ function sendVote() {
   .mode-cards { grid-template-columns: repeat(3, 1fr); }
   .lobby-head { grid-template-columns: 1.2fr .8fr; }
   .lobby-layout { grid-template-columns: 1.2fr .8fr; }
-  .hand { grid-auto-flow: row; grid-auto-columns: unset; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; padding: 0; }
+  .options { grid-auto-flow: row; grid-auto-columns: unset; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; padding: 0; }
   .swipe-hint { display: none; }
   .vote-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .results-bottom { grid-template-columns: 1.2fr .8fr; }
@@ -981,8 +1303,10 @@ function sendVote() {
   .question-card { padding: 20px 16px; }
   .winner-card { padding: 22px 16px; }
 }
+.admin-link { text-align: center; margin-top: 28px; font-size: .8rem; opacity: .45; }
+.admin-link a { color: inherit; }
 @media (max-width: 360px) {
-  .hand { grid-auto-columns: 86%; }
+  .options { grid-auto-columns: 86%; }
   .display { font-size: 2rem; }
   .timer { min-width: 84px; padding: 10px 12px; }
   .timer strong { font-size: 1.45rem; }

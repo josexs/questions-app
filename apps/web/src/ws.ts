@@ -75,8 +75,18 @@ export class RoomSocket {
     });
   }
 
-  send(msg: unknown) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  /**
+   * Best-effort send. Returns false when there is no OPEN socket so callers
+   * never leave the UI in a loading state for a message that went nowhere
+   * (cold start: backend still waking). Check `connected` first; a false
+   * return covers the race between the check and the send.
+   */
+  send(msg: unknown): boolean {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+      return true;
+    }
+    return false;
   }
 
   get connected(): boolean {
