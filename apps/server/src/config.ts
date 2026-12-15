@@ -1,3 +1,20 @@
+export interface AdminAuthConfig {
+  /** Nombre de la cookie de sesión admin. */
+  cookieName: string;
+  /** Secure en la cookie (true en producción/HTTPS). */
+  cookieSecure: boolean;
+  /** SameSite: 'lax' en local same-origin, 'none' para cross-site Vercel->Render. */
+  cookieSameSite: 'lax' | 'none';
+  /** TTL de sesión admin en ms. */
+  sessionTtlMs: number;
+  /** Máx. intentos fallidos por ventana (por IP y por usuario). */
+  loginMaxAttempts: number;
+  /** Ventana de rate limit de login en ms. */
+  loginWindowMs: number;
+  /** Confía en X-Forwarded-* (Render/proxy TLS). */
+  trustProxy: boolean;
+}
+
 export interface ServerConfig {
   host: string;
   port: number;
@@ -7,12 +24,28 @@ export interface ServerConfig {
   wsMaxPayloadBytes: number;
   allowedOrigins: string[];
   allowNoOrigin: boolean;
-  /** Token del Content Studio. Vacío = área /admin deshabilitada (503). */
+  /** Token del Content Studio (legado, transición). Vacío = deshabilitado para auth por token. */
   adminToken: string;
   /** URI de MongoDB Atlas (obligatoria; sin valor por defecto a propósito). */
   mongodbUri: string;
   /** Base de datos MongoDB (por defecto 'party'; inofensiva sin URI). */
   mongodbDb: string;
+  adminAuth: AdminAuthConfig;
+}
+
+function parseBool(env: NodeJS.ProcessEnv, key: string, defaultValue: boolean): boolean {
+  const raw = env[key];
+  if (raw === undefined || raw === '') return defaultValue;
+  const v = raw.toLowerCase().trim();
+  if (v === 'true' || v === '1' || v === 'yes') return true;
+  if (v === 'false' || v === '0' || v === 'no') return false;
+  throw new Error(`Invalid ${key}`);
+}
+
+function parseSameSite(raw: string | undefined): 'lax' | 'none' {
+  const v = (raw ?? 'lax').toLowerCase().trim();
+  if (v === 'lax' || v === 'none') return v;
+  throw new Error('Invalid ADMIN_COOKIE_SAMESITE (use "lax" or "none")');
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -46,6 +79,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if (!mongodbUri) {
     throw new Error('Missing required MONGODB_URI (p. ej. mongodb+srv://usuario:***@cluster.mongodb.net). Sin base de datos no se arranca.');
   }
+
+  const nodeEnv = (env.NODE_ENV ?? '').toLowerCase();
+  const cookieSecure = parseBool(env, 'ADMIN_COOKIE_SECURE', nodeEnv === 'production');
+  const cookieSameSite = parseSameSite(env.ADMIN_COOKIE_SAMESITE);
+  if (cookieSameSite === 'none' && !cookieSecure) {
+    throw new Error('ADMIN_COOKIE_SAMESITE=none requires ADMIN_COOKIE_SECURE=true');
+  }
+  const sessionTtlMs = Number(env.ADMIN_SESSION_TTL_MS ?? 12 * 60 * 60 * 1000);
+  if (!Number.isInteger(sessionTtlMs) || sessionTtlMs < 60_000 || sessionTtlMs > 30 * 24 * 60 * 60 * 1000) {
+    throw new Error('Invalid ADMIN_SESSION_TTL_MS');
+  }
+  const loginMaxAttempts = Number(env.ADMIN_LOGIN_MAX_ATTEMPTS ?? 10);
+  if (!Number.isInteger(loginMaxAttempts) || loginMaxAttempts < 3 || loginMaxAttempts > 100) {
+    throw new Error('Invalid ADMIN_LOGIN_MAX_ATTEMPTS');
+  }
+  const loginWindowMs = Number(env.ADMIN_LOGIN_WINDOW_MS ?? 15 * 60 * 1000);
+  if (!Number.isInteger(loginWindowMs) || loginWindowMs < 60_000 || loginWindowMs > 24 * 60 * 60 * 1000) {
+    throw new Error('Invalid ADMIN_LOGIN_WINDOW_MS');
+  }
+  const trustProxy = parseBool(env, 'TRUST_PROXY', nodeEnv === 'production');
+
   return {
     host: env.HOST ?? '0.0.0.0',
     port,
@@ -58,5 +112,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     adminToken,
     mongodbUri,
     mongodbDb: env.MONGODB_DB ?? 'party',
+    adminAuth: {
+      cookieName: env.ADMIN_COOKIE_NAME?.trim() || 'qm_admin',
+      cookieSecure,
+      cookieSameSite,
+      sessionTtlMs,
+      loginMaxAttempts,
+      loginWindowMs,
+      trustProxy,
+    },
   };
 }

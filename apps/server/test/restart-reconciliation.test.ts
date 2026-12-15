@@ -63,6 +63,7 @@ test('abrupt crash: orphaned connected sessions are reconciled on startup and ca
       mongodbUri: ${JSON.stringify(base.mongodbUri)}, mongodbDb: ${JSON.stringify(base.mongodbDb)},
       reconnectGraceMs: 60000, expirySweepMs: 60000, wsMaxPayloadBytes: 16384,
       allowedOrigins: ['http://localhost:5173'], allowNoOrigin: true, adminToken: '',
+      adminAuth: { cookieName: 'qm_admin', cookieSecure: false, cookieSameSite: 'lax', sessionTtlMs: 43200000, loginMaxAttempts: 10, loginWindowMs: 900000, trustProxy: false },
     };
     const built = await buildApp(config);
     const addr = await built.app.listen({ host: '127.0.0.1', port: 0 });
@@ -99,8 +100,13 @@ test('abrupt crash: orphaned connected sessions are reconciled on startup and ca
     process.exit(0);
   `);
 
-  const { execFileSync } = await import('node:child_process');
-  const out = execFileSync(process.execPath, ['--import', 'tsx', childPath], {
+  // No bloquear el event loop del padre: el hijo conecta al mismo
+  // mongo-memory-server (proceso aparte) y, con varias migraciones, el
+  // driver puede quedar esperando mientras execFileSync bloquea el padre.
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
+  const { stdout: out } = await execFileAsync(process.execPath, ['--import', 'tsx', childPath], {
     cwd: path.resolve(import.meta.dirname, '../../..'),
     encoding: 'utf8',
     timeout: 30000,

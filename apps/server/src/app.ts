@@ -1,17 +1,21 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import cookie from '@fastify/cookie';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import type { ServerConfig } from './config.js';
 import { connectMongo, type MongoConnection } from './db/mongo.js';
 import { MongoGameStore, MongoStudioStore } from './db/store.js';
+import { AdminAuthStore } from './db/admin-store.js';
 import { healthRoutes } from './routes/health.js';
 import { adminRoutes } from './routes/admin.js';
+import { adminAuthRoutes } from './routes/admin-auth.js';
 import { StudioService } from './services/studio-service.js';
 import { wsPlugin } from './ws/ws-plugin.js';
 import { RoomService } from './services/room-service.js';
 import { MatchService } from './services/match-service.js';
 import { RoomHub } from './ws/room-hub.js';
+import { AdminAuthService } from './services/admin-auth-service.js';
 
 function resolveContentPacksDir(): string {
   // apps/server/src|dist -> repo root -> packages/content/packs
@@ -25,6 +29,7 @@ function resolveContentPacksDir(): string {
 export async function buildApp(config: ServerConfig) {
   const app = Fastify({
     logger: { level: config.logLevel },
+    trustProxy: config.adminAuth.trustProxy,
   });
 
   // Única base de datos: MongoDB (Atlas). Sin URI válida no se arranca.
@@ -72,7 +77,11 @@ export async function buildApp(config: ServerConfig) {
   // Do not keep the Node process alive only because of the sweeper.
   sweepTimer.unref?.();
 
-  await app.register(cors, { origin: config.allowedOrigins });
+  await app.register(cors, {
+    origin: config.allowedOrigins,
+    credentials: true,
+  });
+  await app.register(cookie);
   await app.register(wsPlugin(roomHub, {
     maxPayloadBytes: config.wsMaxPayloadBytes,
     allowedOrigins: config.allowedOrigins,
@@ -106,7 +115,22 @@ export async function buildApp(config: ServerConfig) {
   } catch (err) {
     app.log.error({ err }, 'match decks could not load published cards; games cannot start until publish');
   }
-  await app.register(adminRoutes({ studio: studioService, matchService, adminToken: config.adminToken }));
+  const adminAuthStore = new AdminAuthStore(mongo.db);
+  const adminAuthService = new AdminAuthService(adminAuthStore, config.adminAuth);
+
+  await app.register(adminAuthRoutes({
+    authService: adminAuthService,
+    allowedOrigins: config.allowedOrigins,
+    config: config.adminAuth,
+  }));
+  await app.register(adminRoutes({
+    studio: studioService,
+    matchService,
+    adminToken: config.adminToken,
+    authService: adminAuthService,
+    allowedOrigins: config.allowedOrigins,
+    adminAuthConfig: config.adminAuth,
+  }));
 
   app.addHook('onClose', async () => {
     clearInterval(sweepTimer);
@@ -115,5 +139,5 @@ export async function buildApp(config: ServerConfig) {
     await mongo.close();
   });
 
-  return { app, mongo, gameStore, studioStore, roomService, roomHub, matchService, studioService };
+  return { app, mongo, gameStore, studioStore, roomService, roomHub, matchService, studioService, adminAuthStore, adminAuthService };
 }

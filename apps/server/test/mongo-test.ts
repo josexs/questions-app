@@ -40,6 +40,15 @@ export async function makeMongoConfig(adminToken = 'test-admin-token'): Promise<
     adminToken,
     mongodbUri: uri,
     mongodbDb: `test_${process.pid}_${counter}_${Date.now()}`,
+    adminAuth: {
+      cookieName: 'qm_admin',
+      cookieSecure: false,
+      cookieSameSite: 'lax',
+      sessionTtlMs: 12 * 60 * 60 * 1000,
+      loginMaxAttempts: 10,
+      loginWindowMs: 15 * 60 * 1000,
+      trustProxy: false,
+    },
   };
 }
 

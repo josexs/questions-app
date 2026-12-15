@@ -55,7 +55,7 @@ function validProposal() {
   };
 }
 
-test('admin sin token responde 401; sin configurar responde 503', async (t) => {
+test('admin sin auth responde 401; token legado válido/ inválido; sin token legacy configurado no habilita acceso', async (t) => {
   const { config, dir } = await makeConfig('secret-1');
   const { app, studioStore, matchService } = await buildApp(config);
   t.after(async () => {
@@ -75,14 +75,15 @@ test('admin sin token responde 401; sin configurar responde 503', async (t) => {
   const seededBody = seeded.json() as { counts: Array<{ status: string; count: number }> };
   assert.ok(seededBody.counts.some((c) => c.status === 'published' && c.count > 100));
 
+  // Sin ADMIN_TOKEN legado configurado, el token no abre acceso (auth por sesión sigue siendo posible).
   const { config: cfg2, dir: dir2 } = await makeConfig('');
   const built2 = await buildApp(cfg2);
   t.after(async () => {
     await built2.app.close();
     fs.rmSync(dir2, { recursive: true, force: true });
   });
-  const disabled = await built2.app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'x' } });
-  assert.equal(disabled.statusCode, 503);
+  const noLegacy = await built2.app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'x' } });
+  assert.equal(noLegacy.statusCode, 401);
 });
 
 test('asistencia OpenCode: prompt contextual de solo lectura, sin escrituras', async (t) => {

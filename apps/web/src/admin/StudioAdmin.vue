@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { adminFetch, getAdminToken, setAdminToken, NEXT_STATUS, type StudioCard } from './api';
+import { adminFetch, adminLogin, adminLogout, adminMe, NEXT_STATUS, type AdminUser, type StudioCard } from './api';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, clampPage, pageCount, pageOffset, visibleRange } from './paging';
 import ConfirmButton from './ConfirmButton.vue';
 
 // ---------------------------------------------------------------- estado base
-const token = ref(getAdminToken());
+const username = ref('');
+const password = ref('');
+const adminUser = ref<AdminUser | null>(null);
 const authed = ref(false);
 const booting = ref(false);
 const banner = ref<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -15,27 +17,51 @@ function say(kind: 'ok' | 'err', text: string) {
   banner.value = { kind, text };
 }
 
+async function restoreSession() {
+  booting.value = true;
+  try {
+    const me = await adminMe();
+    adminUser.value = me.user;
+    authed.value = true;
+    await Promise.all([loadCards(), loadStatus()]);
+  } catch {
+    authed.value = false;
+    adminUser.value = null;
+  } finally {
+    booting.value = false;
+  }
+}
+
 async function login() {
+  if (booting.value) return;
   booting.value = true;
   banner.value = null;
   try {
-    await adminFetch('/admin/status', { token: token.value });
-    setAdminToken(token.value);
+    const res = await adminLogin(username.value, password.value);
+    adminUser.value = res.user;
     authed.value = true;
+    password.value = '';
     await Promise.all([loadCards(), loadStatus()]);
-    say('ok', 'Sesión de Content Studio iniciada.');
+    say('ok', `Sesión iniciada como ${res.user.username}.`);
   } catch (e) {
     authed.value = false;
+    adminUser.value = null;
     say('err', e instanceof Error ? e.message : 'No se pudo entrar.');
   } finally {
     booting.value = false;
   }
 }
 
-function logout() {
-  setAdminToken('');
-  token.value = '';
+async function logout() {
+  try {
+    await adminLogout();
+  } catch {
+    // Aunque falle la red, cerramos el estado local.
+  }
   authed.value = false;
+  adminUser.value = null;
+  password.value = '';
+  say('ok', 'Sesión cerrada.');
 }
 
 // ---------------------------------------------------------------- biblioteca
@@ -603,7 +629,7 @@ function effectId(c: StudioCard): string {
 }
 
 onMounted(() => {
-  if (token.value) login();
+  void restoreSession();
 });
 </script>
 
@@ -627,12 +653,17 @@ onMounted(() => {
     <!-- Acceso -->
     <section v-if="!authed" class="panel">
       <h3>Acceso al panel editorial</h3>
-      <p class="muted">Protegido con el token <code>ADMIN_TOKEN</code> del servidor. Sin token válido no hay lectura ni escritura.</p>
+      <p class="muted">Acceso solo para administradores. La sesión se guarda en una cookie HttpOnly del servidor.</p>
       <label class="field">
-        <span>Token de administración</span>
-        <input v-model="token" class="input" type="password" placeholder="Pega el ADMIN_TOKEN" autocomplete="off" @keyup.enter="login" />
+        <span>Usuario</span>
+        <input v-model="username" class="input" type="text" placeholder="Usuario" autocomplete="username" @keyup.enter="login" />
       </label>
-      <button class="btn btn-primary" :disabled="!token || booting" @click="login">{{ booting ? 'Entrando…' : 'Entrar' }}</button>
+      <label class="field">
+        <span>Contraseña</span>
+        <input v-model="password" class="input" type="password" placeholder="Contraseña" autocomplete="current-password" @keyup.enter="login" />
+      </label>
+      <button class="btn btn-primary" :disabled="!username || !password || booting" @click="login">{{ booting ? 'Entrando…' : 'Entrar' }}</button>
+      <p class="muted">No hay registro público ni recuperación de contraseña.</p>
     </section>
 
     <template v-else>

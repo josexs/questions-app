@@ -1,32 +1,86 @@
 import crypto from 'node:crypto';
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import { buildStudioPrompt, buildOpenCodeAssistPrompt, buildOpenCodeUnitPrompt } from '@party/content';
 import { MatchService } from '../services/match-service.js';
 import { StudioService, StudioServiceError } from '../services/studio-service.js';
+import type { AdminAuthConfig } from '../config.js';
+import { AdminAuthService } from '../services/admin-auth-service.js';
 
 interface AdminDeps {
   studio: StudioService;
   matchService: MatchService;
   adminToken: string;
+  authService: AdminAuthService;
+  allowedOrigins: string[];
+  adminAuthConfig: AdminAuthConfig;
 }
 
 function unauthorized(): never {
-  const err = new StudioServiceError('UNAUTHORIZED', 'Token de administración inválido.');
+  const err = new StudioServiceError('UNAUTHORIZED', 'No autenticado.');
   throw err;
 }
 
-function checkAuth(deps: AdminDeps, headers: Record<string, string | string[] | undefined>): void {
-  if (!deps.adminToken) {
-    throw new StudioServiceError('ADMIN_NOT_CONFIGURED', 'Content Studio deshabilitado: configura ADMIN_TOKEN en el servidor.');
-  }
+function tokenMatches(expected: string, presented: string): boolean {
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function getLegacyToken(headers: Record<string, string | string[] | undefined>): string {
   const header = headers['x-admin-token'];
   const auth = headers['authorization'];
-  const presented = (Array.isArray(header) ? header[0] : header)
-    ?? (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ') ? auth.slice(7) : '');
-  const a = Buffer.from(presented ?? '');
-  const b = Buffer.from(deps.adminToken);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) unauthorized();
+  return (Array.isArray(header) ? header[0] : header)
+    ?? (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ') ? auth.slice(7) : '')
+    ?? '';
+}
+
+function isTrustedOrigin(origin: string | undefined, allowedOrigins: string[]): boolean {
+  return typeof origin === 'string' && origin.length > 0 && allowedOrigins.includes(origin);
+}
+
+async function checkAuth(
+  deps: AdminDeps,
+  req: FastifyRequest,
+): Promise<'session' | 'legacy-token'> {
+  // 1) Sesión admin por cookie (nuevo sistema).
+  const cookies = (req as FastifyRequest & { cookies?: Record<string, string | undefined> }).cookies;
+  const cookieToken = cookies?.[deps.adminAuthConfig.cookieName];
+  if (cookieToken) {
+    const session = await deps.authService.validateSessionToken(cookieToken);
+    if (session) {
+      // CSRF: cualquier mutación autenticada por cookie exige Origin de confianza.
+      const method = req.method.toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+        if (!isTrustedOrigin(req.headers.origin, deps.allowedOrigins)) {
+          const err = new StudioServiceError('INVALID_ORIGIN', 'Origen no permitido.');
+          (err as Error & { statusCode?: number }).statusCode = 403;
+          throw err;
+        }
+      }
+      return 'session';
+    }
+    // Cookie presente pero inválida: seguimos para permitir token legado en transición.
+  }
+
+  // 2) Token legado (transición). Se mantiene hasta validación explícita en producción.
+  const presented = getLegacyToken(req.headers as Record<string, string | string[] | undefined>);
+  if (presented) {
+    if (!deps.adminToken) {
+      // Token presentado pero no configurado en servidor: no revelar estado.
+      unauthorized();
+    }
+    if (tokenMatches(deps.adminToken, presented)) return 'legacy-token';
+    unauthorized();
+  }
+
+  // 3) Sin credenciales: diferenciar "no configurado" solo cuando no hay ningún método disponible.
+  if (!deps.adminToken) {
+    // Puede haber sesión válida (ya se comprobó arriba) o admins en BD; para no filtrar,
+    // si no hay cookie válida ni token legado, devolvemos 401 genérico.
+    throw new StudioServiceError('UNAUTHORIZED', 'No autenticado.');
+  }
+  unauthorized();
 }
 
 function statusCode(err: unknown): number {
@@ -34,6 +88,7 @@ function statusCode(err: unknown): number {
   if (err instanceof StudioServiceError) {
     switch (err.code) {
       case 'UNAUTHORIZED': return 401;
+      case 'INVALID_ORIGIN': return 403;
       case 'ADMIN_NOT_CONFIGURED': return 503;
       case 'NOT_FOUND': return 404;
       case 'DUPLICATE_ID': return 409;
@@ -81,12 +136,16 @@ const AssistPromptBodySchema = z.object({
 });
 
 export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) => {
-  app.addHook('preHandler', (req, _reply, done) => {
+  app.addHook('preHandler', async (req) => {
     try {
-      checkAuth(deps, req.headers as Record<string, string | string[] | undefined>);
-      done();
+      await checkAuth(deps, req);
     } catch (err) {
-      done(Object.assign(new Error((err as Error).message), { statusCode: statusCode(err), code: (err as StudioServiceError).code }));
+      const status = statusCode(err);
+      const e = Object.assign(new Error((err as Error).message), {
+        statusCode: status,
+        code: (err as { code?: string }).code ?? 'UNAUTHORIZED',
+      });
+      throw e;
     }
   });
 

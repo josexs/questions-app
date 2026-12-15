@@ -74,6 +74,23 @@ const INDEX_MIGRATIONS: IndexMigration[] = [
       await db.collection('studio_proposal_items').createIndex({ cardId: 1 }, { name: 'items_card' });
     },
   },
+  {
+    id: '006_admin_auth',
+    up: async (db) => {
+      await db.collection('admin_users').createIndex(
+        { usernameNormalized: 1 },
+        { unique: true, name: 'admin_users_username_unique' },
+      );
+      await db.collection('admin_users').createIndex({ disabledAt: 1 }, { name: 'admin_users_disabled' });
+      await db.collection('admin_sessions').createIndex(
+        { tokenHash: 1 },
+        { unique: true, name: 'admin_sessions_token_unique' },
+      );
+      await db.collection('admin_sessions').createIndex({ userId: 1 }, { name: 'admin_sessions_user' });
+      await db.collection('admin_sessions').createIndex({ expiresAt: 1 }, { name: 'admin_sessions_expires' });
+      await db.collection('admin_sessions').createIndex({ revokedAt: 1 }, { name: 'admin_sessions_revoked' });
+    },
+  },
 ];
 
 async function runIndexMigrations(db: Db): Promise<string[]> {

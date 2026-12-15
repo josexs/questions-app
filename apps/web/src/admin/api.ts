@@ -1,24 +1,5 @@
-/** Cliente HTTP del Content Studio. Solo habla con /admin del backend. */
+/** Cliente HTTP del Content Studio. Usa sesión admin por cookie HttpOnly. */
 import { appConfig } from '../config';
-
-const TOKEN_KEY = 'studio-admin-token';
-
-export function getAdminToken(): string {
-  try {
-    return sessionStorage.getItem(TOKEN_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export function setAdminToken(token: string): void {
-  try {
-    if (token) sessionStorage.setItem(TOKEN_KEY, token);
-    else sessionStorage.removeItem(TOKEN_KEY);
-  } catch {
-    /* almacenamiento no disponible: la sesión sigue en memoria del llamador */
-  }
-}
 
 export class AdminApiError extends Error {
   code: string;
@@ -30,14 +11,7 @@ export class AdminApiError extends Error {
   }
 }
 
-export async function adminFetch<T>(path: string, opts: { method?: string; body?: unknown; token?: string } = {}): Promise<T> {
-  const token = opts.token ?? getAdminToken();
-  const headers: Record<string, string> = {};
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (token) headers['x-admin-token'] = token;
-  const init: RequestInit = { method: opts.method ?? 'GET', headers };
-  if (opts.body !== undefined) init.body = JSON.stringify(opts.body);
-  const res = await fetch(`${appConfig.apiUrl}${path}`, init);
+async function parseResponse<T>(res: Response): Promise<T> {
   const text = await res.text();
   let data: unknown = null;
   try {
@@ -51,6 +25,40 @@ export async function adminFetch<T>(path: string, opts: { method?: string; body?
     throw new AdminApiError(msg, code, res.status);
   }
   return data as T;
+}
+
+export async function adminFetch<T>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  const init: RequestInit = {
+    method: opts.method ?? 'GET',
+    headers,
+    credentials: 'include',
+  };
+  if (opts.body !== undefined) init.body = JSON.stringify(opts.body);
+  const res = await fetch(`${appConfig.apiUrl}${path}`, init);
+  return parseResponse<T>(res);
+}
+
+export interface AdminUser {
+  id: string;
+  username: string;
+  role: 'admin';
+}
+
+export async function adminLogin(username: string, password: string): Promise<{ user: AdminUser }> {
+  return adminFetch<{ ok: true; user: AdminUser }>('/admin/auth/login', {
+    method: 'POST',
+    body: { username, password },
+  });
+}
+
+export async function adminLogout(): Promise<void> {
+  await adminFetch<{ ok: true }>('/admin/auth/logout', { method: 'POST' });
+}
+
+export async function adminMe(): Promise<{ user: AdminUser }> {
+  return adminFetch<{ user: AdminUser }>('/admin/auth/me');
 }
 
 export interface StudioUnitAnswer {
