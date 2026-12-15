@@ -1,0 +1,374 @@
+import crypto from 'node:crypto';
+import {
+  DEFAULT_ROOM_CONFIG,
+  ROOM_LIMITS,
+  canJoinRoom,
+  generateRoomCode,
+  normalizeAlias,
+  normalizeRoomCode,
+  pickNextHost,
+  validateAlias,
+  validateRoomConfig,
+  type Player,
+  type Room,
+  type RoomConfig,
+} from '@party/domain';
+import type { RoomStatePayload } from '@party/protocol';
+import type { GameStore, PlayerDoc, RoomDoc, SessionDoc } from '../db/store.js';
+import { isDuplicateKeyError } from '../db/store.js';
+import { KeyedMutex } from './mutex.js';
+
+export class RoomServiceError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const nowIso = () => new Date().toISOString();
+const id = () => crypto.randomUUID();
+const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
+const makeToken = () => crypto.randomBytes(32).toString('base64url');
+
+export interface SessionCredentials {
+  sessionToken: string;
+  playerId: string;
+  roomCode: string;
+}
+
+type AuthResult = { room: RoomDoc; session: SessionDoc; player: PlayerDoc };
+
+export class RoomService {
+  private locks = new KeyedMutex();
+
+  constructor(private store: GameStore, private reconnectGraceMs: number) {}
+
+  /**
+   * Concurrencia: las operaciones que mutan una sala se serializan por
+   * código de sala (sustituye al BEGIN IMMEDIATE de SQLite). La creación usa
+   * el índice único de código + reintento ante colisión.
+   */
+
+  async createRoom(alias: string, configInput?: Partial<RoomConfig>): Promise<{ session: SessionCredentials; room: RoomStatePayload }> {
+    const aliasResult = validateAlias(alias);
+    if (!aliasResult.ok) throw new RoomServiceError('INVALID_ALIAS', aliasResult.reason);
+    const configResult = validateRoomConfig(configInput ?? {});
+    if (!configResult.ok) throw new RoomServiceError('INVALID_COMMAND', configResult.reason);
+
+    const createdAt = nowIso();
+    const roomId = id();
+    const playerId = id();
+    const sessionId = id();
+    const token = makeToken();
+    const tokenHash = hashToken(token);
+    const config = configResult.config;
+    const hostAdultAccepted = config.mode === 'adult';
+
+    for (let i = 0; i < 20; i++) {
+      const code = generateRoomCode(crypto.randomBytes(ROOM_LIMITS.roomCodeLength));
+      if (await this.store.roomCodeExists(code)) continue;
+      try {
+        await this.store.insertRoom({
+          _id: roomId, code, status: 'waiting', hostPlayerId: playerId, config,
+          createdAt, updatedAt: createdAt, lastActivityAt: createdAt,
+        });
+        await this.store.insertPlayer({
+          _id: playerId, roomId, alias: aliasResult.display, normalizedAlias: aliasResult.normalized,
+          isHost: true, connectionStatus: 'connected', active: true, joinedAt: createdAt, lastSeenAt: createdAt,
+          disconnectedAt: null, adultAccepted: hostAdultAccepted,
+        });
+        await this.store.insertSession({
+          _id: sessionId, roomId, playerId, tokenHash, createdAt, expiresAt: null, revokedAt: null,
+        });
+      } catch (e) {
+        if (isDuplicateKeyError(e)) continue; // colisión de código: reintentar
+        await this.compensateCreate(roomId, playerId, sessionId);
+        throw e;
+      }
+      return { session: { sessionToken: token, playerId, roomCode: code }, room: await this.getRoomStateByCode(code) };
+    }
+    await this.compensateCreate(roomId, playerId, sessionId);
+    throw new RoomServiceError('INTERNAL_ERROR', 'No se pudo generar código de sala.');
+  }
+
+  private async compensateCreate(roomId: string, _playerId: string, _sessionId: string): Promise<void> {
+    // Mejor esfuerzo: la BD nunca queda a medias de forma visible porque las
+    // filas huérfanas solo son alcanzables vía sala inexistente; se limpian
+    // con reconcileExpiredSessions/maybeExpireEmptyRoom en el siguiente uso.
+    void _playerId; void _sessionId; void roomId;
+  }
+
+  async joinRoom(codeRaw: string, alias: string, opts?: { adultAccepted?: boolean }): Promise<{ session: SessionCredentials; room: RoomStatePayload; player: RoomStatePayload['players'][number] }> {
+    const aliasResult = validateAlias(alias);
+    if (!aliasResult.ok) throw new RoomServiceError('INVALID_ALIAS', aliasResult.reason);
+    const code = normalizeRoomCode(codeRaw);
+    return this.locks.run(code, async () => {
+      const ts = nowIso();
+      const playerId = id();
+      const sessionId = id();
+      const token = makeToken();
+      const tokenHash = hashToken(token);
+
+      const room = await this.store.findRoomByCode(code);
+      if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
+      if (room.status !== 'waiting') throw new RoomServiceError('ROOM_NOT_AVAILABLE', 'La sala no está disponible.');
+
+      const count = await this.store.countActivePlayers(room._id);
+      const joinCheck = canJoinRoom({ status: room.status }, count, room.config.maxPlayers);
+      if (!joinCheck.ok) throw new RoomServiceError(joinCheck.reason, joinCheck.reason === 'ROOM_FULL' ? 'La sala está llena.' : 'La sala no está disponible.');
+
+      const dup = await this.store.findActiveAlias(room._id, aliasResult.normalized);
+      if (dup) throw new RoomServiceError('DUPLICATE_ALIAS', 'Ese alias ya está en uso en la sala.');
+
+      if (room.config.mode === 'adult' && opts?.adultAccepted !== true) {
+        throw new RoomServiceError('INVALID_COMMAND', 'Debes aceptar el aviso de contenido +18 para entrar.');
+      }
+      try {
+        await this.store.insertPlayer({
+          _id: playerId, roomId: room._id, alias: aliasResult.display, normalizedAlias: aliasResult.normalized,
+          isHost: false, connectionStatus: 'connected', active: true, joinedAt: ts, lastSeenAt: ts,
+          disconnectedAt: null, adultAccepted: room.config.mode === 'adult',
+        });
+        await this.store.insertSession({
+          _id: sessionId, roomId: room._id, playerId, tokenHash, createdAt: ts, expiresAt: null, revokedAt: null,
+        });
+        await this.store.updateRoom(room._id, { updatedAt: ts, lastActivityAt: ts });
+      } catch (e) {
+        if (isDuplicateKeyError(e)) throw new RoomServiceError('DUPLICATE_ALIAS', 'Ese alias ya está en uso en la sala.');
+        throw e;
+      }
+
+      const state = await this.getRoomStateByCode(code);
+      const player = state.players.find((p) => p.id === playerId)!;
+      return { session: { sessionToken: token, playerId, roomCode: code }, room: state, player };
+    });
+  }
+
+  async leaveRoom(codeRaw: string, token: string): Promise<{ room: RoomStatePayload; playerId: string }> {
+    const code = normalizeRoomCode(codeRaw);
+    return this.locks.run(code, async () => {
+      const ts = nowIso();
+      const auth = await this.authenticate(code, token);
+      await this.store.updateSession(auth.session._id, { revokedAt: ts });
+      await this.store.markPlayerLeft(auth.player._id, ts);
+      await this.transferHostIfNeeded(auth.room._id, auth.player._id, ts);
+      await this.maybeExpireEmptyRoom(auth.room._id, ts);
+      await this.touchRoom(auth.room._id, ts);
+      return { room: await this.getRoomStateByCode(code), playerId: auth.player._id };
+    });
+  }
+
+  async disconnectBySocket(sessionToken: string | null, roomCode: string | null): Promise<{ roomCode: string; room: RoomStatePayload; playerId: string } | null> {
+    if (!sessionToken || !roomCode) return null;
+    const code = normalizeRoomCode(roomCode);
+    return this.locks.run(code, async () => {
+      const ts = nowIso();
+      const auth = await this.authenticateForDisconnect(code, sessionToken);
+      if (!auth) return null;
+      const deadline = new Date(Date.now() + this.reconnectGraceMs).toISOString();
+      await this.store.updatePlayer(auth.player._id, { connectionStatus: 'disconnected', disconnectedAt: ts, lastSeenAt: ts });
+      await this.store.updateSession(auth.session._id, { expiresAt: deadline });
+      await this.touchRoom(auth.room._id, ts);
+      return { roomCode: code, room: await this.getRoomStateByCode(code), playerId: auth.player._id };
+    });
+  }
+
+  async reconnectRoom(codeRaw: string, token: string): Promise<{ session: SessionCredentials; room: RoomStatePayload; playerId: string }> {
+    const code = normalizeRoomCode(codeRaw);
+    return this.locks.run(code, async () => {
+      const ts = nowIso();
+      const auth = await this.authenticate(code, token, { allowDisconnected: true });
+      if (auth.player.connectionStatus === 'left') throw new RoomServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
+      await this.store.updatePlayer(auth.player._id, { connectionStatus: 'connected', disconnectedAt: null, lastSeenAt: ts });
+      await this.store.updateSession(auth.session._id, { expiresAt: null });
+      await this.touchRoom(auth.room._id, ts);
+      return { session: { sessionToken: token, playerId: auth.player._id, roomCode: code }, room: await this.getRoomStateByCode(code), playerId: auth.player._id };
+    });
+  }
+
+  async getRoomStateForSession(codeRaw: string, token: string): Promise<RoomStatePayload> {
+    const code = normalizeRoomCode(codeRaw);
+    await this.authenticate(code, token, { allowDisconnected: true });
+    return this.getRoomStateByCode(code);
+  }
+
+  async updateConfig(codeRaw: string, token: string, partial: Partial<RoomConfig>): Promise<RoomStatePayload> {
+    const code = normalizeRoomCode(codeRaw);
+    return this.locks.run(code, async () => {
+      const ts = nowIso();
+      const auth = await this.authenticate(code, token);
+      if (auth.room.hostPlayerId !== auth.player._id) throw new RoomServiceError('UNAUTHORIZED', 'Solo el anfitrión puede cambiar la configuración.');
+      if (auth.room.status !== 'waiting') throw new RoomServiceError('ROOM_NOT_AVAILABLE', 'La sala no acepta cambios ahora.');
+      const validated = validateRoomConfig({ ...auth.room.config, ...partial });
+      if (!validated.ok) throw new RoomServiceError('INVALID_COMMAND', validated.reason);
+      await this.store.updateRoom(auth.room._id, { config: validated.config, updatedAt: ts, lastActivityAt: ts });
+      return this.getRoomStateByCode(code);
+    });
+  }
+
+  async acceptAdult(codeRaw: string, token: string): Promise<RoomStatePayload> {
+    const code = normalizeRoomCode(codeRaw);
+    return this.locks.run(code, async () => {
+      const ts = nowIso();
+      const auth = await this.authenticate(code, token, { allowDisconnected: true });
+      if (auth.player.connectionStatus === 'left') throw new RoomServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
+      await this.store.updatePlayer(auth.player._id, { adultAccepted: true, lastSeenAt: ts });
+      await this.touchRoom(auth.room._id, ts);
+      return this.getRoomStateByCode(code);
+    });
+  }
+
+  async expireSessionIfNeeded(codeRaw: string, token: string): Promise<{ room: RoomStatePayload; playerId: string } | null> {
+    const code = normalizeRoomCode(codeRaw);
+    const ts = nowIso();
+    const tokenHash = hashToken(token);
+    const session = await this.store.findSessionByTokenHash(tokenHash);
+    if (!session || session.revokedAt) return null;
+    if (session.expiresAt === null) return null;
+    if (session.expiresAt > ts) return null;
+    return this.locks.run(code, async () => {
+      const fresh = await this.store.findSessionById(session._id);
+      if (!fresh || fresh.revokedAt) return null;
+      if (fresh.expiresAt === null || fresh.expiresAt > ts) return null;
+      const room = await this.store.findRoomById(fresh.roomId);
+      if (!room || normalizeRoomCode(room.code) !== code) return null;
+      await this.store.updateSession(fresh._id, { revokedAt: ts });
+      await this.store.markPlayerLeft(fresh.playerId, ts);
+      await this.transferHostIfNeeded(fresh.roomId, fresh.playerId, ts);
+      await this.maybeExpireEmptyRoom(fresh.roomId, ts);
+      await this.touchRoom(fresh.roomId, ts);
+      return { room: await this.getRoomStateByCode(code), playerId: fresh.playerId };
+    });
+  }
+
+  /**
+   * Startup reconciliation (idempotent). Misma semántica que antes; la fuente
+   * de verdad ahora es MongoDB.
+   */
+  async reconcileOnStartup(nowMs = Date.now()): Promise<Array<{ roomCode: string; room: RoomStatePayload; playerId: string }>> {
+    const now = new Date(nowMs).toISOString();
+    const deadline = new Date(nowMs + this.reconnectGraceMs).toISOString();
+
+    const orphaned = await this.store.findOrphanedSessions();
+    for (const s of orphaned) {
+      await this.locks.run(s.roomId, async () => {
+        const fresh = await this.store.findSessionById(s._id);
+        const player = await this.store.findPlayerById(s.playerId);
+        if (!fresh || fresh.revokedAt || fresh.expiresAt !== null || !player || player.connectionStatus !== 'connected') return;
+        await this.store.updatePlayer(s.playerId, { connectionStatus: 'disconnected', disconnectedAt: now, lastSeenAt: now });
+        await this.store.updateSession(s._id, { expiresAt: deadline });
+        await this.touchRoom(s.roomId, now);
+      });
+    }
+    return this.reconcileExpiredSessions(now);
+  }
+
+  async reconcileExpiredSessions(now = nowIso()): Promise<Array<{ roomCode: string; room: RoomStatePayload; playerId: string }>> {
+    const expired = await this.store.findExpiredSessions(now);
+    const results: Array<{ roomCode: string; room: RoomStatePayload; playerId: string }> = [];
+    for (const row of expired) {
+      const outcome = await this.locks.run(row.roomCode, async () => {
+        const fresh = await this.store.findSessionById(row.session._id);
+        if (!fresh || fresh.revokedAt || fresh.expiresAt === null || fresh.expiresAt > now) return null;
+        const player = await this.store.findPlayerById(row.session.playerId);
+        if (!player || player.connectionStatus === 'left') {
+          if (fresh && !fresh.revokedAt) await this.store.updateSession(fresh._id, { revokedAt: now });
+          return null;
+        }
+        if (player.connectionStatus === 'connected') {
+          await this.store.updateSession(fresh._id, { expiresAt: null });
+          return null;
+        }
+        await this.store.updateSession(fresh._id, { revokedAt: now });
+        await this.store.markPlayerLeft(row.session.playerId, now);
+        await this.transferHostIfNeeded(row.session.roomId, row.session.playerId, now);
+        await this.maybeExpireEmptyRoom(row.session.roomId, now);
+        await this.touchRoom(row.session.roomId, now);
+        return { roomCode: row.roomCode, room: await this.getRoomStateByCode(row.roomCode), playerId: row.session.playerId };
+      });
+      if (outcome) results.push(outcome);
+    }
+    return results;
+  }
+
+  async getRoomStateByCode(codeRaw: string): Promise<RoomStatePayload> {
+    const code = normalizeRoomCode(codeRaw);
+    const room = await this.store.findRoomByCode(code);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
+    const players = await this.store.findPlayersByRoom(room._id);
+    return {
+      id: room._id,
+      code: room.code,
+      status: room.status as Room['status'],
+      config: room.config,
+      hostPlayerId: room.hostPlayerId,
+      players: players.filter((p) => p.connectionStatus !== 'left').map((p) => ({
+        id: p._id,
+        alias: p.alias,
+        isHost: p.isHost,
+        connectionStatus: p.connectionStatus,
+        adultAccepted: p.adultAccepted,
+      })),
+      createdAt: room.createdAt,
+      updatedAt: room.updatedAt,
+    };
+  }
+
+  private async authenticate(code: string, token: string, opts?: { allowDisconnected?: boolean }): Promise<AuthResult> {
+    const room = await this.store.findRoomByCode(code);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
+    const tokenHash = hashToken(token);
+    const session = await this.store.findSessionByTokenHash(tokenHash);
+    if (!session || session.roomId !== room._id) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
+    if (session.revokedAt) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
+    const now = nowIso();
+    if (session.expiresAt !== null && session.expiresAt <= now) throw new RoomServiceError('SESSION_EXPIRED', 'La sesión ha expirado.');
+    const player = await this.store.findPlayerById(session.playerId);
+    if (!player || player.roomId !== room._id) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
+    if (player.connectionStatus === 'left' && !opts?.allowDisconnected) throw new RoomServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
+    return { room, session, player };
+  }
+
+  private async authenticateForDisconnect(code: string, token: string): Promise<AuthResult | null> {
+    const room = await this.store.findRoomByCode(code);
+    if (!room) return null;
+    const tokenHash = hashToken(token);
+    const session = await this.store.findSessionByTokenHash(tokenHash);
+    if (!session || session.roomId !== room._id) return null;
+    if (session.revokedAt) return null;
+    const now = nowIso();
+    if (session.expiresAt !== null && session.expiresAt <= now) return null;
+    const player = await this.store.findPlayerById(session.playerId);
+    if (!player || player.roomId !== room._id) return null;
+    if (player.connectionStatus !== 'connected') return null;
+    return { room, session, player };
+  }
+
+  private async transferHostIfNeeded(roomId: string, departingPlayerId: string, ts: string): Promise<void> {
+    const room = await this.store.findRoomById(roomId);
+    if (!room || room.hostPlayerId !== departingPlayerId) return;
+    const players = await this.store.findPlayersByRoom(roomId);
+    const mapped: Player[] = players.map((p) => ({
+      id: p._id, roomId: p.roomId, alias: p.alias, normalizedAlias: p.normalizedAlias,
+      isHost: p.isHost, connectionStatus: p.connectionStatus, joinedAt: p.joinedAt, lastSeenAt: p.lastSeenAt, disconnectedAt: p.disconnectedAt,
+    }));
+    const nextHostId = pickNextHost(mapped, departingPlayerId);
+    if (nextHostId) {
+      await this.store.clearHosts(roomId);
+      await this.store.updatePlayer(nextHostId, { isHost: true });
+      await this.store.updateRoom(roomId, { hostPlayerId: nextHostId, updatedAt: ts });
+    }
+  }
+
+  private async maybeExpireEmptyRoom(roomId: string, ts: string): Promise<void> {
+    const row = await this.store.countActivePlayers(roomId);
+    if (row === 0) {
+      await this.store.updateRoom(roomId, { status: 'expired', updatedAt: ts, lastActivityAt: ts });
+    }
+  }
+
+  private async touchRoom(roomId: string, ts: string): Promise<void> {
+    await this.store.updateRoom(roomId, { updatedAt: ts, lastActivityAt: ts });
+  }
+}

@@ -1,0 +1,125 @@
+export interface AdminAuthConfig {
+  /** Nombre de la cookie de sesión admin. */
+  cookieName: string;
+  /** Secure en la cookie (true en producción/HTTPS). */
+  cookieSecure: boolean;
+  /** SameSite: 'lax' en local same-origin, 'none' para cross-site Vercel->Render. */
+  cookieSameSite: 'lax' | 'none';
+  /** TTL de sesión admin en ms. */
+  sessionTtlMs: number;
+  /** Máx. intentos fallidos por ventana (por IP y por usuario). */
+  loginMaxAttempts: number;
+  /** Ventana de rate limit de login en ms. */
+  loginWindowMs: number;
+  /** Confía en X-Forwarded-* (Render/proxy TLS). */
+  trustProxy: boolean;
+}
+
+export interface ServerConfig {
+  host: string;
+  port: number;
+  logLevel: string;
+  reconnectGraceMs: number;
+  expirySweepMs: number;
+  wsMaxPayloadBytes: number;
+  allowedOrigins: string[];
+  allowNoOrigin: boolean;
+  /** Token del Content Studio (legado, transición). Vacío = deshabilitado para auth por token. */
+  adminToken: string;
+  /** URI de MongoDB Atlas (obligatoria; sin valor por defecto a propósito). */
+  mongodbUri: string;
+  /** Base de datos MongoDB (por defecto 'party'; inofensiva sin URI). */
+  mongodbDb: string;
+  adminAuth: AdminAuthConfig;
+}
+
+function parseBool(env: NodeJS.ProcessEnv, key: string, defaultValue: boolean): boolean {
+  const raw = env[key];
+  if (raw === undefined || raw === '') return defaultValue;
+  const v = raw.toLowerCase().trim();
+  if (v === 'true' || v === '1' || v === 'yes') return true;
+  if (v === 'false' || v === '0' || v === 'no') return false;
+  throw new Error(`Invalid ${key}`);
+}
+
+function parseSameSite(raw: string | undefined): 'lax' | 'none' {
+  const v = (raw ?? 'lax').toLowerCase().trim();
+  if (v === 'lax' || v === 'none') return v;
+  throw new Error('Invalid ADMIN_COOKIE_SAMESITE (use "lax" or "none")');
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const port = Number(env.PORT ?? 3002);
+  if (!Number.isInteger(port) || port <= 0) {
+    throw new Error(`Invalid PORT: ${env.PORT ?? ''}`);
+  }
+  const reconnectGraceMs = Number(env.RECONNECT_GRACE_MS ?? 120_000);
+  if (!Number.isInteger(reconnectGraceMs) || reconnectGraceMs < 5_000) {
+    throw new Error('Invalid RECONNECT_GRACE_MS');
+  }
+  const expirySweepMs = Number(env.EXPIRY_SWEEP_MS ?? 30_000);
+  if (!Number.isInteger(expirySweepMs) || expirySweepMs < 1_000) {
+    throw new Error('Invalid EXPIRY_SWEEP_MS');
+  }
+  const wsMaxPayloadBytes = Number(env.WS_MAX_PAYLOAD_BYTES ?? 16_384);
+  if (!Number.isInteger(wsMaxPayloadBytes) || wsMaxPayloadBytes < 1_024) {
+    throw new Error('Invalid WS_MAX_PAYLOAD_BYTES');
+  }
+  const allowedOrigins = (env.ALLOWED_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (allowedOrigins.includes('*')) {
+    throw new Error('Invalid ALLOWED_ORIGINS: wildcard "*" is not allowed; configure explicit origins');
+  }
+  const allowNoOrigin = (env.ALLOW_NO_ORIGIN ?? 'true').toLowerCase() !== 'false';
+
+  const adminToken = env.ADMIN_TOKEN ?? '';
+  const mongodbUri = env.MONGODB_URI ?? '';
+  if (!mongodbUri) {
+    throw new Error('Missing required MONGODB_URI (p. ej. mongodb+srv://usuario:***@cluster.mongodb.net). Sin base de datos no se arranca.');
+  }
+
+  const nodeEnv = (env.NODE_ENV ?? '').toLowerCase();
+  const cookieSecure = parseBool(env, 'ADMIN_COOKIE_SECURE', nodeEnv === 'production');
+  const cookieSameSite = parseSameSite(env.ADMIN_COOKIE_SAMESITE);
+  if (cookieSameSite === 'none' && !cookieSecure) {
+    throw new Error('ADMIN_COOKIE_SAMESITE=none requires ADMIN_COOKIE_SECURE=true');
+  }
+  const sessionTtlMs = Number(env.ADMIN_SESSION_TTL_MS ?? 12 * 60 * 60 * 1000);
+  if (!Number.isInteger(sessionTtlMs) || sessionTtlMs < 60_000 || sessionTtlMs > 30 * 24 * 60 * 60 * 1000) {
+    throw new Error('Invalid ADMIN_SESSION_TTL_MS');
+  }
+  const loginMaxAttempts = Number(env.ADMIN_LOGIN_MAX_ATTEMPTS ?? 10);
+  if (!Number.isInteger(loginMaxAttempts) || loginMaxAttempts < 3 || loginMaxAttempts > 100) {
+    throw new Error('Invalid ADMIN_LOGIN_MAX_ATTEMPTS');
+  }
+  const loginWindowMs = Number(env.ADMIN_LOGIN_WINDOW_MS ?? 15 * 60 * 1000);
+  if (!Number.isInteger(loginWindowMs) || loginWindowMs < 60_000 || loginWindowMs > 24 * 60 * 60 * 1000) {
+    throw new Error('Invalid ADMIN_LOGIN_WINDOW_MS');
+  }
+  const trustProxy = parseBool(env, 'TRUST_PROXY', nodeEnv === 'production');
+
+  return {
+    host: env.HOST ?? '0.0.0.0',
+    port,
+    logLevel: env.LOG_LEVEL ?? 'info',
+    reconnectGraceMs,
+    expirySweepMs,
+    wsMaxPayloadBytes,
+    allowedOrigins,
+    allowNoOrigin,
+    adminToken,
+    mongodbUri,
+    mongodbDb: env.MONGODB_DB ?? 'party',
+    adminAuth: {
+      cookieName: env.ADMIN_COOKIE_NAME?.trim() || 'qm_admin',
+      cookieSecure,
+      cookieSameSite,
+      sessionTtlMs,
+      loginMaxAttempts,
+      loginWindowMs,
+      trustProxy,
+    },
+  };
+}

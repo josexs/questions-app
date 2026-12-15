@@ -1,0 +1,24 @@
+# Legacy app (pre-existing)
+src/
+android/
+www/
+e2e/
+resources/
+angular.json
+capacitor.config.ts
+ionic.config.json
+karma.conf.js
+ngsw-config.json
+tsconfig.app.json
+tsconfig.json
+tsconfig.spec.json
+tslint.json
+package.legacy.json
+package-lock.legacy.json
+SUMMARY.md
+
+# Build/deps
+node_modules/
+dist/
+data/
+coverage/

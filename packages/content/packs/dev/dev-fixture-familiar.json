@@ -1,0 +1,129 @@
+{
+  "id": "dev-fixture-familiar",
+  "name": "Dev Fixture Familiar",
+  "mode": "familiar",
+  "language": "es",
+  "version": "1.0.0",
+  "cards": [
+    {
+      "id": "fq1",
+      "type": "question",
+      "text": "¿Qué pasó en la reunión familiar?",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "cards",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    },
+    {
+      "id": "fq2",
+      "type": "question",
+      "text": "Describe el mejor plan de domingo.",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "free_text",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    },
+    {
+      "id": "fq3",
+      "type": "question",
+      "text": "El superpoder más inútil sería ___.",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "responseFormat": "hybrid",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    },
+    {
+      "id": "fa1",
+      "type": "answer",
+      "text": "Una tortilla voladora.",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    },
+    {
+      "id": "fa2",
+      "type": "answer",
+      "text": "El tío que trae la guitarra.",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    },
+    {
+      "id": "fa3",
+      "type": "answer",
+      "text": "Un calcetín sin pareja.",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    },
+    {
+      "id": "fa4",
+      "type": "answer",
+      "text": "La siesta táctica.",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    },
+    {
+      "id": "fa5",
+      "type": "answer",
+      "text": "Un plan que salió sorprendentemente bien.",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    },
+    {
+      "id": "fa6",
+      "type": "answer",
+      "text": "El Wi-Fi del vecino.",
+      "modes": [
+        "familiar"
+      ],
+      "contentRating": "familiar",
+      "tags": [
+        "dev"
+      ],
+      "active": true
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "sample-familiar",
+  "name": "Sample Familiar (placeholder)",
+  "mode": "familiar",
+  "language": "es",
+  "version": "0.0.1",
+  "cards": [
+    {
+      "id": "q-sample-1",
+      "type": "question",
+      "text": "¿Qué harías si tu tostadora cobrara conciencia?",
+      "modes": ["familiar"],
+      "contentRating": "familiar",
+      "responseFormat": "free_text",
+      "tags": ["sample"],
+      "active": true
+    },
+    {
+      "id": "a-sample-1",
+      "type": "answer",
+      "text": "Negociar un tratado de paz a cambio de mantequilla.",
+      "modes": ["familiar"],
+      "contentRating": "familiar",
+      "tags": ["sample"],
+      "active": true
+    }
+  ]
+}

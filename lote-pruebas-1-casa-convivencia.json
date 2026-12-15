@@ -1,0 +1,295 @@
+{
+  "version": "studio-proposals/2",
+  "mode": "familiar",
+  "title": "Lote de pruebas 1: Casa y convivencia (9 unidades)",
+  "items": [
+    {
+      "kind": "question",
+      "text": "¿Qué pasa realmente con la última porción de pizza que quedaba en la nevera?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "Entró en el programa de protección de testigos.",
+          "category": "convivencia"
+        },
+        {
+          "text": "La he tirado por seguridad, llevaba ahí diez minutos sin vigilancia.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Se ha sacrificado para que no discutiéramos por ella.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Yo solo la estaba oliendo y se cayó en mi boca.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Pregúntale al que abrió la nevera a las tres de la mañana.",
+          "category": "convivencia"
+        },
+        {
+          "text": "No era la última: era una reserva estratégica que ya he gestionado.",
+          "category": "convivencia"
+        }
+      ]
+    },
+    {
+      "kind": "question",
+      "text": "¿Qué harías para que nadie descubra que no has fregado los platos en tres días?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "Taparlos con un trapo y llamarlo proyecto de ciencias.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Poner una vela aromática y culpar al ambiente.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Decir que estoy haciendo un experimento sobre la paciencia ajena.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Invitar a comer fuera hasta que alguien ceda.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Comprar platos de papel y esperar que nadie mire el fregadero.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Montar una torre tan alta que ya parezca decoración.",
+          "category": "convivencia"
+        }
+      ]
+    },
+    {
+      "kind": "question",
+      "text": "¿Qué nota le dejarías a quien termina el papel higiénico y no repone el rollo?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "Gracias por confiar tanto en mi capacidad de improvisación.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Te deseo una vida tan completa como dejaste este rollo.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Aquí vivió alguien que nunca miró al futuro.",
+          "category": "convivencia"
+        },
+        {
+          "text": "La venganza vendrá cuando menos papel tengas.",
+          "category": "convivencia"
+        },
+        {
+          "text": "No hace falta responder: ya sé quién ha sido por el silencio.",
+          "category": "convivencia"
+        },
+        {
+          "text": "He dejado un tutorial en vídeo en la puerta del baño.",
+          "category": "convivencia"
+        }
+      ]
+    },
+    {
+      "kind": "question",
+      "text": "¿Qué explicación darías por la montaña de ropa que vive en la silla del dormitorio?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "No es ropa, es un sistema de archivo por olor.",
+          "category": "convivencia"
+        },
+        {
+          "text": "La silla ya paga alquiler: es inquilina.",
+          "category": "convivencia"
+        },
+        {
+          "text": "La estoy dejando reposar para que decida sola dónde va.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Es mi armario en versión horizontal.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Si la muevo, pierdo el equilibrio emocional de la habitación.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Estoy esperando a que vuelva a estar de moda planchar.",
+          "category": "convivencia"
+        }
+      ]
+    },
+    {
+      "kind": "question",
+      "text": "¿Qué dices para justificar el desastre cuando alguien entra en tu casa sin avisar?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "No es desorden, es una casa de concepto abierto.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Llegas justo en mitad de un experimento social.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Esto estaba impecable hace cinco minutos, lo juro.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Estamos probando un sistema nuevo: dejar las cosas donde caen.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Perdona, es que hoy nos ha visitado un pequeño tornado.",
+          "category": "convivencia"
+        },
+        {
+          "text": "No mires el sofá; mírame a mí y sonríe.",
+          "category": "convivencia"
+        }
+      ]
+    },
+    {
+      "kind": "question",
+      "text": "¿Por qué puede estallar una discusión legendaria en un piso compartido?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "Porque alguien movió el vaso del fregadero dos centímetros.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Por el uso indebido del último yogur sin acta notarial.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Porque una bolsa de la compra lleva tres días en una silla.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Por una nota pasivo-agresiva mal puntuada.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Porque alguien dijo «yo lo hago luego» en 2019.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Por el misterio de quién dejó la luz encendida otra vez.",
+          "category": "convivencia"
+        }
+      ]
+    },
+    {
+      "kind": "question",
+      "text": "¿Qué objeto misterioso podría llevar meses en el salón sin que nadie reclame?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "Un cargador que no encaja con ningún aparato conocido.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Una llave que da miedo tirar por si abre algo importante.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Un tupper vacío que ya forma parte del mobiliario.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Una sudadera que cada semana tiene un dueño distinto.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Un mando de algo que nadie recuerda haber tenido.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Una bolsa con cosas dentro que nadie se atreve a abrir.",
+          "category": "convivencia"
+        }
+      ]
+    },
+    {
+      "kind": "question",
+      "text": "¿Qué manía de convivencia saca de quicio a cualquiera en casa?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "Dejar los armarios abiertos como si vivieran fantasmas.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Poner el cartón de leche vacío otra vez en la nevera.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Preguntar qué hay para cenar mientras miras la nevera abierta.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Dejar la esponja mojada tristemente en el fregadero.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Usar todas las sartenes para hacer un huevo.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Gritar «¿quién ha sido?» cuando sabe perfectamente que ha sido él.",
+          "category": "convivencia"
+        }
+      ]
+    },
+    {
+      "kind": "question",
+      "text": "¿Qué harías para librarte de bajar la basura sin que nadie sospeche?",
+      "category": "convivencia",
+      "allowFreeText": true,
+      "answers": [
+        {
+          "text": "Salir de casa justo cuando alguien la mira con intención.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Decir que estoy esperando a que baje sola por gravedad.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Apretarla más y llamarlo tetris doméstico.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Pasar por delante silbando para parecer ocupado.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Preguntar en voz alta «¿a quién le toca?» sabiendo que me toca a mí.",
+          "category": "convivencia"
+        },
+        {
+          "text": "Ponerme los cascos y fingir una reunión urgente con nadie.",
+          "category": "convivencia"
+        }
+      ]
+    }
+  ]
+}

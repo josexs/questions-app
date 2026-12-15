@@ -1,0 +1,21 @@
+{
+  "name": "@party/playtest-bots",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Simulador de jugadores para playtest: bots que juegan como clientes WebSocket normales",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@party/protocol": "*"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,223 @@
+/**
+ * Entry-flow helpers shared by the web app and its tests.
+ *
+ * Pure, framework-agnostic logic for two fragile transitions:
+ *  - automatic session restore on boot (stale `party.session`), and
+ *  - joining a room (the blocking "Entrando..." view).
+ *
+ * Keeping this logic here (instead of inline in the Vue component) lets
+ * `App.vue` stay a thin wiring layer while `node:test` can cover every
+ * error code, timeout, cancellation and retry without a DOM.
+ */
+
+import { OFFLINE_ACTION_MESSAGE } from './connection.js';
+
+export const JOIN_TIMEOUT_MS = 10_000;
+
+export const JOIN_TIMEOUT_MESSAGE =
+  'No se pudo contactar con la sala. Comprueba tu conexión e inténtalo de nuevo.';
+
+export const STALE_RESTORE_NOTICE =
+  'Tu sesión anterior ya no es válida. Crea una sala o únete con un código.';
+
+/**
+ * Ventana máxima para que el transporte permita el primer envío de una
+ * restauración. Un timeout en esta fase significa "el servidor aún no está
+ * disponible", nunca "la sesión es inválida": la sesión se conserva para
+ * reintentar. Solo una respuesta explícita del servidor (restore-stale /
+ * SESSION_EXPIVED / INVALID_SESSION) la descarta.
+ */
+export const RESTORE_TRANSPORT_WAIT_MS = 120_000;
+
+export interface PendingRestore {
+  requestId: string;
+  startedAtMs: number;
+  /** Instante del primer envío efectivo; null si el transporte aún no lo permitió. */
+  sentAtMs: number | null;
+}
+
+export function createPendingRestore(requestId: string, nowMs: number): PendingRestore {
+  return { requestId, startedAtMs: nowMs, sentAtMs: null };
+}
+
+export function markRestoreSent(r: PendingRestore, nowMs: number): void {
+  r.sentAtMs = nowMs;
+}
+
+/**
+ * Límite de espera del intento: corto tras un envío efectivo (el servidor
+ * debe responder), amplio mientras el transporte aún no permitió enviar
+ * (cold start de Render en curso).
+ */
+export function restoreDeadlineMs(r: PendingRestore): number {
+  if (r.sentAtMs !== null) return r.sentAtMs + JOIN_TIMEOUT_MS;
+  return r.startedAtMs + RESTORE_TRANSPORT_WAIT_MS;
+}
+
+export function isRestoreExpired(r: PendingRestore, nowMs: number): boolean {
+  return nowMs >= restoreDeadlineMs(r);
+}
+
+/**
+ * Solo se reenvía al recuperar transporte si el intento nunca llegó a
+ * enviarse. El reenvío conserva el mismo requestId del intento lógico.
+ */
+export function shouldResendRestore(opts: {
+  resendArmed: boolean;
+  restoring: boolean;
+  requestId: string | null;
+  hasSession: boolean;
+  connected: boolean;
+}): boolean {
+  return (
+    opts.resendArmed &&
+    opts.restoring &&
+    opts.requestId !== null &&
+    opts.hasSession &&
+    opts.connected
+  );
+}
+
+/**
+ * Respuesta tardía de un intento de restauración anterior: no debe
+ * sobrescribir el intento vigente. Sin requestId no se puede atribuir,
+ * así que no se considera tardía.
+ */
+export function isLateRestoreResponse(
+  activeRequestId: string | null,
+  incomingRequestId: unknown,
+): boolean {
+  if (!activeRequestId || typeof incomingRequestId !== 'string') return false;
+  return incomingRequestId !== activeRequestId;
+}
+
+/** Restore errors that mean "the saved session is dead": clean up quietly. */
+const STALE_RESTORE_CODES = new Set(['INVALID_SESSION', 'SESSION_EXPIRED', 'ROOM_NOT_FOUND']);export function isStaleRestoreCode(code: unknown): boolean {
+  return typeof code === 'string' && STALE_RESTORE_CODES.has(code);
+}
+
+export type EntryErrorOutcome =
+  | { kind: 'ignore-late' }
+  | { kind: 'restore-stale' }
+  | { kind: 'restore-failed' }
+  | { kind: 'join-failed' }
+  | { kind: 'generic' };
+
+/**
+ * Decide what a `room.error` / `server.error` means for the entry flow.
+ *
+ * - `ignore-late`: the error answers a join/restore the user already
+ *   cancelled or that already timed out. Drop it silently.
+ * - `restore-stale`: background restore hit a dead session/room.
+ *   Caller must clear state and show the neutral notice (no red banner).
+ * - `restore-failed`: background restore failed with any other code.
+ *   Caller goes home but keeps the error text.
+ * - `join-failed`: the in-flight join failed. Caller must leave the
+ *   "Entrando..." view, show the error and let the user retry.
+ * - `generic`: unrelated to entry (lobby/game). Existing handling applies.
+ */
+export function classifyRoomError(opts: {
+  restoring: boolean;
+  restoreRequestId: string | null;
+  pendingJoinRequestId: string | null;
+  ignored: ReadonlySet<string>;
+  view: string;
+  code: string | null;
+  requestId: string | null;
+}): EntryErrorOutcome {
+  const { restoring, restoreRequestId, pendingJoinRequestId, ignored, view, code, requestId } = opts;
+  if (requestId && ignored.has(requestId)) return { kind: 'ignore-late' };
+  if (restoring && code && isStaleRestoreCode(code)) {
+    if (!restoreRequestId || !requestId || requestId === restoreRequestId) return { kind: 'restore-stale' };
+  }
+  if (restoring && restoreRequestId && requestId && requestId === restoreRequestId) {
+    return { kind: 'restore-failed' };
+  }
+  if (pendingJoinRequestId && requestId && requestId === pendingJoinRequestId) {
+    return { kind: 'join-failed' };
+  }
+  // Fallback for a server that omits `requestId`: any error received while
+  // the blocking join view is visible belongs to that join attempt.
+  if (view === 'join' && !requestId) return { kind: 'join-failed' };
+  return { kind: 'generic' };
+}
+
+/**
+ * Errores de transporte ya superados: el aviso de acción bloqueada sin
+ * conexión y el timeout de sala/restauración. Se limpian al recuperar
+ * transporte; nunca se aplica a errores de dominio ni a fallos de una
+ * operación ya enviada.
+ */
+export function isStaleTransportError(message: string | null | undefined): boolean {
+  return message === OFFLINE_ACTION_MESSAGE || message === JOIN_TIMEOUT_MESSAGE;
+}
+
+export type EntrySuccessKind = 'ignored' | 'entry' | 'restore' | 'late';
+
+/**
+ * Clasifica una respuesta `room.created` / `room.joined` por su `requestId`:
+ *
+ * - `ignored`: respuesta de un intento cancelado, expirado o ya consumado.
+ * - `entry`: confirma el join/create en curso (tiene prioridad sobre restore).
+ * - `restore`: confirma el intento vigente de restauración o re-vinculación.
+ * - `late`: respuesta tardía de un intento anterior; no debe aplicarse.
+ *
+ * Sin `requestId` no se puede atribuir: se trata como restore por
+ * compatibilidad con el flujo previo.
+ */
+export function classifyEntrySuccess(opts: {
+  incomingRequestId: unknown;
+  ignored: ReadonlySet<string>;
+  consumed: ReadonlySet<string>;
+  pendingJoinRequestId: string | null;
+  pendingCreateRequestId: string | null;
+  restoring: boolean;
+  restoreRequestId: string | null;
+  pendingRebindRequestId: string | null;
+}): EntrySuccessKind {
+  const rid = opts.incomingRequestId;
+  if (typeof rid === 'string' && (opts.ignored.has(rid) || opts.consumed.has(rid))) {
+    return 'ignored';
+  }
+  if (
+    typeof rid === 'string' &&
+    (rid === opts.pendingJoinRequestId || rid === opts.pendingCreateRequestId)
+  ) {
+    return 'entry';
+  }
+  const active = opts.restoring ? opts.restoreRequestId : opts.pendingRebindRequestId;
+  if (isLateRestoreResponse(active, rid)) return 'late';
+  return 'restore';
+}
+
+/**
+ * Tras un timeout de transporte (la sesión se conserva), el siguiente
+ * transporte útil debe relanzar la restauración si sigue habiendo sesión
+ * guardada y no hay sesión viva ni intento o entrada en curso.
+ */
+export function shouldAutoRestartRestore(opts: {
+  online: boolean;
+  hasSavedSession: boolean;
+  hasSession: boolean;
+  restoring: boolean;
+  joinPending: boolean;
+  createPending: boolean;
+}): boolean {
+  return (
+    opts.online &&
+    opts.hasSavedSession &&
+    !opts.hasSession &&
+    !opts.restoring &&
+    !opts.joinPending &&
+    !opts.createPending
+  );
+}
+
+/**
+ * En una re-vinculación de mitad de partida (sesión ya confirmada) el éxito
+ * no debe borrar el borrador local ni forzar la vista: solo actualiza datos
+ * y resincroniza. En una restauración inicial sí se entra de cero.
+ */
+export function shouldPreserveDraftOnEntry(hadSession: boolean, restoring: boolean): boolean {
+  return hadSession && !restoring;
+}

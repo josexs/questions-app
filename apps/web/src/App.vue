@@ -1,0 +1,1515 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { appConfig } from './config';
+import { RoomSocket } from './ws';
+import { fetchHealth } from './health';
+import {
+  FAILED_MESSAGE,
+  HEALTH_TIMEOUT_MS,
+  OFFLINE_ACTION_MESSAGE,
+  WAKING_MESSAGE,
+  decideEntryAction,
+  reconnectResync,
+  reconcileBootPhaseOnStatus,
+  waitForBackend,
+} from './connection';
+import StudioAdmin from './admin/StudioAdmin.vue';
+import {
+  JOIN_TIMEOUT_MESSAGE,
+  JOIN_TIMEOUT_MS,
+  RESTORE_TRANSPORT_WAIT_MS,
+  STALE_RESTORE_NOTICE,
+  classifyEntrySuccess,
+  classifyRoomError,
+  createPendingRestore,
+  isStaleTransportError,
+  markRestoreSent,
+  restoreDeadlineMs,
+  shouldAutoRestartRestore,
+  shouldPreserveDraftOnEntry,
+  shouldResendRestore,
+  type PendingRestore,
+} from './entry-flow';
+import { changedFields, draftFromConfig } from './lobby-config';
+import { canConfirmVote, selfVoteAllowed } from './voting';
+
+type ConnectionStatus = 'connected' | 'disconnected' | 'left';
+type RoomPlayer = { id: string; alias: string; isHost: boolean; connectionStatus: ConnectionStatus; adultAccepted?: boolean };
+type RoomConfig = { maxPlayers: number; rounds: number; handSize: number; answerSeconds: number; voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos'; adultHostConfirmed: boolean };
+type Room = { code: string; status: string; hostPlayerId: string; players: RoomPlayer[]; config: RoomConfig };
+
+type MatchPhase = 'collecting_responses' | 'responses_closed' | 'voting' | 'votes_closed' | 'results';
+type MatchPlayer = { playerId: string; alias: string; seat: number; connected: boolean; active: boolean };
+type RevealedAnswer = { anonymousId: string; text: string; kind: 'card' | 'free_text' };
+type RoundResult = {
+  winningAnonymousIds: string[]; winnerPlayerIds: string[]; pointsByPlayerId: Record<string, number>;
+  votesByAnonymousAnswerId: Record<string, number>; scoresAfterRound: Record<string, number>;
+};
+type OfferedAnswer = { id: string; text: string };
+type PublicRound = {
+  roundIndex: number;
+  question: { id: string; text: string; responseFormat: 'cards' | 'free_text' | 'hybrid' };
+  /** Conjunto elegible de la unidad activa: idéntico para todos, sin autores. */
+  offeredAnswers: OfferedAnswer[];
+  /** Si la unidad admite respuesta libre además de elegir carta. */
+  allowFreeText: boolean;
+  phase: MatchPhase;
+  responseDeadlineAtMs: number;
+  voteDeadlineAtMs: number | null;
+  resultsDeadlineAtMs: number | null;
+  eligiblePlayerIds: string[];
+  submittedPlayerIds: string[];
+  revealedAnswers: RevealedAnswer[];
+  voteCountsByAnonymousId: Record<string, number>;
+  votedPlayerIds: string[];
+  result: RoundResult | null;
+};
+type PublicMatch = {
+  id: string; roomId: string; status: 'pending' | 'in_progress' | 'finished';
+  config: { rounds: number; handSize: number; answerSeconds: number; voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos' };
+  players: MatchPlayer[]; scoresByPlayerId: Record<string, number>;
+  currentRoundIndex: number; round: PublicRound | null;
+};
+
+const view = ref<'home' | 'create' | 'join' | 'lobby' | 'game' | 'admin'>('home');
+
+function goAdmin() {
+  view.value = 'admin';
+  window.location.hash = '#/admin';
+}
+
+function goHome() {
+  error.value = null;
+  dropPendingCreate();
+  view.value = 'home';
+  window.location.hash = '#/';
+}
+function goCreate() {
+  error.value = null;
+  view.value = 'create';
+}
+const loading = ref(false);
+const actionLoading = ref(false);
+// Carga propia de la acción de votar: el flag global también lo usan
+// responder/iniciar/revancha con ventana de 3 s, y compartirlo dejaba el
+// botón de confirmar voto deshabilitado al abrirse la votación.
+const voteLoading = ref(false);
+const error = ref<string | null>(null);
+const notice = ref<string | null>(null);
+const connected = ref(true);
+// Boot phase for cold starts (Render Free sleeps): 'connecting' is quiet,
+// 'waking' shows the non-blocking notice, 'failed' offers a retry. After
+// 'ready', later drops keep using the existing `connected` warn banner.
+const bootPhase = ref<'connecting' | 'waking' | 'ready' | 'failed'>('connecting');
+const room = ref<Room | null>(null);
+const me = ref<{ playerId: string; roomCode: string; sessionToken: string; alias: string } | null>(null);
+const match = ref<PublicMatch | null>(null);
+const lastRoundIndex = ref(-1);
+const selectedAnswer = ref<string | null>(null);
+const votedId = ref<string | null>(null);
+const freeText = ref('');
+const showAnswerForm = ref(false);
+const joinAdultAccepted = ref(false);
+const createAdultConfirmed = ref(false);
+const createMode = ref<'familiar' | 'adult' | 'chaos'>('familiar');
+const deckInfo = ref<Array<{ mode: string; questions: number; answers: number }>>([]);
+const now = ref(Date.now());
+
+const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
+const socket = new RoomSocket();
+let clockTimer: number | null = null;
+
+// Entry flow: background session restore + blocking room join. The saved
+// session is only a *candidate* until the server confirms it; `me` is never
+// assigned optimistically. `ignoredEntryRequestIds` drops late answers to
+// joins/restores the user already cancelled or that already timed out.
+const restoringSession = ref(false);
+const pendingRestoreRequestId = ref<string | null>(null);
+const pendingJoinRequestId = ref<string | null>(null);
+const ignoredEntryRequestIds = new Set<string>();
+let joinTimer: number | null = null;
+let restoreTimer: number | null = null;
+// Restauración de sesión: un único intento lógico con un único requestId.
+// El primer envío puede perderse estando offline (cold start): se reintenta
+// UNA vez al recuperar transporte. Nunca se reenvían acciones de usuario
+// (room.create / room.join no son idempotentes).
+let pendingRestore: PendingRestore | null = null;
+let pendingRestoreSessionData: { roomCode: string; sessionToken: string } | null = null;
+let pendingRestoreResend = false;
+// Re-vinculación del socket tras una caída en mitad de partida (me ya
+// confirmado). Usa su propio requestId y nunca pisa una restauración de boot.
+const pendingRebindRequestId = ref<string | null>(null);
+// Respuestas de éxito ya aplicadas: un duplicado tardío no debe reprocesarse
+// (resucitaría sesiones tras abandonar la sala o duplicaría entradas).
+const consumedEntryResponseIds = new Set<string>();
+// room.create has no blocking view, but without a timeout a lost response
+// would leave "Creando sala…" spinning forever. Mirror the join flow.
+const pendingCreateRequestId = ref<string | null>(null);
+let createTimer: number | null = null;
+
+function clearJoinTimer() {
+  if (joinTimer !== null) { window.clearTimeout(joinTimer); joinTimer = null; }
+}
+function clearRestoreTimer() {
+  if (restoreTimer !== null) { window.clearTimeout(restoreTimer); restoreTimer = null; }
+}
+function clearPendingRestore() {
+  restoringSession.value = false;
+  pendingRestoreRequestId.value = null;
+  pendingRestore = null;
+  pendingRestoreSessionData = null;
+  pendingRestoreResend = false;
+  clearRestoreTimer();
+}
+/**
+ * La acción explícita del usuario (join/create) prevalece sobre la
+ * restauración automática de boot: invalida el intento para que su respuesta
+ * tardía no pueda arrebatar la sala recién confirmada.
+ */
+function cancelPendingRestoreForEntry() {
+  if (restoringSession.value && pendingRestoreRequestId.value) {
+    ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
+  }
+  clearPendingRestore();
+}
+function armRestoreTimeout(requestId: string) {
+  clearRestoreTimer();
+  // Ventana según el estado real del intento: corta tras un envío efectivo,
+  // amplia (transporte) si aún no se pudo enviar por cold start.
+  const pr = pendingRestore && pendingRestore.requestId === requestId ? pendingRestore : null;
+  const waitMs = pr
+    ? Math.max(0, restoreDeadlineMs(pr) - Date.now())
+    : RESTORE_TRANSPORT_WAIT_MS;
+  restoreTimer = window.setTimeout(() => {
+    if (restoringSession.value && pendingRestoreRequestId.value === requestId && !me.value) {
+      // Sin veredicto del servidor: el problema es el transporte, no la
+      // sesión. La sesión guardada se CONSERVA para reintentar (recarga,
+      // reintento manual o próxima reconexión); solo se descarta ante
+      // respuesta explícita de sesión inválida. No se fuerza navegación:
+      // el usuario puede estar componiendo otra vista.
+      ignoredEntryRequestIds.add(requestId);
+      clearPendingRestore();
+      loading.value = false; actionLoading.value = false;
+      error.value = JOIN_TIMEOUT_MESSAGE;
+    }
+  }, waitMs);
+}
+function retryPendingRestoreOnce() {
+  if (!shouldResendRestore({
+    resendArmed: pendingRestoreResend,
+    restoring: restoringSession.value,
+    requestId: pendingRestoreRequestId.value,
+    hasSession: pendingRestoreSessionData !== null,
+    connected: socket.connected,
+  })) return;
+  const rid = pendingRestoreRequestId.value as string;
+  const sent = socket.send({
+    v: '1.0',
+    type: 'room.reconnect',
+    requestId: rid,
+    payload: { ...pendingRestoreSessionData as { roomCode: string; sessionToken: string } },
+  });
+  if (sent) {
+    pendingRestoreResend = false;
+    if (pendingRestore && pendingRestore.requestId === rid) markRestoreSent(pendingRestore, Date.now());
+    // Mensaje efectivamente enviado: ventana acotada para no quedar bloqueado.
+    armRestoreTimeout(rid);
+  }
+}
+function rebindSessionAfterReconnect() {
+  // Re-vincula el socket al caer y volver en mitad de partida. No interfiere
+  // con una restauración de boot en curso (esa la lleva retryPendingRestoreOnce).
+  if (restoringSession.value || !me.value || !socket.connected) return;
+  const rid = reqId();
+  if (pendingRebindRequestId.value) ignoredEntryRequestIds.add(pendingRebindRequestId.value);
+  pendingRebindRequestId.value = rid;
+  const sent = socket.send({
+    v: '1.0',
+    type: 'room.reconnect',
+    requestId: rid,
+    payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken },
+  });
+  if (!sent) {
+    // Carrera con la comprobación de conexión: se limpia y el próximo
+    // onStatus(true) lo reintenta con un intento nuevo (el anterior queda
+    // en ignorados para que su respuesta tardía no pise nada).
+    ignoredEntryRequestIds.add(rid);
+    pendingRebindRequestId.value = null;
+  }
+}
+function clearCreateTimer() {
+  if (createTimer !== null) { window.clearTimeout(createTimer); createTimer = null; }
+}
+function dropPendingCreate() {
+  // Late answers to a superseded create must never yank the user elsewhere.
+  if (pendingCreateRequestId.value) ignoredEntryRequestIds.add(pendingCreateRequestId.value);
+  pendingCreateRequestId.value = null;
+  clearCreateTimer();
+}
+
+function saveSession() { if (me.value) localStorage.setItem('party.session', JSON.stringify(me.value)); }
+function loadSession() {
+  try { const raw = localStorage.getItem('party.session'); return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+function clearSession() { localStorage.removeItem('party.session'); me.value = null; }
+function reqId() { return crypto.randomUUID(); }
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '—';
+  if (names.length === 2) return `${names[0]} y ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
+}
+function flashNotice(msg: string) { notice.value = msg; setTimeout(() => { notice.value = null; }, 4000); }
+
+const isHost = computed(() => !!room.value && !!me.value && room.value.hostPlayerId === me.value.playerId);
+const connectedPlayers = computed(() => room.value?.players.filter((p) => p.connectionStatus === 'connected') ?? []);
+const deckForMode = computed(() => deckInfo.value.find((d) => d.mode === createMode.value) ?? null);
+const maxRounds = computed(() => {
+  const questions = deckForMode.value?.questions ?? 30;
+  return Math.max(1, Math.min(15, questions));
+});
+function requestDeckInfo() {
+  socket.send({ v: '1.0', type: 'match.deck_info', payload: {} });
+}
+const modeLabel = computed(() => ({ familiar: 'Familiar', adult: 'Adulto +18', chaos: 'Caos' } as const)[room.value?.config.mode ?? 'familiar']);
+
+// Edición de configuración en el lobby (solo anfitrión). El servidor es la
+// única autoridad: se edita un borrador y se envían únicamente los campos que
+// difieren (changedFields). Ante un rechazo, el borrador se restaura desde
+// la sala confirmada; los no anfitriones solo ven valores del servidor.
+const editingConfig = ref(false);
+const savingConfig = ref(false);
+const pendingConfigRequestId = ref<string | null>(null);
+const configDraft = reactive<RoomConfig>({
+  maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30,
+  resultsSeconds: 8, mode: 'familiar', adultHostConfirmed: false,
+});
+const deckForDraftMode = computed(() => deckInfo.value.find((d) => d.mode === configDraft.mode) ?? null);
+const draftMaxRounds = computed(() => {
+  const questions = deckForDraftMode.value?.questions ?? 30;
+  return Math.max(1, Math.min(15, questions));
+});
+function startEditConfig() {
+  if (!room.value || !isHost.value) return;
+  Object.assign(configDraft, draftFromConfig(room.value.config));
+  editingConfig.value = true;
+  error.value = null;
+  requestDeckInfo();
+}
+function cancelEditConfig() {
+  editingConfig.value = false;
+  if (room.value) Object.assign(configDraft, draftFromConfig(room.value.config));
+}
+function setDraftMode(mode: RoomConfig['mode']) {
+  configDraft.mode = mode;
+  if (mode !== 'adult') configDraft.adultHostConfirmed = false;
+}
+function saveConfig() {
+  if (!me.value || !room.value || savingConfig.value) return;
+  const changes = changedFields(configDraft, room.value.config);
+  if (!changes) { editingConfig.value = false; return; }
+  const rid = reqId();
+  pendingConfigRequestId.value = rid;
+  savingConfig.value = true;
+  error.value = null;
+  socket.send({ v: '1.0', type: 'room.update_config', requestId: rid, payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, config: changes } });
+}
+const round = computed(() => match.value?.round ?? null);
+const phase = computed(() => round.value?.phase ?? null);
+const aliasById = computed(() => {
+  const map = new Map<string, string>();
+  for (const p of match.value?.players ?? []) map.set(p.playerId, p.alias);
+  return map;
+});
+const leaderboard = computed(() => {
+  const scores = match.value?.scoresByPlayerId ?? {};
+  return Object.entries(scores)
+    .map(([playerId, score]) => ({ playerId, alias: aliasById.value.get(playerId) ?? '?', score, you: playerId === me.value?.playerId }))
+    .sort((a, b) => b.score - a.score || a.alias.localeCompare(b.alias));
+});
+const matchWinners = computed(() => {
+  if (!leaderboard.value.length) return [];
+  const top = leaderboard.value[0]!.score;
+  return leaderboard.value.filter((e) => e.score === top);
+});
+const roundWinners = computed(() => {
+  const result = round.value?.result;
+  if (!result) return [];
+  return result.winnerPlayerIds.map((id) => ({ id, alias: aliasById.value.get(id) ?? '?', points: result.pointsByPlayerId[id] ?? 0 }));
+});
+const winningTexts = computed(() => {
+  const result = round.value?.result;
+  if (!result || !round.value) return [];
+  return result.winningAnonymousIds.map((aid) => {
+    const ans = round.value!.revealedAnswers.find((a) => a.anonymousId === aid);
+    return { anonymousId: aid, text: ans?.text ?? '—', votes: result.votesByAnonymousAnswerId[aid] ?? 0 };
+  });
+});
+const iSubmitted = computed(() => !!me.value && (round.value?.submittedPlayerIds.includes(me.value.playerId) ?? false));
+const iVoted = computed(() => !!me.value && (round.value?.votedPlayerIds.includes(me.value.playerId) ?? false));
+const canSubmit = computed(() => {
+  if (!round.value || phase.value !== 'collecting_responses' || iSubmitted.value) return false;
+  // La unidad siempre ofrece elegir carta; el texto libre es opcional.
+  if (!round.value.allowFreeText) return selectedAnswer.value !== null;
+  return selectedAnswer.value !== null || freeText.value.trim().length > 0;
+});
+const responseRemainingMs = computed(() => {
+  if (!round.value || phase.value !== 'collecting_responses') return null;
+  return Math.max(0, round.value.responseDeadlineAtMs - now.value);
+});
+const voteRemainingMs = computed(() => {
+  if (!round.value || phase.value !== 'voting' || round.value.voteDeadlineAtMs === null) return null;
+  return Math.max(0, round.value.voteDeadlineAtMs - now.value);
+});
+function formatCountdown(ms: number | null): string {
+  if (ms === null) return '—';
+  const s = Math.ceil(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function enterGameView() {
+  selectedAnswer.value = null; votedId.value = null; freeText.value = ''; showAnswerForm.value = false;
+  view.value = 'game';
+}
+function refreshMatch() {
+  if (!me.value) return;
+  socket.send({ v: '1.0', type: 'match.get_state', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+}
+
+socket.onStatus((online) => {
+  connected.value = online;
+  if (online) {
+    // La conexión real (WS OPEN) es la fuente de verdad: reconcilia el boot
+    // incluso si waitForBackend ya agotó su presupuesto.
+    bootPhase.value = reconcileBootPhaseOnStatus(bootPhase.value, true);
+    if (isStaleTransportError(error.value)) error.value = null;
+    // Reintenta una sola vez el restore enviado al vacío durante el cold start,
+    // o re-vincula la sesión en mitad de partida. Nunca ambas a la vez.
+    retryPendingRestoreOnce();
+    rebindSessionAfterReconnect();
+    // Tras un timeout de transporte la sesión se conserva: relanza la
+    // restauración en el siguiente transporte útil (sin recarga).
+    if (shouldAutoRestartRestore({
+      online: true,
+      hasSavedSession: (() => { try { const s = loadSession(); return !!(s?.roomCode && s?.sessionToken); } catch { return false; } })(),
+      hasSession: me.value !== null,
+      restoring: restoringSession.value,
+      joinPending: pendingJoinRequestId.value !== null,
+      createPending: pendingCreateRequestId.value !== null,
+    })) startRestoreFromSaved();
+  }
+  // Re-sync de lecturas idempotentes según la vista. Nunca reenvía acciones.
+  const resync = reconnectResync(view.value, online, me.value !== null);
+  if (resync.deckInfo) requestDeckInfo();
+  if (resync.matchState) refreshMatch();
+});
+
+socket.on((msg) => {
+  if (msg.type === 'room.created' || msg.type === 'room.joined') {
+    const incomingRequestId = (msg as { requestId?: unknown }).requestId;
+    // Clasifica por requestId: ignorados/consumidos, entrada en curso,
+    // restauración vigente o respuesta tardía de un intento anterior.
+    const successKind = classifyEntrySuccess({
+      incomingRequestId,
+      ignored: ignoredEntryRequestIds,
+      consumed: consumedEntryResponseIds,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      pendingCreateRequestId: pendingCreateRequestId.value,
+      restoring: restoringSession.value,
+      restoreRequestId: pendingRestoreRequestId.value,
+      pendingRebindRequestId: pendingRebindRequestId.value,
+    });
+    if (successKind === 'ignored' || successKind === 'late') return;
+    if (successKind === 'restore' && (pendingJoinRequestId.value || pendingCreateRequestId.value)) {
+      // La entrada explícita en curso prevalece: no liquidarla ni usurparla.
+      // Se completará con su propia respuesta; el restore sigue pendiente.
+      return;
+    }
+    // Re-vinculación de mitad de partida (sesión ya confirmada, sin restore
+    // de boot): el éxito actualiza datos sin borrar el borrador local.
+    const preserveDraft =
+      successKind === 'restore' && shouldPreserveDraftOnEntry(me.value !== null, restoringSession.value);
+    // Entry confirmed by the server: it owns `me`. Drop any pending entry state.
+    clearJoinTimer();
+    pendingJoinRequestId.value = null;
+    clearCreateTimer();
+    pendingCreateRequestId.value = null;
+    if (successKind === 'entry' && restoringSession.value && pendingRestoreRequestId.value) {
+      // La entrada explícita invalida la restauración automática en vuelo.
+      ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
+    }
+    clearPendingRestore();
+    if (typeof incomingRequestId === 'string' && incomingRequestId === pendingRebindRequestId.value) {
+      pendingRebindRequestId.value = null;
+    }
+    if (typeof incomingRequestId === 'string') consumedEntryResponseIds.add(incomingRequestId);
+    const s = msg.payload.session;
+    const incomingRoom = msg.payload.room as Room;
+    // A stored session may point to a room whose match already finished (or
+    // expired) while the tab was closed. Never pull the user into a dead room
+    // on entry: drop the stale session and stay on home with an explanation.
+    // Live rooms (waiting / in_progress) still restore as before.
+    if (incomingRoom.status === 'finished' || incomingRoom.status === 'expired') {
+      clearSession(); room.value = null; match.value = null;
+      loading.value = false; error.value = null; view.value = 'home';
+      notice.value = 'Tu partida anterior ya terminó. Crea una sala nueva o únete con un código.';
+      return;
+    }
+    me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
+    room.value = msg.payload.room;
+    saveSession();
+    loading.value = false; error.value = null;
+    if (preserveDraft) {
+      // Re-vinculación de mitad de partida: actualiza datos y resincroniza
+      // sin borrar el borrador local ni forzar la vista.
+      if (msg.payload.room.status === 'in_progress' && view.value === 'lobby') enterGameView();
+      refreshMatch();
+      return;
+    }
+    match.value = null; selectedAnswer.value = null; votedId.value = null;
+    if (msg.payload.room.status === 'in_progress') { enterGameView(); refreshMatch(); }
+    else view.value = 'lobby';
+    return;
+  }
+  if (msg.type === 'room.state' || msg.type === 'room.player_joined' || msg.type === 'room.player_left' ||
+      msg.type === 'room.player_disconnected' || msg.type === 'room.player_reconnected' || msg.type === 'room.config_updated') {
+    // No session (e.g. stale one just dropped): ignore background updates for old rooms.
+    if (!me.value) return;
+    if (msg.type === 'room.config_updated' && typeof (msg as { requestId?: unknown }).requestId === 'string' &&
+        (msg as { requestId?: string }).requestId === pendingConfigRequestId.value) {
+      pendingConfigRequestId.value = null;
+      savingConfig.value = false;
+      editingConfig.value = false;
+      flashNotice('Configuración actualizada.');
+    }
+    if (msg.payload?.room) {
+      const wasStatus = room.value?.status;
+      const nextRoom = msg.payload.room as Room;
+      room.value = nextRoom;
+      if (nextRoom.status === 'in_progress' && wasStatus !== 'in_progress' && me.value) {
+        enterGameView(); refreshMatch();
+      }
+      if (nextRoom.status === 'in_progress' && view.value === 'lobby' && me.value) {
+        enterGameView(); refreshMatch();
+      }
+    }
+    return;
+  }
+  if (msg.type === 'match.state') {
+    if (!me.value) return;
+    if (msg.payload?.room) room.value = msg.payload.room;
+    match.value = msg.payload.match ?? null;
+    // Match broadcasts update data only. They must not override explicit navigation
+    // (e.g. the player choosing Inicio while the server keeps broadcasting state).
+    // Enter the game automatically only while transitioning from the lobby.
+    if (match.value && view.value === 'lobby') enterGameView();
+    // New round started: reset local selections (roundIndex est estable por ronda).
+    if (match.value?.round && match.value.round.roundIndex !== lastRoundIndex.value) {
+      lastRoundIndex.value = match.value.round.roundIndex;
+      selectedAnswer.value = null; votedId.value = null; freeText.value = '';
+    }
+    return;
+  }
+  if (msg.type === 'match.hand') {
+    // Legado (Fase G): siempre vacío; las opciones viajan en match.state.
+    return;
+  }
+  if (msg.type === 'match.deck_info') {
+    if (Array.isArray(msg.payload?.decks)) deckInfo.value = msg.payload.decks;
+    return;
+  }
+  if (msg.type === 'room.error' || msg.type === 'server.error') {
+    const code = typeof msg.payload?.code === 'string' ? msg.payload.code : null;
+    const errRequestId =
+      typeof (msg as { requestId?: unknown }).requestId === 'string'
+        ? ((msg as { requestId?: string }).requestId as string)
+        : typeof msg.payload?.requestId === 'string'
+          ? (msg.payload.requestId as string)
+          : null;
+    const outcome = classifyRoomError({
+      restoring: restoringSession.value,
+      restoreRequestId: pendingRestoreRequestId.value,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      ignored: ignoredEntryRequestIds,
+      view: view.value,
+      code,
+      requestId: errRequestId,
+    });
+    if (outcome.kind === 'ignore-late') return;
+    // Un error dirigido a la re-vinculación de mitad de partida no toca la
+    // sesión: se limpia el intento y se muestra el error genérico.
+    if (typeof errRequestId === 'string' && errRequestId === pendingRebindRequestId.value) {
+      pendingRebindRequestId.value = null;
+    }
+    if (outcome.kind === 'restore-stale') {
+      // Dead saved session on boot: quiet cleanup, neutral notice, no red banner.
+      clearPendingRestore();
+      clearSession(); room.value = null; match.value = null;
+      loading.value = false; error.value = null; view.value = 'home';
+      notice.value = STALE_RESTORE_NOTICE;
+      return;
+    }
+    if (outcome.kind === 'restore-failed') {
+      clearPendingRestore();
+      loading.value = false; actionLoading.value = false;
+      error.value = msg.payload?.message ?? 'Error inesperado.';
+      view.value = 'home';
+      return;
+    }
+    if (outcome.kind === 'join-failed') {
+      // Leave "Entrando..." immediately. Never touch a valid session here:
+      // the failed join never created one (`me` is only set on success).
+      clearJoinTimer();
+      pendingJoinRequestId.value = null;
+      loading.value = false; actionLoading.value = false;
+      error.value = msg.payload?.message ?? 'No se pudo entrar en la sala.';
+      view.value = 'home';
+      return;
+    }
+    loading.value = false; actionLoading.value = false;
+    if (typeof errRequestId === 'string' && errRequestId === pendingConfigRequestId.value) {
+      // Rechazo del servidor al guardar configuración: recuperar el estado
+      // confirmado por el servidor en lugar de mostrar valores locales.
+      pendingConfigRequestId.value = null;
+      savingConfig.value = false;
+      if (room.value) Object.assign(configDraft, draftFromConfig(room.value.config));
+    }
+    error.value = msg.payload?.message ?? 'Error inesperado.';
+    if (msg.payload?.code === 'SESSION_EXPIRED' || msg.payload?.code === 'INVALID_SESSION') {
+      clearPendingRestore();
+      pendingRebindRequestId.value = null;
+      clearSession(); room.value = null; match.value = null; view.value = 'home';
+    }
+  }
+});
+
+async function ensureSocket() {
+  // Bounded boot with visible phases: WS handshake attempts (with backoff)
+  // plus a supplementary /health probe. Readiness comes only from an OPEN
+  // socket. A failed first connect (e.g. server starting up) moves through
+  // 'waking' and ends in 'failed' with a retry instead of looping forever.
+  bootPhase.value = 'connecting';
+  try {
+    await waitForBackend({
+      connect: () => socket.connect(),
+      probeHttp: () => fetchHealth(appConfig.apiUrl, HEALTH_TIMEOUT_MS),
+      onPhase: (p) => { if (bootPhase.value === 'connecting') bootPhase.value = p; },
+    });
+    bootPhase.value = 'ready';
+    connected.value = true;
+  } catch {
+    bootPhase.value = 'failed';
+    connected.value = false;
+  }
+}
+
+function retryConnection() {
+  if (bootPhase.value === 'connecting' || bootPhase.value === 'waking') return;
+  error.value = null;
+  void ensureSocket().then(() => {
+    // Reintento manual: si hay sesión guardada y aún no hay sesión viva,
+    // relanza la restauración (no se pierde por un timeout de transporte).
+    if (socket.connected) startRestoreFromSaved();
+  });
+}
+
+function startRestoreFromSaved(): boolean {
+  const saved = loadSession();
+  if (!saved?.roomCode || !saved?.sessionToken) return false;
+  // Candidate only: `me` stays null until the server confirms the session.
+  // Una entrada explícita en curso (join/create) prevalece: no interferir.
+  if (me.value || restoringSession.value) return false;
+  if (pendingJoinRequestId.value || pendingCreateRequestId.value) return false;
+  restoringSession.value = true;
+  const rid = reqId();
+  pendingRestoreRequestId.value = rid;
+  pendingRestoreSessionData = { roomCode: saved.roomCode, sessionToken: saved.sessionToken };
+  pendingRestore = createPendingRestore(rid, Date.now());
+  const sent = socket.send({ v: '1.0', type: 'room.reconnect', requestId: rid, payload: { ...pendingRestoreSessionData } });
+  // Si el primer envío se pierde por estar offline, se reintenta una sola vez
+  // al recuperar transporte con el MISMO requestId (sin duplicar acciones).
+  if (sent && pendingRestore) markRestoreSent(pendingRestore, Date.now());
+  pendingRestoreResend = !sent;
+  // El intento sigue vivo (o rearmado): el aviso de timeout previo queda obsoleto.
+  if (error.value === JOIN_TIMEOUT_MESSAGE) error.value = null;
+  armRestoreTimeout(rid);
+  return true;
+}
+
+onMounted(async () => {
+  // Aceptar también la ruta /admin (además del hash #/admin): los
+  // despliegues estáticos y el dev server sirven index.html aquí.
+  if (window.location.pathname.replace(/\/+$/, '').endsWith('/admin')) {
+    window.location.hash = '#/admin';
+  }
+  if (window.location.hash === '#/admin') {
+    view.value = 'admin';
+    return;
+  }
+  await ensureSocket();
+  clockTimer = window.setInterval(() => { now.value = Date.now(); }, 500);
+  startRestoreFromSaved();
+});
+onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); clearJoinTimer(); clearRestoreTimer(); clearCreateTimer(); });
+
+// Keep the create form within what the units can actually offer. The server
+// re-validates at start with a clear error, but the UI must not offer
+// configurations that cannot start.
+watch([createMode, () => form.maxPlayers], () => {
+  requestDeckInfo();
+  if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
+});
+watch(view, (v) => { if (v === 'create') requestDeckInfo(); });
+watch([() => configDraft.mode, () => configDraft.maxPlayers], () => {
+  requestDeckInfo();
+  if (configDraft.rounds > draftMaxRounds.value) configDraft.rounds = draftMaxRounds.value;
+});
+
+function createRoom() {
+  // Single gate: offline → message (never send into the void), busy →
+  // silent ignore (room.create is not idempotent: no auto-retry, no queue).
+  const gate = decideEntryAction(socket.connected, loading.value);
+  if (!gate.ok) {
+    if (!gate.silent) error.value = gate.message;
+    return;
+  }
+  if (createMode.value === 'adult' && !createAdultConfirmed.value) {
+    error.value = 'Confirma que la partida es para mayores de 18.';
+    return;
+  }
+  // Clamp to what the units can actually offer (server re-validates with a clear error).
+  if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
+  error.value = null; loading.value = true;
+  const rid = reqId();
+  pendingCreateRequestId.value = rid;
+  clearCreateTimer();
+  // No response (server down, timeout): never leave "Creando sala…" stuck.
+  createTimer = window.setTimeout(() => {
+    if (pendingCreateRequestId.value === rid && !me.value) {
+      dropPendingCreate();
+      loading.value = false;
+      error.value = JOIN_TIMEOUT_MESSAGE;
+    }
+  }, JOIN_TIMEOUT_MS);
+  cancelPendingRestoreForEntry();
+  const sent = socket.send({
+    v: '1.0', type: 'room.create', requestId: rid,
+    payload: {
+      alias: form.alias,
+      config: {
+        maxPlayers: Number(form.maxPlayers), rounds: Number(form.rounds),
+        // Legado (Fase G): el motor ignora handSize; se conserva por compatibilidad.
+        handSize: 7,
+        answerSeconds: Number(form.answerSeconds), voteSeconds: Number(form.voteSeconds),
+        mode: createMode.value, adultHostConfirmed: createMode.value === 'adult' ? true : false,
+      },
+    },
+  });
+  if (!sent) {
+    // Lost the race between the gate and the send: drop, no loading stuck.
+    dropPendingCreate();
+    loading.value = false;
+    error.value = OFFLINE_ACTION_MESSAGE;
+  }
+}
+function joinRoom() {
+  // Same gate as create: offline → message before switching views, busy →
+  // silent ignore. room.join is not idempotent either: no auto-retry.
+  const gate = decideEntryAction(socket.connected, loading.value);
+  if (!gate.ok) {
+    if (!gate.silent) error.value = gate.message;
+    return;
+  }
+  if (!form.code.trim() || !form.alias.trim()) return;
+  error.value = null; loading.value = true; view.value = 'join';
+  const rid = reqId();
+  pendingJoinRequestId.value = rid;
+  clearJoinTimer();
+  // No response (server down, timeout): never leave the user stuck in "Entrando...".
+  joinTimer = window.setTimeout(() => {
+    if (pendingJoinRequestId.value === rid && view.value === 'join') {
+      ignoredEntryRequestIds.add(rid);
+      pendingJoinRequestId.value = null;
+      joinTimer = null;
+      loading.value = false;
+      error.value = JOIN_TIMEOUT_MESSAGE;
+      view.value = 'home';
+    }
+  }, JOIN_TIMEOUT_MS);
+  cancelPendingRestoreForEntry();
+  const sent = socket.send({
+    v: '1.0', type: 'room.join', requestId: rid,
+    payload: { code: form.code.trim().toUpperCase(), alias: form.alias, adultAccepted: joinAdultAccepted.value },
+  });
+  if (!sent) {
+    // Lost the race between the gate and the send: back out cleanly.
+    clearJoinTimer();
+    ignoredEntryRequestIds.add(rid);
+    pendingJoinRequestId.value = null;
+    loading.value = false;
+    error.value = OFFLINE_ACTION_MESSAGE;
+    view.value = 'home';
+  }
+}
+function cancelJoin() {
+  // Cancel cleanly: late answers to this attempt must never alter the UI.
+  if (pendingJoinRequestId.value) ignoredEntryRequestIds.add(pendingJoinRequestId.value);
+  pendingJoinRequestId.value = null;
+  clearJoinTimer();
+  loading.value = false; error.value = null; view.value = 'home';
+}
+function acceptAdultInLobby() {
+  if (!me.value) return;
+  socket.send({ v: '1.0', type: 'room.accept_adult', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  flashNotice('Aviso +18 aceptado.');
+}
+function leaveRoom() {
+  if (me.value) {
+    socket.send({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  }
+  // Detach this client from the current match completely. Any subsequent
+  // match broadcasts are data-only and cannot restore the previous screen.
+  // Los intentos pendientes (restore/rebind) quedan invalidados para que una
+  // respuesta tardía no pueda devolver al usuario a la sala.
+  if (pendingRebindRequestId.value) {
+    ignoredEntryRequestIds.add(pendingRebindRequestId.value);
+    pendingRebindRequestId.value = null;
+  }
+  if (pendingRestoreRequestId.value) ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
+  clearPendingRestore();
+  clearSession();
+  error.value = null;
+  dropPendingCreate();
+  room.value = null;
+  match.value = null;
+  lastRoundIndex.value = -1;
+  selectedAnswer.value = null;
+  votedId.value = null;
+  freeText.value = '';
+  showAnswerForm.value = false;
+  view.value = 'home';
+}
+function copyCode() {
+  if (!room.value) return;
+  const link = `${window.location.origin}${window.location.pathname}#/join/${room.value.code}`;
+  if (navigator.clipboard) navigator.clipboard.writeText(`${room.value.code} · ${link}`).catch(() => {});
+  flashNotice(`Código ${room.value.code} copiado. ¡Compártelo!`);
+}
+function startMatch() {
+  if (!me.value) return;
+  error.value = null; actionLoading.value = true;
+  socket.send({ v: '1.0', type: 'match.start', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  setTimeout(() => { actionLoading.value = false; }, 3000);
+}
+function requestRematch() {
+  if (!me.value || actionLoading.value) return;
+  error.value = null; actionLoading.value = true;
+  socket.send({ v: '1.0', type: 'match.rematch', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  setTimeout(() => { actionLoading.value = false; }, 3000);
+}
+function sendAnswer() {
+  if (!me.value || !canSubmit.value) return;
+  error.value = null; actionLoading.value = true;
+  // La unidad siempre ofrece elegir carta; el texto libre solo si lo permite.
+  // Elegir carta tiene prioridad si hay selección (el servidor valida).
+  if (selectedAnswer.value) {
+    socket.send({
+      v: '1.0', type: 'match.submit_answer', requestId: reqId(),
+      payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'card', cardId: selectedAnswer.value },
+    });
+  } else {
+    socket.send({
+      v: '1.0', type: 'match.submit_answer', requestId: reqId(),
+      payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'free_text', text: freeText.value.trim() },
+    });
+  }
+  setTimeout(() => { actionLoading.value = false; }, 3000);
+}
+function sendVote() {
+  if (!me.value || !votedId.value || iVoted.value) return;
+  error.value = null; voteLoading.value = true;
+  socket.send({
+    v: '1.0', type: 'match.cast_vote', requestId: reqId(),
+    payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, anonymousAnswerId: votedId.value },
+  });
+  setTimeout(() => { voteLoading.value = false; }, 3000);
+}
+</script>
+
+<template>
+  <div class="app" :data-mode="room?.config.mode ?? createMode">
+    <div class="bg-noise"></div>
+    <header class="topbar">
+      <button class="brand" @click="leaveRoom" aria-label="Ir al inicio">
+        <span class="brand-mark">C</span>
+        <span class="brand-name">CAOS <em>EN LA MESA</em></span>
+      </button>
+      <div class="top-status">
+        <span v-if="room" class="code-chip" :title="room.code">{{ room.code }}</span>
+        <span v-if="me && room" class="me-chip">{{ me.alias }}</span>
+      </div>
+    </header>
+
+    <p v-if="error" class="banner error-banner" role="alert">{{ error }} <button class="link-btn" @click="error = null">cerrar</button></p>
+    <p v-else-if="bootPhase === 'failed'" class="banner error-banner" role="alert">{{ FAILED_MESSAGE }} <button class="link-btn" @click="retryConnection">Reintentar</button></p>
+    <p v-else-if="bootPhase === 'waking'" class="banner info-banner" role="status">{{ WAKING_MESSAGE }}</p>
+    <p v-else-if="!connected && bootPhase !== 'connecting'" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
+    <p v-if="notice" class="banner ok-banner" role="status">{{ notice }}</p>
+
+    <!-- HOME -->
+    <main v-if="view === 'admin'" class="screen admin">
+      <button class="back" @click="goHome">← Volver al juego</button>
+      <StudioAdmin />
+    </main>
+    <main v-else-if="view === 'home'" class="screen home">
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">Juego de cartas para gente maravillosa y cuestionable</p>
+          <h1 class="display hero-title">Tus amigos tienen <span class="acid">la respuesta.</span><br />Tú tienes <span class="pink">el problema.</span></h1>
+          <p class="lede">Crea una sala, comparte el código y jugad en tiempo real: responded, votad en anónimo y que gane la peor idea.</p>
+          <div class="hero-actions">
+            <button class="cta full-mobile" @click="goCreate">Crear partida</button>
+            <div class="join-card">
+              <p class="join-title">¿Tienes código?</p>
+              <label class="field compact-field">
+                <span>Código de sala</span>
+                <input v-model="form.code" class="input code-input-full" placeholder="Ej: CAOS-42" maxlength="10" autocomplete="off" />
+              </label>
+              <label class="field compact-field">
+                <span>Tu alias</span>
+                <input v-model="form.alias" class="input" placeholder="Ej: La Tía del Tupper" maxlength="16" />
+              </label>
+              <label class="check small-check">
+                <input type="checkbox" v-model="joinAdultAccepted" />
+                <span>Acepto el aviso de contenido +18 (solo necesario en salas Adulto).</span>
+              </label>
+              <button class="cta ghost full-mobile" :disabled="loading || !form.code.trim() || !form.alias.trim()" @click="joinRoom()">Unirse a la partida</button>
+            </div>
+          </div>
+        </div>
+        <div class="hero-cards" aria-hidden="true">
+          <div class="float-card question-float">
+            <span class="card-label">PREGUNTA</span>
+            <p>¿Qué hay en la nevera a las 3 de la mañana?</p>
+          </div>
+          <div class="float-card answer-float a1">
+            <span class="card-label dark">RESPUESTA</span>
+            <p>Un tupper misterioso del fondo de la nevera.</p>
+          </div>
+          <div class="sticker">3-10 jugadores</div>
+          <div class="sticker sticker2">en tiempo real</div>
+        </div>
+      </section>
+      <section class="how">
+        <div class="how-step"><span class="how-n">1</span><h3>Crea o únete</h3><p>Una sala privada con código. Sin registro.</p></div>
+        <div class="how-step"><span class="how-n">2</span><h3>Responde</h3><p>Elige carta o escribe tu barbaridad. El reloj no espera.</p></div>
+        <div class="how-step"><span class="how-n">3</span><h3>Vota y gana</h3><p>Voto anónimo, puntos y drama. +3 a la ganadora.</p></div>
+      </section>
+      <p class="admin-link"><a href="#/admin" @click.prevent="goAdmin">Content Studio (equipo editorial)</a></p>
+    </main>
+
+    <!-- CREATE -->
+    <main v-else-if="view === 'create'" class="screen create">
+      <button class="back" @click="goHome">← Volver</button>
+      <div class="section-head narrow">
+        <p class="eyebrow">Nueva partida</p>
+        <h1 class="display">Monta la <span class="acid">mesa.</span></h1>
+      </div>
+      <div class="create-layout">
+        <div class="panel">
+          <label class="field">
+            <span>Tu alias (anfitrión)</span>
+            <input v-model="form.alias" class="input" maxlength="16" placeholder="Ej: La Tía del Tupper" />
+          </label>
+          <div class="field">
+            <span>Modo de juego</span>
+            <div class="mode-cards">
+              <button class="mode-card" :class="{ selected: createMode === 'familiar' }" @click="createMode = 'familiar'">
+                <span class="mode-emoji">🧸</span><strong>Familiar</strong><small>Absurdo para todos los públicos.</small>
+              </button>
+              <button class="mode-card adult" :class="{ selected: createMode === 'adult' }" @click="createMode = 'adult'">
+                <span class="mode-emoji">🔞</span><strong>Adulto +18</strong><small>Humor picante. Solo mayores.</small>
+              </button>
+              <button class="mode-card chaos" :class="{ selected: createMode === 'chaos' }" @click="createMode = 'chaos'">
+                <span class="mode-emoji">🌀</span><strong>Caos</strong><small>Reglas raras, risas peores.</small>
+              </button>
+            </div>
+          </div>
+          <div v-if="createMode === 'adult'" class="adult-warning">
+            <strong>🔞 Modo Adulto (+18)</strong>
+            <p>Solo para personas mayores de 18 años. Cada participante deberá aceptar el aviso antes de jugar.</p>
+            <label class="check"><input type="checkbox" v-model="createAdultConfirmed" /> <span>Confirmo que esta partida es para mayores de 18.</span></label>
+          </div>
+          <div class="sliders">
+            <p class="muted-note deck-hint" v-if="deckForMode">Mazo {{ { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' }[createMode] }}: {{ deckForMode.questions }} unidades publicadas. Los límites se ajustan a lo que el mazo puede ofrecer.</p>
+            <p class="muted-note deck-hint" v-else>Cargando tamaño del mazo…</p>
+            <p v-if="deckForMode && deckForMode.questions === 0" class="muted-note deck-hint">⚠️ Sin unidades publicadas para este modo: publica desde Content Studio antes de jugar.</p>
+            <label class="field">
+              <div class="field-row"><span>Máx. jugadores</span><strong class="value">{{ form.maxPlayers }}</strong></div>
+              <input type="range" min="2" max="10" v-model.number="form.maxPlayers" class="range" />
+            </label>
+            <label class="field">
+              <div class="field-row"><span>Rondas</span><strong class="value">{{ form.rounds }}</strong></div>
+              <input type="range" min="1" :max="maxRounds" v-model.number="form.rounds" class="range" />
+            </label>
+            <label class="field">
+              <div class="field-row"><span>Tiempo para responder</span><strong class="value">{{ form.answerSeconds }}s</strong></div>
+              <input type="range" min="15" max="90" step="5" v-model.number="form.answerSeconds" class="range" />
+            </label>
+            <label class="field">
+              <div class="field-row"><span>Tiempo para votar</span><strong class="value">{{ form.voteSeconds }}s</strong></div>
+              <input type="range" min="10" max="45" step="5" v-model.number="form.voteSeconds" class="range" />
+            </label>
+          </div>
+          <button class="cta big full-mobile" :disabled="loading || !form.alias.trim()" @click="createRoom">
+            {{ loading ? 'Creando sala…' : 'Crear sala' }}
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- JOIN (confirm step) -->
+    <main v-else-if="view === 'join'" class="screen create">
+      <button class="back" @click="cancelJoin()">← Volver</button>
+      <div class="section-head narrow">
+        <p class="eyebrow">Unirse</p>
+        <h1 class="display">Entrando…</h1>
+        <p class="lede">Conectando con la sala {{ form.code.toUpperCase() }}.</p>
+      </div>
+      <div class="panel"><p class="muted-note">Si la sala es de modo Adulto, tu aceptación +18 ya viaja con la solicitud.</p>
+        <button class="cta ghost" @click="cancelJoin()">Cancelar</button>
+      </div>
+    </main>
+
+    <!-- LOBBY -->
+    <main v-else-if="view === 'lobby' && room" class="screen lobby">
+      <div class="lobby-head">
+        <div>
+          <p class="eyebrow">Sala lista para el desastre</p>
+          <h1 class="display">El lobby.</h1>
+          <p class="lede">Comparte el código. Cuando haya al menos 2 personas, {{ isHost ? 'pulsa empezar' : 'el anfitrión puede empezar' }}.</p>
+        </div>
+        <div class="code-box">
+          <span class="code-label">CÓDIGO DE SALA</span>
+          <div class="code-row">
+            <strong class="code">{{ room.code }}</strong>
+            <button class="copy-btn" @click="copyCode">Copiar</button>
+          </div>
+          <p class="code-hint">Se copia también el enlace de invitación.</p>
+        </div>
+      </div>
+      <div v-if="room.config.mode === 'adult'" class="adult-warning">
+        <strong>🔞 Sala Adulto (+18)</strong>
+        <p>Contenido para mayores de 18. Tu aceptación queda registrada al entrar.</p>
+        <button v-if="me && !room.players.find((p) => p.id === me!.playerId)?.adultAccepted" class="cta ghost" @click="acceptAdultInLobby">Aceptar aviso +18</button>
+      </div>
+      <div class="lobby-layout">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Jugadores <span class="count">{{ connectedPlayers.length }}/{{ room.config.maxPlayers }}</span></h2>
+            <span class="live-dot">en vivo</span>
+          </div>
+          <div class="players">
+            <div v-for="p in room.players" :key="p.id" class="player-row" :class="{ offline: p.connectionStatus !== 'connected', you: p.id === me?.playerId }">
+              <div class="avatar">{{ p.alias.slice(0, 2).toUpperCase() }}</div>
+              <div class="player-meta">
+                <strong>{{ p.alias }} <span v-if="p.id === me?.playerId" class="you-tag">(tú)</span></strong>
+                <small>{{ p.connectionStatus === 'connected' ? 'En la sala' : 'Reconectando…' }}</small>
+              </div>
+              <div class="player-tags">
+                <span v-if="p.isHost" class="tag host">ANFITRIÓN</span>
+                <span v-if="room.config.mode === 'adult'" class="tag" :class="p.adultAccepted ? 'on' : 'off'">{{ p.adultAccepted ? '+18 ✓' : '+18 …' }}</span>
+                <span class="tag" :class="p.connectionStatus === 'connected' ? 'on' : 'off'">{{ p.connectionStatus === 'connected' ? 'ONLINE' : 'OFF' }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="panel side-panel">
+          <p class="eyebrow">Reglas de esta partida</p>
+          <template v-if="!editingConfig">
+          <div class="rules">
+            <div class="rule"><span>{{ room.config.mode === 'adult' ? '🔞' : room.config.mode === 'chaos' ? '🌀' : '🧸' }}</span><div><strong>Modo {{ modeLabel }}</strong></div></div>
+            <div class="rule"><span>🎯</span><div><strong>{{ room.config.rounds }} rondas · respuestas de la unidad</strong></div></div>
+            <div class="rule"><span>⏱️</span><div><strong>{{ room.config.answerSeconds }}s / {{ room.config.voteSeconds }}s</strong><small>Responder / votar.</small></div></div>
+            <div class="rule"><span>🏁</span><div><strong>{{ room.config.resultsSeconds }}s</strong><small>Resultados.</small></div></div>
+            <div class="rule"><span>🕶️</span><div><strong>Voto anónimo</strong><small>Sin auto-votos ni duplicados (el servidor los rechaza).</small></div></div>
+          </div>
+          </template>
+          <template v-else>
+          <div class="field">
+            <span>Modo de juego</span>
+            <div class="mode-cards">
+              <button class="mode-card" :class="{ selected: configDraft.mode === 'familiar' }" :disabled="savingConfig" @click="setDraftMode('familiar')"><span class="mode-emoji">🧸</span><strong>Familiar</strong></button>
+              <button class="mode-card adult" :class="{ selected: configDraft.mode === 'adult' }" :disabled="savingConfig" @click="setDraftMode('adult')"><span class="mode-emoji">🔞</span><strong>Adulto +18</strong></button>
+              <button class="mode-card chaos" :class="{ selected: configDraft.mode === 'chaos' }" :disabled="savingConfig" @click="setDraftMode('chaos')"><span class="mode-emoji">🌀</span><strong>Caos</strong></button>
+            </div>
+          </div>
+          <div v-if="configDraft.mode === 'adult'" class="adult-warning">
+            <strong>🔞 Modo Adulto (+18)</strong>
+            <p>Solo para mayores de 18. Cada participante deberá aceptar el aviso.</p>
+            <label class="check"><input type="checkbox" v-model="configDraft.adultHostConfirmed" :disabled="savingConfig" /> <span>Confirmo que esta partida es para mayores de 18.</span></label>
+          </div>
+          <p class="muted-note deck-hint" v-if="deckForDraftMode">Mazo {{ { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' }[configDraft.mode] }}: {{ deckForDraftMode.questions }} unidades publicadas.</p>
+          <label class="field">
+            <div class="field-row"><span>Máx. jugadores</span><strong class="value">{{ configDraft.maxPlayers }}</strong></div>
+            <input type="range" min="2" max="10" v-model.number="configDraft.maxPlayers" class="range" :disabled="savingConfig" />
+          </label>
+          <label class="field">
+            <div class="field-row"><span>Rondas</span><strong class="value">{{ configDraft.rounds }}</strong></div>
+            <input type="range" min="1" :max="draftMaxRounds" v-model.number="configDraft.rounds" class="range" :disabled="savingConfig" />
+          </label>
+          <label class="field">
+            <div class="field-row"><span>Tiempo para responder</span><strong class="value">{{ configDraft.answerSeconds }}s</strong></div>
+            <input type="range" min="15" max="90" step="5" v-model.number="configDraft.answerSeconds" class="range" :disabled="savingConfig" />
+          </label>
+          <label class="field">
+            <div class="field-row"><span>Tiempo para votar</span><strong class="value">{{ configDraft.voteSeconds }}s</strong></div>
+            <input type="range" min="10" max="45" step="5" v-model.number="configDraft.voteSeconds" class="range" :disabled="savingConfig" />
+          </label>
+          <label class="field">
+            <div class="field-row"><span>Tiempo de resultados</span><strong class="value">{{ configDraft.resultsSeconds }}s</strong></div>
+            <input type="range" min="3" max="30" v-model.number="configDraft.resultsSeconds" class="range" :disabled="savingConfig" />
+          </label>
+          <div class="lobby-cta-wrap">
+            <button class="cta big full-mobile" :disabled="savingConfig" @click="saveConfig">{{ savingConfig ? 'Guardando…' : 'Guardar cambios' }}</button>
+            <button class="cta ghost full-mobile" :disabled="savingConfig" @click="cancelEditConfig">Cancelar</button>
+          </div>
+          </template>
+          <div class="lobby-cta-wrap">
+            <button v-if="isHost && !editingConfig && room.status === 'waiting'" class="cta ghost full-mobile" :disabled="actionLoading" @click="startEditConfig">Editar configuración</button>
+            <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading || savingConfig || connectedPlayers.length < 2" @click="startMatch">
+              {{ connectedPlayers.length < 2 ? 'Faltan jugadores (mín. 2)' : actionLoading ? 'Empezando…' : 'Empezar partida' }}
+            </button>
+            <p v-else class="muted-note">Esperando a que el anfitrión inicie la partida…</p>
+            <button class="cta ghost big full-mobile" @click="leaveRoom">Salir de la sala</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- GAME -->
+    <main v-else-if="view === 'game' && room && match" class="screen round">
+      <div class="phase-top compact-top">
+        <div class="phase-meta">
+          <span class="pill">RONDA {{ match.currentRoundIndex + 1 }}/{{ match.config.rounds }}</span>
+          <span class="pill mode-pill-sm">{{ modeLabel }}</span>
+          <span v-if="match.status === 'finished'" class="pill">FINAL</span>
+        </div>
+        <div v-if="phase === 'collecting_responses'" class="timer">
+          <span class="timer-label">RESPONDE</span>
+          <strong>{{ formatCountdown(responseRemainingMs) }}</strong>
+        </div>
+        <div v-else-if="phase === 'voting'" class="timer urgent">
+          <span class="timer-label">VOTA</span>
+          <strong>{{ formatCountdown(voteRemainingMs) }}</strong>
+        </div>
+        <div v-else class="timer done"><span class="timer-label">FASE</span><strong>{{ phase === 'results' ? '🏁' : '…' }}</strong></div>
+      </div>
+
+      <!-- FINISHED -->
+      <template v-if="match.status === 'finished'">
+        <div class="winner-stage">
+          <p class="eyebrow">Partida terminada</p>
+          <h1 class="display winner-title">🏆 {{ joinNames(matchWinners.map((w) => w.alias)) }}</h1>
+          <p class="lede">{{ matchWinners.length > 1 ? 'Empate en lo más alto. Precioso.' : 'Se lleva la corona del caos.' }} {{ matchWinners[0]?.score }} puntos.</p>
+        </div>
+        <div class="panel leaderboard">
+          <div class="panel-head"><h2>Clasificación final</h2></div>
+          <div class="score-list">
+            <div v-for="(p, i) in leaderboard" :key="p.playerId" class="score-row" :class="{ top: i === 0, you: p.you }">
+              <span class="rank">#{{ i + 1 }}</span>
+              <strong class="score-name">{{ p.alias }}</strong>
+              <span class="score-pts">{{ p.score }} pts</span>
+            </div>
+          </div>
+        </div>
+        <div class="action-row">
+          <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading" @click="requestRematch">{{ actionLoading ? 'Empezando…' : 'Jugar revancha' }}</button>
+          <p v-else class="muted-note">Esperando a que el anfitrión inicie la revancha…</p>
+          <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
+        </div>
+      </template>
+
+      <!-- RESPOND -->
+      <template v-else-if="round && (phase === 'collecting_responses' || phase === 'responses_closed')">
+        <div class="question-stage">
+          <div class="question-card">
+            <span class="card-label">PREGUNTA</span>
+            <p class="question-text">{{ round.question.text }}</p>
+            <div class="question-foot">
+              <span v-if="round.allowFreeText">Elige una respuesta o escribe la tuya</span>
+              <span v-else>Elige una respuesta</span>
+              <span class="answers-count">{{ round.submittedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }} listas</span>
+            </div>
+          </div>
+        </div>
+        <section v-if="!iSubmitted" class="answer-area">
+          <div class="area-head row-head">
+            <div>
+              <h2>Tu jugada</h2>
+              <p v-if="phase === 'responses_closed'">Cerrando respuestas… prepárate para votar.</p>
+              <p v-else-if="round.allowFreeText">Elige una de las respuestas o escribe la tuya. Nadie sabrá cuál es tuya al votar.</p>
+              <p v-else>Elige una de las respuestas. Nadie sabrá cuál es tuya al votar.</p>
+            </div>
+            <span class="swipe-hint" aria-hidden="true">desliza →</span>
+          </div>
+          <div class="options">
+            <button v-for="(opt, i) in round.offeredAnswers" :key="opt.id" class="answer-card"
+              :class="{ selected: selectedAnswer === opt.id }"
+              :disabled="phase !== 'collecting_responses'"
+              @click="selectedAnswer = opt.id">
+              <div class="card-top-row">
+                <span class="card-label dark">RESPUESTA {{ i + 1 }}</span>
+                <span v-if="selectedAnswer === opt.id" class="pick-mark">ELEGIDA</span>
+              </div>
+              <p>{{ opt.text }}</p>
+            </button>
+          </div>
+          <p v-if="round.offeredAnswers.length === 0" class="muted-note">Esta pregunta no trae respuestas: usa texto libre o espera a la próxima ronda.</p>
+          <div v-if="round.allowFreeText" class="free-text">
+            <label class="field">
+              <span>O escribe la tuya</span>
+              <textarea v-model="freeText" class="input textarea" maxlength="280" placeholder="Escribe algo ingenioso… o terrible." :disabled="phase !== 'collecting_responses'" />
+              <small class="char-count">{{ freeText.trim().length }}/280</small>
+            </label>
+          </div>
+        </section>
+        <section v-else class="answer-area">
+          <p class="sent-msg">✅ Respuesta enviada. Ahora finge tranquilidad. ({{ round.submittedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }})</p>
+        </section>
+        <div class="sticky-action">
+          <div class="sticky-action-inner">
+            <div class="sticky-summary">
+              <span class="sticky-label">{{ iSubmitted ? 'Enviada' : 'Tu elección' }}</span>
+              <strong class="sticky-text">{{ iSubmitted ? 'Esperando al resto…' : selectedAnswer ? (round.offeredAnswers.find((o) => o.id === selectedAnswer)?.text ?? '') : freeText.trim() ? 'Texto libre listo' : 'Toca una respuesta o escribe' }}</strong>
+            </div>
+            <button v-if="!iSubmitted" class="cta big action-btn" :disabled="!canSubmit || actionLoading" @click="sendAnswer">{{ actionLoading ? 'Enviando…' : 'Enviar respuesta' }}</button>
+          </div>
+        </div>
+      </template>
+
+      <!-- VOTING -->
+      <template v-else-if="round && (phase === 'voting' || phase === 'votes_closed')">
+        <div class="section-head narrow center compact-head">
+          <h1 class="display small">¿Cuál merece <span class="pink">la gloria?</span></h1>
+          <p v-if="round && selfVoteAllowed(round.eligiblePlayerIds.length)" class="lede">Voto anónimo: nadie sabe quién escribió qué. Con 2 jugadores también puedes votar tu propia respuesta.</p>
+          <p v-else class="lede">Voto anónimo: nadie sabe quién escribió qué. Tu propia respuesta será rechazada por el servidor.</p>
+        </div>
+        <div class="vote-grid">
+          <button v-for="(ans, i) in round.revealedAnswers" :key="ans.anonymousId" class="vote-card"
+            :class="{ selected: votedId === ans.anonymousId }"
+            :disabled="iVoted"
+            @click="!iVoted && (votedId = ans.anonymousId)">
+            <div class="vote-card-top">
+              <span class="card-label dark">RESPUESTA {{ String.fromCharCode(65 + i) }}</span>
+              <span v-if="votedId === ans.anonymousId" class="pick-mark">TU VOTO</span>
+            </div>
+            <p>{{ ans.text }}</p>
+            <div class="vote-card-foot"><span class="vote-count">{{ round.voteCountsByAnonymousId[ans.anonymousId] ?? 0 }} votos</span></div>
+          </button>
+        </div>
+        <p v-if="round.revealedAnswers.length === 0" class="muted-note">Nadie respondió esta ronda. Pasamos a resultados…</p>
+        <div class="sticky-action">
+          <div class="sticky-action-inner">
+            <div class="sticky-summary">
+              <span class="sticky-label"><strong>{{ round.votedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }}</strong> han votado</span>
+              <strong class="sticky-text">{{ iVoted ? 'Voto registrado' : votedId ? 'Voto listo para confirmar' : 'Elige una respuesta' }}</strong>
+            </div>
+            <button v-if="!iVoted" class="cta big action-btn" :disabled="!canConfirmVote(votedId, voteLoading, iVoted)" @click="sendVote">{{ voteLoading ? 'Votando…' : votedId ? 'Confirmar voto' : 'Elige una respuesta' }}</button>
+          </div>
+        </div>
+      </template>
+
+      <!-- RESULTS -->
+      <template v-else-if="round && phase === 'results' && round.result">
+        <div class="winner-stage">
+          <p class="eyebrow">La más votada · ronda {{ match.currentRoundIndex + 1 }}</p>
+          <h1 class="display winner-title" v-if="roundWinners.length"><span class="acid">Punto para</span> {{ joinNames(roundWinners.map((w) => w.alias)) }}</h1>
+          <h1 class="display winner-title" v-else><span class="acid">Nadie</span> se la lleva</h1>
+          <div class="winner-card-wrap">
+            <div class="confetti" aria-hidden="true">
+              <span v-for="n in 12" :key="n" class="confetti-piece" :style="{ left: (n * 8) + '%', animationDelay: (n * 0.08) + 's', background: ['#D7FF5F', '#FF5CA8', '#7A5CFF', '#FFB020', '#4BE3C2'][n % 5] }"></span>
+            </div>
+            <div v-for="w in winningTexts" :key="w.anonymousId" class="winner-card">
+              <span class="card-label">RESPUESTA GANADORA · {{ w.votes }} votos</span>
+              <p>{{ w.text }}</p>
+            </div>
+          </div>
+          <div class="winner-meta-row">
+            <span v-for="w in roundWinners" :key="w.id" class="points-badge">+{{ w.points }} · {{ w.alias }}</span>
+          </div>
+        </div>
+        <div class="results-bottom">
+          <div class="panel leaderboard">
+            <div class="panel-head"><h2>Clasificación</h2><span class="muted-note">Ronda {{ match.currentRoundIndex + 1 }} de {{ match.config.rounds }}</span></div>
+            <div class="score-list">
+              <div v-for="(p, i) in leaderboard" :key="p.playerId" class="score-row" :class="{ top: i === 0, you: p.you }">
+                <span class="rank">#{{ i + 1 }}</span>
+                <div class="score-name-wrap">
+                  <strong class="score-name">{{ p.alias }}</strong>
+                  <div class="score-bar-wrap"><div class="score-bar" :style="{ width: Math.max(8, p.score * 10) + '%' }"></div></div>
+                </div>
+                <span class="score-pts">{{ p.score }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="panel next-panel">
+            <p class="eyebrow">Siguiente</p>
+            <h3>{{ match.currentRoundIndex + 1 >= match.config.rounds ? 'Final de la partida' : `Ronda ${match.currentRoundIndex + 2} de ${match.config.rounds}` }}</h3>
+            <p class="muted-note">La ronda avanza sola en unos segundos. Si alguien se cae, la partida sigue.</p>
+          </div>
+        </div>
+      </template>
+    </main>
+
+    <footer class="footer">
+      <span>Caos en la Mesa · {{ room ? `sala ${room.code} · ${modeLabel}` : 'salas privadas en tiempo real' }}</span>
+      <button class="navpill subtle-pill" @click="leaveRoom">Inicio</button>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.app {
+  --bg: #121018;
+  --surface: #1f1b2b;
+  --surface2: #2a2540;
+  --ink: #f6f2e8;
+  --muted: #b8b2c9;
+  --acid: #d7ff5f;
+  --pink: #ff5ca8;
+  --violet: #7a5cff;
+  --orange: #ffb020;
+  --line: rgba(255, 255, 255, 0.1);
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'DM Sans', system-ui, sans-serif;
+  position: relative;
+  overflow-x: hidden;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.bg-noise { position: fixed; inset: 0; background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size: 18px 18px; pointer-events: none; opacity: .5; }
+.topbar { position: sticky; top: 0; z-index: 30; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; padding-top: calc(12px + env(safe-area-inset-top)); background: rgba(18,16,24,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: inherit; padding: 0; cursor: pointer; min-height: 44px; }
+.brand-mark { width: 36px; height: 36px; border-radius: 10px; background: var(--acid); color: #121018; display: grid; place-items: center; font-weight: 800; font-size: 22px; transform: rotate(-6deg); box-shadow: 4px 4px 0 rgba(255,92,168,.6); font-family: 'Bricolage Grotesque', sans-serif; }
+.brand-name { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1rem; letter-spacing: .02em; line-height: 1; }
+.brand-name em { font-style: normal; color: var(--acid); }
+.top-status { display: flex; gap: 8px; align-items: center; }
+.code-chip { background: rgba(215,255,95,.12); color: var(--acid); border: 1px solid rgba(215,255,95,.35); padding: 8px 12px; border-radius: 999px; font-weight: 800; font-size: .8rem; letter-spacing: .06em; }
+.me-chip { color: var(--muted); font-weight: 700; font-size: .85rem; }
+.banner { position: relative; z-index: 2; margin: 12px auto 0; max-width: 1180px; padding: 12px 16px; border-radius: 14px; font-weight: 600; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.error-banner { background: rgba(255,92,168,.12); border: 1px solid rgba(255,92,168,.4); }
+.warn-banner { background: rgba(255,176,32,.1); border: 1px solid rgba(255,176,32,.4); }
+.info-banner { background: rgba(125,211,252,.1); border: 1px solid rgba(125,211,252,.4); }
+.ok-banner { background: rgba(215,255,95,.1); border: 1px solid rgba(215,255,95,.35); }
+.link-btn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+.screen { position: relative; z-index: 1; padding: 20px 16px 40px; max-width: 1180px; margin: 0 auto; width: 100%; }
+.eyebrow { color: var(--acid); font-weight: 700; text-transform: uppercase; letter-spacing: .14em; font-size: .74rem; margin: 0 0 10px; }
+.display { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; line-height: .95; letter-spacing: -.03em; font-size: clamp(2.2rem, 9vw, 5.2rem); margin: 0; }
+.display.small { font-size: clamp(1.9rem, 7vw, 3.6rem); }
+.acid { color: var(--acid); }
+.pink { color: var(--pink); }
+.lede { color: var(--muted); font-size: 1rem; line-height: 1.6; max-width: 640px; margin: 16px 0 0; }
+.section-head { margin: 16px 0 24px; }
+.section-head.narrow { max-width: 700px; }
+.section-head.center { text-align: center; margin-left: auto; margin-right: auto; }
+.section-head.center .lede { margin-left: auto; margin-right: auto; }
+.compact-head { margin: 10px 0 16px; }
+.cta { background: var(--acid); color: #121018; border: 0; padding: 14px 22px; border-radius: 14px; font-weight: 800; font-size: 1rem; cursor: pointer; min-height: 52px; box-shadow: 5px 5px 0 rgba(255,92,168,.55); transition: transform .12s, box-shadow .12s; font-family: 'Bricolage Grotesque', sans-serif; display: inline-flex; align-items: center; justify-content: center; text-align: center; }
+.cta:hover:not(:disabled) { transform: translate(-2px,-2px); box-shadow: 7px 7px 0 rgba(255,92,168,.55); }
+.cta:active:not(:disabled) { transform: translate(1px,1px); box-shadow: 2px 2px 0 rgba(255,92,168,.55); }
+.cta:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+.cta.ghost { background: transparent; color: var(--ink); border: 2px solid rgba(255,255,255,.25); box-shadow: none; }
+.cta.big { width: 100%; }
+.full-mobile { width: 100%; }
+.input { background: #14121c; color: var(--ink); border: 2px solid rgba(255,255,255,.14); border-radius: 14px; padding: 14px 16px; font: inherit; font-size: 16px; min-height: 52px; width: 100%; }
+.input:focus { outline: none; border-color: var(--acid); box-shadow: 0 0 0 4px rgba(215,255,95,.12); }
+.code-input-full { text-transform: uppercase; font-weight: 800; letter-spacing: .08em; }
+.back { background: none; border: 0; color: var(--muted); font-weight: 700; padding: 10px 0; cursor: pointer; min-height: 44px; font-size: .95rem; }
+.back:hover { color: var(--ink); }
+.navpill { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 10px 14px; border-radius: 999px; font-weight: 700; font-size: .85rem; cursor: pointer; min-height: 44px; }
+.navpill:hover { color: var(--ink); }
+.hero { display: grid; gap: 28px; padding: 10px 0; align-items: start; }
+.hero-actions { display: flex; flex-direction: column; gap: 16px; margin-top: 24px; align-items: stretch; }
+.join-card { background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 22px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+.join-title { margin: 0; font-weight: 800; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.2rem; }
+.compact-field { margin-bottom: 0; gap: 8px; }
+.field { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; }
+.field span { font-weight: 700; color: #e9e4f5; font-size: .95rem; }
+.small-check { font-size: .88rem; }
+.check { display: flex; gap: 12px; align-items: flex-start; font-weight: 600; line-height: 1.45; }
+.check input { width: 22px; height: 22px; margin-top: 2px; accent-color: var(--pink); flex-shrink: 0; }
+.hero-cards { position: relative; min-height: 340px; display: none; }
+.float-card { position: absolute; border-radius: 22px; padding: 22px; box-shadow: 0 18px 40px rgba(0,0,0,.35); }
+.question-float { background: var(--acid); color: #121018; width: min(340px, 90%); left: 0; top: 10px; transform: rotate(-3deg); z-index: 2; }
+.question-float p { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.7rem; font-weight: 800; line-height: 1.1; margin: 10px 0 0; }
+.answer-float { background: var(--surface2); border: 2px solid rgba(255,255,255,.14); width: min(280px, 75%); right: 10px; top: 40px; transform: rotate(5deg); z-index: 3; }
+.answer-float p { font-size: 1.05rem; font-weight: 700; line-height: 1.35; margin: 10px 0 0; }
+.card-label { font-size: .68rem; font-weight: 800; letter-spacing: .16em; color: #4a5a10; display: block; }
+.card-label.dark { color: var(--pink); }
+.sticker { position: absolute; left: 20px; bottom: 30px; background: var(--pink); color: #121018; padding: 10px 16px; border-radius: 999px; font-weight: 800; transform: rotate(-8deg); }
+.sticker2 { left: auto; right: 0; top: 0; bottom: auto; background: var(--violet); color: white; transform: rotate(10deg); }
+.how { display: grid; gap: 8px; margin-top: 20px; padding-top: 24px; border-top: 1px solid var(--line); }
+.how-step { padding: 14px 0; }
+.how-n { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: rgba(215,255,95,.12); color: var(--acid); font-weight: 800; margin-bottom: 10px; }
+.how-step h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; margin: 0 0 6px; }
+.how-step p { color: var(--muted); margin: 0; line-height: 1.6; }
+.create-layout { display: grid; gap: 20px; }
+.panel { background: rgba(31,27,43,.72); border: 1px solid var(--line); border-radius: 28px; padding: 20px; }
+.field-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.value { color: var(--acid); font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; }
+.range { width: 100%; accent-color: var(--acid); min-height: 44px; cursor: pointer; }
+.range-hints { display: flex; justify-content: space-between; color: var(--muted); font-size: .75rem; margin-top: -4px; }
+.deck-hint { margin: 0 0 16px; }
+.mode-cards { display: grid; gap: 12px; grid-template-columns: 1fr; }
+.mode-card { background: #171420; border: 2px solid rgba(255,255,255,.1); color: var(--ink); padding: 16px; border-radius: 18px; text-align: left; cursor: pointer; min-height: 72px; }
+.mode-card strong { display: block; font-size: 1.05rem; margin: 0 0 4px; font-family: 'Bricolage Grotesque', sans-serif; }
+.mode-card small { color: var(--muted); line-height: 1.45; display: block; font-size: .88rem; }
+.mode-card.selected { border-color: var(--acid); background: rgba(215,255,95,.06); box-shadow: inset 0 0 0 1px var(--acid); }
+.mode-card.adult.selected { border-color: var(--pink); box-shadow: inset 0 0 0 1px var(--pink); background: rgba(255,92,168,.06); }
+.mode-card.chaos.selected { border-color: var(--violet); box-shadow: inset 0 0 0 1px var(--violet); background: rgba(122,92,255,.08); }
+.mode-emoji { font-size: 1.6rem; }
+.adult-warning { background: rgba(255,92,168,.08); border: 1px solid rgba(255,92,168,.35); border-radius: 18px; padding: 16px; margin-bottom: 20px; }
+.adult-warning p { color: var(--muted); margin: 8px 0 12px; line-height: 1.5; }
+.lobby-head { display: grid; gap: 20px; margin: 10px 0 24px; align-items: end; }
+.code-box { background: var(--acid); color: #121018; padding: 20px; border-radius: 24px; transform: rotate(-1deg); box-shadow: 8px 8px 0 rgba(255,92,168,.45); max-width: 100%; }
+.code-label { font-size: .72rem; font-weight: 800; letter-spacing: .16em; }
+.code-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-top: 8px; flex-wrap: wrap; }
+.code { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(2rem, 10vw, 3.4rem); line-height: 1; }
+.copy-btn { background: #121018; color: var(--acid); border: 0; padding: 12px 16px; border-radius: 12px; font-weight: 800; cursor: pointer; min-height: 48px; min-width: 96px; }
+.code-hint { margin: 12px 0 0; font-size: .82rem; font-weight: 600; opacity: .75; }
+.lobby-layout { display: grid; gap: 20px; }
+.panel-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+.panel-head h2 { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.6rem; }
+.count { color: var(--muted); font-size: 1rem; }
+.live-dot { color: var(--acid); font-weight: 700; font-size: .85rem; }
+.live-dot::before { content: ''; display: inline-block; width: 8px; height: 8px; background: var(--acid); border-radius: 50%; margin-right: 8px; box-shadow: 0 0 0 4px rgba(215,255,95,.15); vertical-align: middle; }
+.players { display: flex; flex-direction: column; gap: 10px; }
+.player-row { display: flex; align-items: center; gap: 12px; padding: 14px; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.06); border-radius: 18px; min-width: 0; }
+.player-row.you { border-color: rgba(215,255,95,.25); background: rgba(215,255,95,.04); }
+.player-row.offline { opacity: .6; }
+.avatar { width: 46px; height: 46px; border-radius: 16px; display: grid; place-items: center; font-size: 1rem; font-weight: 800; flex-shrink: 0; background: var(--surface2); color: var(--acid); font-family: 'Bricolage Grotesque', sans-serif; }
+.player-meta { flex: 1; min-width: 0; }
+.player-meta strong { display: block; font-size: .98rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-meta small { color: var(--muted); font-size: .83rem; }
+.you-tag { color: var(--acid); }
+.player-tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.tag { font-size: .62rem; font-weight: 800; letter-spacing: .06em; padding: 7px 9px; border-radius: 999px; background: rgba(255,255,255,.06); color: var(--muted); white-space: nowrap; }
+.tag.host { background: rgba(255,176,32,.16); color: var(--orange); }
+.tag.on { background: rgba(215,255,95,.1); color: var(--acid); }
+.rules { display: flex; flex-direction: column; gap: 0; margin: 16px 0 22px; }
+.rule { display: flex; gap: 14px; align-items: flex-start; padding: 14px 0; border-bottom: 1px dashed rgba(255,255,255,.1); }
+.rule:last-child { border-bottom: 0; }
+.rule span { font-size: 1.3rem; line-height: 1; margin-top: 2px; }
+.rule strong { display: block; margin-bottom: 3px; }
+.rule small { color: var(--muted); line-height: 1.45; }
+.lobby-cta-wrap { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
+.muted-note { color: var(--muted); font-size: .86rem; line-height: 1.55; margin: 14px 0 0; }
+.phase-top { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+.compact-top { align-items: center; }
+.phase-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.pill { background: rgba(255,255,255,.06); border: 1px solid var(--line); padding: 10px 12px; border-radius: 999px; font-weight: 800; font-size: .7rem; letter-spacing: .06em; white-space: nowrap; }
+.timer { background: var(--acid); color: #121018; padding: 10px 16px; border-radius: 16px; text-align: center; min-width: 96px; box-shadow: 5px 5px 0 rgba(255,92,168,.45); margin-left: auto; }
+.timer.urgent { background: var(--pink); }
+.timer.done { background: rgba(255,255,255,.08); color: var(--ink); box-shadow: none; }
+.timer-label { display: block; font-size: .62rem; font-weight: 800; letter-spacing: .14em; }
+.timer strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.7rem; line-height: 1; }
+.question-stage { margin: 8px 0 20px; }
+.question-card { background: var(--acid); color: #121018; padding: 24px 20px; border-radius: 28px; max-width: 900px; box-shadow: 8px 8px 0 rgba(122,92,255,.45); transform: rotate(-1deg); }
+.question-text { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(1.8rem, 6vw, 3.8rem); line-height: 1.04; font-weight: 800; margin: 14px 0 18px; letter-spacing: -.03em; }
+.question-foot { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-weight: 700; font-size: .88rem; }
+.answers-count { background: rgba(18,16,24,.12); padding: 6px 10px; border-radius: 999px; }
+.area-head { margin-bottom: 14px; }
+.row-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-end; }
+.area-head h2 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.6rem; margin: 0 0 4px; }
+.area-head p { margin: 0; color: var(--muted); line-height: 1.5; }
+.swipe-hint { color: var(--muted); font-size: .78rem; font-weight: 700; white-space: nowrap; padding-bottom: 4px; }
+.sent-msg { color: var(--acid); font-weight: 700; line-height: 1.6; }
+.options { display: grid; grid-auto-flow: column; grid-auto-columns: 78%; gap: 14px; overflow-x: auto; padding: 6px 2px 10px; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+.options::-webkit-scrollbar { height: 8px; }
+.options::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 999px; }
+.answer-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 24px; padding: 20px; text-align: left; min-height: 168px; cursor: pointer; box-shadow: 0 10px 24px rgba(0,0,0,.2); transition: transform .14s, box-shadow .14s; position: relative; scroll-snap-align: start; display: flex; flex-direction: column; }
+.answer-card:hover:not(:disabled) { transform: translateY(-4px); box-shadow: 0 18px 30px rgba(0,0,0,.28); }
+.answer-card p { font-size: 1.12rem; line-height: 1.35; font-weight: 700; margin: 14px 0 0; }
+.answer-card.selected { border-color: var(--pink); background: #fffaf0; box-shadow: 0 0 0 4px rgba(255,92,168,.2), 0 18px 30px rgba(0,0,0,.28); transform: translateY(-4px); }
+.card-top-row { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; min-height: 28px; }
+.pick-mark { display: inline-block; background: #121018; color: var(--acid); padding: 6px 10px; border-radius: 999px; font-size: .65rem; font-weight: 800; letter-spacing: .1em; white-space: nowrap; }
+.free-text { margin-top: 18px; max-width: 720px; }
+.textarea { min-height: 100px; resize: vertical; line-height: 1.5; }
+.char-count { color: var(--muted); font-size: .78rem; text-align: right; }
+.sticky-action { position: sticky; bottom: 0; z-index: 15; margin-top: 20px; padding: 12px 0 calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(to top, rgba(18,16,24,1) 72%, rgba(18,16,24,0)); }
+.sticky-action-inner { background: rgba(31,27,43,.96); border: 1px solid rgba(255,255,255,.12); border-radius: 22px; padding: 14px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 -8px 30px rgba(0,0,0,.2); backdrop-filter: blur(8px); }
+.sticky-summary { min-width: 0; }
+.sticky-label { display: block; color: var(--muted); font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 4px; }
+.sticky-text { display: block; font-size: .98rem; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.action-btn { width: 100%; }
+.vote-grid { display: grid; gap: 12px; margin: 18px 0 8px; }
+.vote-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 22px; padding: 18px; text-align: left; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,.18); transition: transform .14s; width: 100%; }
+.vote-card:hover:not(:disabled) { transform: translateY(-2px); }
+.vote-card.selected { border-color: var(--acid); box-shadow: 0 0 0 4px rgba(215,255,95,.2), 0 16px 26px rgba(0,0,0,.24); background: #fffdf5; }
+.vote-card:disabled { cursor: default; opacity: .85; }
+.vote-card p { font-size: 1.05rem; line-height: 1.4; font-weight: 700; margin: 12px 0 0; }
+.vote-card-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; min-height: 26px; }
+.vote-card-foot { margin-top: 10px; }
+.vote-count { color: #6f6783; font-weight: 700; font-size: .85rem; }
+.winner-stage { text-align: center; padding: 6px 0 16px; }
+.winner-title { margin-bottom: 20px; }
+.winner-card-wrap { position: relative; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.winner-card { background: var(--acid); color: #121018; padding: 26px 20px; border-radius: 30px; box-shadow: 10px 10px 0 rgba(255,92,168,.5); transform: rotate(-1deg); position: relative; z-index: 2; text-align: left; }
+.winner-card p { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(1.7rem, 5.5vw, 3.2rem); line-height: 1.06; font-weight: 800; margin: 14px 0 0; }
+.winner-meta-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 18px; }
+.points-badge { background: #121018; color: var(--acid); padding: 10px 16px; border-radius: 999px; font-weight: 800; white-space: nowrap; }
+.confetti { position: absolute; inset: -20px 0 auto 0; height: 100%; pointer-events: none; z-index: 1; overflow: visible; }
+.confetti-piece { position: absolute; top: 0; width: 12px; height: 18px; border-radius: 3px; animation: fall 1.8s ease-in infinite; opacity: .9; }
+@keyframes fall { 0% { transform: translateY(-10px) rotate(0deg); opacity: 0; } 15% { opacity: 1; } 100% { transform: translateY(260px) rotate(260deg); opacity: 0; } }
+.results-bottom { display: grid; gap: 20px; margin-top: 20px; align-items: start; }
+.score-list { display: flex; flex-direction: column; gap: 10px; }
+.score-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 12px; border-radius: 16px; background: rgba(255,255,255,.03); }
+.score-row.top { background: rgba(215,255,95,.08); border: 1px solid rgba(215,255,95,.2); }
+.score-row.you { outline: 1px solid rgba(255,92,168,.25); }
+.rank { font-weight: 800; color: var(--muted); }
+.score-name-wrap { min-width: 0; }
+.score-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }
+.score-bar-wrap { height: 8px; background: rgba(255,255,255,.08); border-radius: 999px; overflow: hidden; }
+.score-bar { height: 100%; border-radius: 999px; min-width: 8px; background: var(--acid); }
+.score-pts { text-align: right; font-weight: 800; color: var(--acid); white-space: nowrap; }
+.next-panel h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 2rem; margin: 6px 0 8px; }
+.next-panel .cta { margin-top: 14px; }
+.footer { position: relative; z-index: 1; padding: 24px 16px calc(32px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
+@media (min-width: 760px) {
+  .screen { padding: 32px 28px 56px; }
+  .hero { grid-template-columns: 1.1fr .9fr; min-height: 60vh; align-items: center; }
+  .hero-cards { display: block; }
+  .join-card { max-width: 520px; }
+  .hero-actions .cta.full-mobile { width: auto; align-self: flex-start; }
+  .hero-actions .join-card .cta.full-mobile { width: 100%; }
+  .how { grid-template-columns: repeat(3, 1fr); gap: 28px; }
+  .create-layout { grid-template-columns: 1fr; max-width: 720px; }
+  .mode-cards { grid-template-columns: repeat(3, 1fr); }
+  .lobby-head { grid-template-columns: 1.2fr .8fr; }
+  .lobby-layout { grid-template-columns: 1.2fr .8fr; }
+  .options { grid-auto-flow: row; grid-auto-columns: unset; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; padding: 0; }
+  .swipe-hint { display: none; }
+  .vote-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .results-bottom { grid-template-columns: 1.2fr .8fr; }
+  .sticky-action-inner { flex-direction: row; align-items: center; justify-content: space-between; }
+  .action-btn { width: auto; min-width: 240px; }
+}
+@media (max-width: 420px) {
+  .score-row { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; padding: 10px; }
+  .topbar { padding: 10px 12px; padding-top: calc(10px + env(safe-area-inset-top)); }
+  .brand-name { font-size: .92rem; }
+  .brand-mark { width: 34px; height: 34px; }
+  .code { font-size: 2.2rem; }
+  .question-card { padding: 20px 16px; }
+  .winner-card { padding: 22px 16px; }
+}
+.admin-link { text-align: center; margin-top: 28px; font-size: .8rem; opacity: .45; }
+.admin-link a { color: inherit; }
+@media (max-width: 360px) {
+  .options { grid-auto-columns: 86%; }
+  .display { font-size: 2rem; }
+  .timer { min-width: 84px; padding: 10px 12px; }
+  .timer strong { font-size: 1.45rem; }
+}
+</style>
