@@ -82,7 +82,7 @@ export class RoomHub {
     }
     this.unbind(socket);
     try {
-      const result = this.roomService.disconnectBySocket(c.sessionToken, c.roomCode);
+      const result = await this.roomService.disconnectBySocket(c.sessionToken, c.roomCode);
       if (!result) return;
       this.broadcast(c.roomCode, makeServerEvent({
         v: PROTOCOL_VERSION,
@@ -97,8 +97,8 @@ export class RoomHub {
       this.scheduleExpiry(c.roomCode, result.playerId, c.sessionToken);
       // A departure may unblock a waiting round (eligibility shrinks) or end deadlines early.
       try {
-        this.matchService?.tick(c.roomCode);
-        this.broadcastMatch(c.roomCode);
+        await this.matchService?.tick(c.roomCode);
+        await this.broadcastMatch(c.roomCode);
       } catch { /* best-effort */ }
     } catch {
       // ignore disconnect cleanup errors (e.g. DB already closed during shutdown)
@@ -110,14 +110,17 @@ export class RoomHub {
     const prev = this.expiryTimers.get(key);
     if (prev) clearTimeout(prev);
     const timer = setTimeout(() => {
-      this.expiryTimers.delete(key);
-      try {
-        const expired = this.roomService.expireSessionIfNeeded(roomCode, sessionToken);
-        if (expired) {
-          this.broadcastRoomEvent(roomCode, expired.room, expired.playerId);
-        }
-      } catch {}
+      void (async () => {
+        this.expiryTimers.delete(key);
+        try {
+          const expired = await this.roomService.expireSessionIfNeeded(roomCode, sessionToken);
+          if (expired) {
+            this.broadcastRoomEvent(roomCode, expired.room, expired.playerId);
+          }
+        } catch {}
+      })();
     }, this.reconnectGraceMs);
+    timer.unref?.();
     this.expiryTimers.set(key, timer);
   }
 
@@ -141,12 +144,12 @@ export class RoomHub {
   }
 
   /** Broadcast public match state + room state + targeted hands. Best-effort. */
-  broadcastMatch(roomCode: string) {
+  async broadcastMatch(roomCode: string) {
     const svc = this.matchService;
     if (!svc) return;
     try {
-      const room = this.roomService.getRoomStateByCode(roomCode);
-      const match = svc.getPublicMatch(room.id);
+      const room = await this.roomService.getRoomStateByCode(roomCode);
+      const match = await svc.getPublicMatch(room.id);
       this.broadcast(roomCode, makeServerEvent({
         v: PROTOCOL_VERSION,
         type: 'room.state',
@@ -163,7 +166,7 @@ export class RoomHub {
           const c = this.ctx.get(s);
           if (!c?.playerId) continue;
           try {
-            const view = svc.forPlayer(roomCode, c.playerId);
+            const view = await svc.forPlayer(roomCode, c.playerId);
             this.send(s, makeServerEvent({
               v: PROTOCOL_VERSION,
               type: 'match.hand',
@@ -176,18 +179,18 @@ export class RoomHub {
   }
 
   /** Send match.state + match.hand to a single socket (reconnect/get_state). */
-  sendMatchToSocket(socket: WebSocket, roomCode: string, playerId: string) {
+  async sendMatchToSocket(socket: WebSocket, roomCode: string, playerId: string) {
     const svc = this.matchService;
     if (!svc) return;
     try {
-      const room = this.roomService.getRoomStateByCode(roomCode);
-      const match = svc.getPublicMatch(room.id);
+      const room = await this.roomService.getRoomStateByCode(roomCode);
+      const match = await svc.getPublicMatch(room.id);
       this.send(socket, makeServerEvent({
         v: PROTOCOL_VERSION,
         type: 'match.state',
         payload: { room, match },
       }));
-      const view = svc.forPlayer(roomCode, playerId);
+      const view = await svc.forPlayer(roomCode, playerId);
       this.send(socket, makeServerEvent({
         v: PROTOCOL_VERSION,
         type: 'match.hand',
@@ -215,21 +218,22 @@ export class RoomHub {
     this.expiryTimers.clear();
   }
 
-  handleCommand(socket: WebSocket, command: any) {
+  async handleCommand(socket: WebSocket, command: any) {
     try {
       switch (command.type) {
-        case 'room.create': return this.onCreate(socket, command);
-        case 'room.join': return this.onJoin(socket, command);
-        case 'room.leave': return this.onLeave(socket, command);
-        case 'room.get_state': return this.onGetState(socket, command);
-        case 'room.reconnect': return this.onReconnect(socket, command);
-        case 'room.update_config': return this.onUpdateConfig(socket, command);
-        case 'room.accept_adult': return this.onAcceptAdult(socket, command);
-        case 'match.start': return this.onMatchStart(socket, command);
-        case 'match.submit_answer': return this.onMatchSubmit(socket, command);
-        case 'match.cast_vote': return this.onMatchVote(socket, command);
-        case 'match.get_state': return this.onMatchGetState(socket, command);
-        case 'match.deck_info': return this.onMatchDeckInfo(socket, command);
+        case 'room.create': return await this.onCreate(socket, command);
+        case 'room.join': return await this.onJoin(socket, command);
+        case 'room.leave': return await this.onLeave(socket, command);
+        case 'room.get_state': return await this.onGetState(socket, command);
+        case 'room.reconnect': return await this.onReconnect(socket, command);
+        case 'room.update_config': return await this.onUpdateConfig(socket, command);
+        case 'room.accept_adult': return await this.onAcceptAdult(socket, command);
+        case 'match.start': return await this.onMatchStart(socket, command);
+        case 'match.rematch': return await this.onMatchRematch(socket, command);
+        case 'match.submit_answer': return await this.onMatchSubmit(socket, command);
+        case 'match.cast_vote': return await this.onMatchVote(socket, command);
+        case 'match.get_state': return await this.onMatchGetState(socket, command);
+        case 'match.deck_info': return await this.onMatchDeckInfo(socket, command);
         default:
           this.sendError(socket, 'INVALID_COMMAND', 'Comando no soportado.', command.requestId);
       }
@@ -240,11 +244,13 @@ export class RoomHub {
         if (e.code === 'SESSION_EXPIRED') {
           const ctx = this.ctx.get(socket);
           if (ctx?.roomCode && ctx?.sessionToken) {
-            const expired = this.roomService.expireSessionIfNeeded(ctx.roomCode, ctx.sessionToken);
-            if (expired) {
-              this.broadcast(ctx.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_left', payload: { room: expired.room, playerId: expired.playerId } }));
-              this.broadcast(ctx.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: expired.room } }));
-            }
+            try {
+              const expired = await this.roomService.expireSessionIfNeeded(ctx.roomCode, ctx.sessionToken);
+              if (expired) {
+                this.broadcast(ctx.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_left', payload: { room: expired.room, playerId: expired.playerId } }));
+                this.broadcast(ctx.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: expired.room } }));
+              }
+            } catch { /* best-effort */ }
           }
         }
         return;
@@ -253,15 +259,15 @@ export class RoomHub {
     }
   }
 
-  private onCreate(socket: WebSocket, command: any) {
-    const result = this.roomService.createRoom(command.payload.alias, command.payload.config);
+  private async onCreate(socket: WebSocket, command: any) {
+    const result = await this.roomService.createRoom(command.payload.alias, command.payload.config);
     this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId });
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.created', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room: result.room } }));
   }
 
-  private onJoin(socket: WebSocket, command: any) {
-    const result = this.roomService.joinRoom(command.payload.code, command.payload.alias, {
+  private async onJoin(socket: WebSocket, command: any) {
+    const result = await this.roomService.joinRoom(command.payload.code, command.payload.alias, {
       adultAccepted: command.payload.adultAccepted,
     });
     this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId });
@@ -270,8 +276,8 @@ export class RoomHub {
     this.broadcast(result.session.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: result.room } }), socket);
   }
 
-  private onLeave(socket: WebSocket, command: any) {
-    const result = this.roomService.leaveRoom(command.payload.roomCode, command.payload.sessionToken);
+  private async onLeave(socket: WebSocket, command: any) {
+    const result = await this.roomService.leaveRoom(command.payload.roomCode, command.payload.sessionToken);
     const code = command.payload.roomCode.toUpperCase().trim();
     const timerKey = `${code}:${result.playerId}`;
     const t = this.expiryTimers.get(timerKey);
@@ -281,14 +287,14 @@ export class RoomHub {
     this.broadcast(code, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: result.room } }), socket);
     // A departure may unblock a waiting round.
     try {
-      this.matchService?.tick(code);
-      this.broadcastMatch(code);
+      await this.matchService?.tick(code);
+      await this.broadcastMatch(code);
     } catch { /* best-effort */ }
     this.unbind(socket);
   }
 
-  private onGetState(socket: WebSocket, command: any) {
-    const room = this.roomService.getRoomStateForSession(command.payload.roomCode, command.payload.sessionToken);
+  private async onGetState(socket: WebSocket, command: any) {
+    const room = await this.roomService.getRoomStateForSession(command.payload.roomCode, command.payload.sessionToken);
     // Refresh binding if needed
     const ctx = this.ctx.get(socket);
     if (!ctx?.sessionToken) {
@@ -297,8 +303,8 @@ export class RoomHub {
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room } }));
   }
 
-  private onReconnect(socket: WebSocket, command: any) {
-    const result = this.roomService.reconnectRoom(command.payload.roomCode, command.payload.sessionToken);
+  private async onReconnect(socket: WebSocket, command: any) {
+    const result = await this.roomService.reconnectRoom(command.payload.roomCode, command.payload.sessionToken);
     const timerKey = `${result.session.roomCode}:${result.session.playerId}`;
     const t = this.expiryTimers.get(timerKey);
     if (t) { clearTimeout(t); this.expiryTimers.delete(timerKey); }
@@ -306,21 +312,21 @@ export class RoomHub {
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.joined', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room: result.room } }));
     // Restore in-progress match view after reconnect (answers/votes survive disconnect).
-    this.sendMatchToSocket(socket, result.session.roomCode, result.session.playerId);
+    await this.sendMatchToSocket(socket, result.session.roomCode, result.session.playerId);
     this.broadcast(result.session.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_reconnected', payload: { room: result.room, playerId: result.playerId } }), socket);
     this.broadcast(result.session.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: result.room } }), socket);
   }
 
-  private onUpdateConfig(socket: WebSocket, command: any) {
-    const room = this.roomService.updateConfig(command.payload.roomCode, command.payload.sessionToken, command.payload.config);
+  private async onUpdateConfig(socket: WebSocket, command: any) {
+    const room = await this.roomService.updateConfig(command.payload.roomCode, command.payload.sessionToken, command.payload.config);
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.config_updated', requestId: command.requestId, payload: { room } }));
     const code = command.payload.roomCode.toUpperCase().trim();
     this.broadcast(code, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.config_updated', payload: { room } }), socket);
     this.broadcast(code, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room } }), socket);
   }
 
-  private onAcceptAdult(socket: WebSocket, command: any) {
-    const room = this.roomService.acceptAdult(command.payload.roomCode, command.payload.sessionToken);
+  private async onAcceptAdult(socket: WebSocket, command: any) {
+    const room = await this.roomService.acceptAdult(command.payload.roomCode, command.payload.sessionToken);
     const code = command.payload.roomCode.toUpperCase().trim();
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room } }));
     this.broadcast(code, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room } }), socket);
@@ -331,40 +337,51 @@ export class RoomHub {
     return this.matchService;
   }
 
-  private onMatchStart(socket: WebSocket, command: any) {
+  private async onMatchStart(socket: WebSocket, command: any) {
     const svc = this.requireMatchService();
-    svc.startMatch(command.payload.roomCode, command.payload.sessionToken);
+    await svc.startMatch(command.payload.roomCode, command.payload.sessionToken);
     const code = command.payload.roomCode.toUpperCase().trim();
     this.send(socket, makeServerEvent({
       v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId,
-      payload: { room: this.roomService.getRoomStateByCode(code) },
+      payload: { room: await this.roomService.getRoomStateByCode(code) },
     }));
-    this.broadcastMatch(code);
+    await this.broadcastMatch(code);
   }
 
-  private onMatchSubmit(socket: WebSocket, command: any) {
+  private async onMatchRematch(socket: WebSocket, command: any) {
     const svc = this.requireMatchService();
-    svc.submitAnswer(command.payload.roomCode, command.payload.sessionToken, {
+    await svc.rematch(command.payload.roomCode, command.payload.sessionToken);
+    const code = command.payload.roomCode.toUpperCase().trim();
+    this.send(socket, makeServerEvent({
+      v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId,
+      payload: { room: await this.roomService.getRoomStateByCode(code) },
+    }));
+    await this.broadcastMatch(code);
+  }
+
+  private async onMatchSubmit(socket: WebSocket, command: any) {
+    const svc = this.requireMatchService();
+    await svc.submitAnswer(command.payload.roomCode, command.payload.sessionToken, {
       kind: command.payload.kind, cardId: command.payload.cardId, text: command.payload.text,
     });
-    this.broadcastMatch(command.payload.roomCode.toUpperCase().trim());
+    await this.broadcastMatch(command.payload.roomCode.toUpperCase().trim());
   }
 
-  private onMatchVote(socket: WebSocket, command: any) {
+  private async onMatchVote(socket: WebSocket, command: any) {
     const svc = this.requireMatchService();
-    svc.castVote(command.payload.roomCode, command.payload.sessionToken, command.payload.anonymousAnswerId);
-    this.broadcastMatch(command.payload.roomCode.toUpperCase().trim());
+    await svc.castVote(command.payload.roomCode, command.payload.sessionToken, command.payload.anonymousAnswerId);
+    await this.broadcastMatch(command.payload.roomCode.toUpperCase().trim());
   }
 
-  private onMatchGetState(socket: WebSocket, command: any) {
+  private async onMatchGetState(socket: WebSocket, command: any) {
     const ctx = this.ctx.get(socket);
     const code = command.payload.roomCode.toUpperCase().trim();
     if (ctx?.playerId && ctx?.roomCode === code) {
-      this.sendMatchToSocket(socket, code, ctx.playerId);
+      await this.sendMatchToSocket(socket, code, ctx.playerId);
     }
   }
 
-  private onMatchDeckInfo(socket: WebSocket, command: any) {
+  private async onMatchDeckInfo(socket: WebSocket, command: any) {
     // Public endpoint (no session): lets the create-room UI clamp the config
     // to what the decks can actually deal, before a game is configured.
     const svc = this.requireMatchService();

@@ -1,29 +1,18 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { buildApp } from '../src/app.ts';
 import type { ServerConfig } from '../src/config.ts';
+import { makeMongoConfig, closeTestMongo } from './mongo-test.ts';
 
-function makeConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-reg-'));
-  return {
-    host: '127.0.0.1',
-    port: 0,
-    logLevel: 'silent',
-    databasePath: path.join(dir, 'test.db'),
-    reconnectGraceMs: 100,
-    expirySweepMs: 60_000,
-    wsMaxPayloadBytes: 16_384,
-    allowedOrigins: ['http://localhost:5173'],
-    allowNoOrigin: true,
-    ...overrides,
-  };
+after(async () => { await closeTestMongo(); });
+
+async function makeConfig(overrides: Partial<ServerConfig> = {}): Promise<ServerConfig> {
+  const base = await makeMongoConfig();
+  return { ...base, reconnectGraceMs: 100, ...overrides };
 }
 
 async function setup(overrides: Partial<ServerConfig> = {}) {
-  const config = makeConfig(overrides);
+  const config = await makeConfig(overrides);
   const built = await buildApp(config);
   const address = await built.app.listen({ host: '127.0.0.1', port: 0 });
   const wsUrl = address.replace('http', 'ws') + '/ws';
@@ -33,7 +22,6 @@ async function setup(overrides: Partial<ServerConfig> = {}) {
 async function cleanup(ctx: Awaited<ReturnType<typeof setup>>) {
   await new Promise(r => setTimeout(r, 30));
   await ctx.app.close();
-  fs.rmSync(path.dirname(ctx.config.databasePath), { recursive: true, force: true });
 }
 
 function connect(wsUrl: string) {
@@ -86,9 +74,10 @@ test('connected session remains valid beyond reconnect grace window', async (t) 
   assert.equal(state.payload.room.players[0].connectionStatus, 'connected');
 
   // DB should show no reconnect deadline for connected session.
-  const row = ctx.sqlite.db.prepare('SELECT expires_at, revoked_at FROM sessions WHERE token_hash IS NOT NULL').get() as any;
-  assert.equal(row.expires_at, null);
-  assert.equal(row.revoked_at, null);
+  const playerId = created.payload.session.playerId;
+  const row = await ctx.gameStore.findSessionByPlayerId(playerId);
+  assert.equal(row?.expiresAt, null);
+  assert.equal(row?.revokedAt, null);
 
   a.close();
 });
@@ -113,12 +102,10 @@ test('disconnect sets deadline, reconnect before deadline restores same identity
   await a.nextMessage((m) => m.type === 'room.player_disconnected' && m.payload.playerId === playerB);
 
   // Deadline should be set.
-  const sessionRow = ctx.sqlite.db.prepare(
-    `SELECT s.expires_at, s.revoked_at FROM sessions s JOIN players p ON p.id=s.player_id WHERE p.alias='Bruno'`
-  ).get() as any;
-  assert.ok(sessionRow.expires_at);
-  assert.equal(sessionRow.revoked_at, null);
-  const deadline = Date.parse(sessionRow.expires_at);
+  const sessionRow = await ctx.gameStore.findSessionByPlayerId(playerB);
+  assert.ok(sessionRow?.expiresAt);
+  assert.equal(sessionRow?.revokedAt, null);
+  const deadline = Date.parse(sessionRow!.expiresAt!);
   assert.ok(deadline > Date.now() - 1000);
   assert.ok(deadline <= Date.now() + 200);
 
@@ -129,20 +116,15 @@ test('disconnect sets deadline, reconnect before deadline restores same identity
   assert.equal(rejoined.payload.session.playerId, playerB);
 
   // After reconnect, deadline cleared.
-  const sessionRow2 = ctx.sqlite.db.prepare(
-    `SELECT s.expires_at, s.revoked_at FROM sessions s JOIN players p ON p.id=s.player_id WHERE p.alias='Bruno'`
-  ).get() as any;
-  assert.equal(sessionRow2.expires_at, null);
-  assert.equal(sessionRow2.revoked_at, null);
+  const sessionRow2 = await ctx.gameStore.findSessionByPlayerId(playerB);
+  assert.equal(sessionRow2?.expiresAt, null);
+  assert.equal(sessionRow2?.revokedAt, null);
 
   // Disconnect again and force deadline expiry (deterministic, without waiting for timer).
   b2.close();
   await a.nextMessage((m) => m.type === 'room.player_disconnected' && m.payload.playerId === playerB);
   await sleep(20);
-  ctx.sqlite.db.prepare(
-    `UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z'
-     WHERE player_id = ? AND revoked_at IS NULL`
-  ).run(playerB);
+  await ctx.gameStore.updateSession(sessionRow2!._id, { expiresAt: '2000-01-01T00:00:00.000Z' });
 
   // Reconnect after deadline should be rejected.
   const b3 = connect(ctx.wsUrl); await b3.open;

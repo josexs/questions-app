@@ -1,20 +1,19 @@
 import type { FastifyPluginAsync } from 'fastify';
-import { getJournalMode, isDatabaseHealthy } from '../db/sqlite.js';
-import type { SqliteDatabase } from '../db/sqlite.js';
+import type { MongoConnection } from '../db/mongo.js';
 
-export const healthRoutes = (sqlite: SqliteDatabase): FastifyPluginAsync => async (app) => {
+export const healthRoutes = (mongo: MongoConnection): FastifyPluginAsync => async (app) => {
   app.get('/health', async () => {
-    const dbOk = isDatabaseHealthy(sqlite.db);
-    const journalMode = getJournalMode(sqlite.db);
+    const ok = await mongo.ping();
     return {
-      status: dbOk ? 'ok' : 'degraded',
+      status: ok ? 'ok' : 'degraded',
       service: 'party-server',
       timestamp: new Date().toISOString(),
       checks: {
-        db: dbOk ? 'ok' : 'error',
-        sqlite: {
-          journalMode,
-        },
+        db: ok ? 'ok' : 'error',
+        mongo: await mongo.db.command({ buildInfo: 1 }).then(
+          (info) => ({ version: (info as { version?: string }).version ?? 'unknown' }),
+          () => ({ version: 'unreachable' as const }),
+        ),
       },
     };
   });

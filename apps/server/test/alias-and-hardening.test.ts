@@ -1,35 +1,24 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { createRequire } from 'node:module';
 import { buildApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import type { ServerConfig } from '../src/config.ts';
+import { makeMongoConfig, closeTestMongo } from './mongo-test.ts';
+
+after(async () => { await closeTestMongo(); });
 
 const require = createRequire(import.meta.url);
 // Resolve ws from @fastify/websocket dependency.
 const WsClient = require('../../../node_modules/@fastify/websocket/node_modules/ws') as typeof import('ws');
 
-function makeConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-hard-'));
-  return {
-    host: '127.0.0.1',
-    port: 0,
-    logLevel: 'silent',
-    databasePath: path.join(dir, 'test.db'),
-    reconnectGraceMs: 120_000,
-    expirySweepMs: 60_000,
-    wsMaxPayloadBytes: 1024,
-    allowedOrigins: ['http://localhost:5173'],
-    allowNoOrigin: true,
-    ...overrides,
-  };
+async function makeConfig(overrides: Partial<ServerConfig> = {}): Promise<ServerConfig> {
+  const base = await makeMongoConfig();
+  return { ...base, wsMaxPayloadBytes: 1024, ...overrides };
 }
 
 async function setup(overrides: Partial<ServerConfig> = {}) {
-  const config = makeConfig(overrides);
+  const config = await makeConfig(overrides);
   const built = await buildApp(config);
   const address = await built.app.listen({ host: '127.0.0.1', port: 0 });
   const wsUrl = address.replace('http', 'ws') + '/ws';
@@ -39,7 +28,6 @@ async function setup(overrides: Partial<ServerConfig> = {}) {
 async function cleanup(ctx: Awaited<ReturnType<typeof setup>>) {
   await new Promise(r => setTimeout(r, 30));
   await ctx.app.close();
-  fs.rmSync(path.dirname(ctx.config.databasePath), { recursive: true, force: true });
 }
 
 function connect(wsUrl: string, opts?: { headers?: Record<string, string> }) {
@@ -181,12 +169,16 @@ test('payload over max size is rejected', async (t) => {
 
 test('wildcard origin configuration is rejected', () => {
   assert.throws(
-    () => loadConfig({ ALLOWED_ORIGINS: '*' }),
+    () => loadConfig({ MONGODB_URI: 'mongodb://localhost:27017/x', ALLOWED_ORIGINS: '*' }),
     /wildcard.*not allowed/
   );
   assert.throws(
-    () => loadConfig({ ALLOWED_ORIGINS: 'http://localhost:5173,*' }),
+    () => loadConfig({ MONGODB_URI: 'mongodb://localhost:27017/x', ALLOWED_ORIGINS: 'http://localhost:5173,*' }),
     /wildcard.*not allowed/
   );
+});
+
+test('missing MONGODB_URI fails explicitly instead of silent local fallback', () => {
+  assert.throws(() => loadConfig({}), /MONGODB_URI/);
 });
 

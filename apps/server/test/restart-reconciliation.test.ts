@@ -1,22 +1,20 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildApp } from '../src/app.ts';
 import type { ServerConfig } from '../src/config.ts';
+import { makeMongoConfig, closeTestMongo, openTestStores } from './mongo-test.ts';
 
-function makeConfig(dir: string, overrides: Partial<ServerConfig> = {}): ServerConfig {
+after(async () => { await closeTestMongo(); });
+
+async function makeConfig(overrides: Partial<ServerConfig> = {}): Promise<ServerConfig> {
+  const base = await makeMongoConfig();
   return {
-    host: '127.0.0.1',
-    port: 0,
-    logLevel: 'silent',
-    databasePath: path.join(dir, 'test.db'),
+    ...base,
     reconnectGraceMs: 60_000, // large so timer doesn't fire during test
     expirySweepMs: 60_000,
-    wsMaxPayloadBytes: 16_384,
-    allowedOrigins: ['http://localhost:5173'],
-    allowNoOrigin: true,
     ...overrides,
   };
 }
@@ -54,16 +52,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 test('abrupt crash: orphaned connected sessions are reconciled on startup and can reconnect with same identity', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-crash-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const dbPath = path.join(dir, 'test.db');
+  const base = await makeConfig();
 
   // Child process: create room + 3 players, then exit abruptly (no app.close / no WS close handlers).
   const childPath = path.join(dir, 'child.mjs');
   fs.writeFileSync(childPath, `
     import { buildApp } from ${JSON.stringify(path.resolve(import.meta.dirname, '../src/app.ts'))};
     const config = {
-      host: '127.0.0.1', port: 0, logLevel: 'silent', databasePath: ${JSON.stringify(dbPath)},
+      host: '127.0.0.1', port: 0, logLevel: 'silent',
+      mongodbUri: ${JSON.stringify(base.mongodbUri)}, mongodbDb: ${JSON.stringify(base.mongodbDb)},
       reconnectGraceMs: 60000, expirySweepMs: 60000, wsMaxPayloadBytes: 16384,
-      allowedOrigins: ['http://localhost:5173'], allowNoOrigin: true,
+      allowedOrigins: ['http://localhost:5173'], allowNoOrigin: true, adminToken: '',
     };
     const built = await buildApp(config);
     const addr = await built.app.listen({ host: '127.0.0.1', port: 0 });
@@ -104,41 +103,28 @@ test('abrupt crash: orphaned connected sessions are reconciled on startup and ca
   const out = execFileSync(process.execPath, ['--import', 'tsx', childPath], {
     cwd: path.resolve(import.meta.dirname, '../../..'),
     encoding: 'utf8',
-    timeout: 15000,
+    timeout: 30000,
   });
   const line = out.trim().split('\n').filter(Boolean).pop()!;
   const info = JSON.parse(line);
 
-  // DB still shows active connected sessions (abrupt exit: no disconnect handlers ran).
-  const { DatabaseSync } = await import('node:sqlite');
-  const db0 = new DatabaseSync(dbPath);
-  const beforePlayers = db0.prepare(`SELECT alias, connection_status FROM players WHERE room_id = (SELECT id FROM rooms WHERE code=?) ORDER BY joined_at`).all(info.code) as any[];
-  assert.deepEqual(beforePlayers.map((p: any) => [p.alias, p.connection_status]), [['Ana','connected'],['Bruno','connected'],['Carla','connected']]);
-  const beforeSessions = db0.prepare(`SELECT expires_at, revoked_at FROM sessions WHERE room_id = (SELECT id FROM rooms WHERE code=?) ORDER BY created_at`).all(info.code) as any[];
-  assert.equal(beforeSessions.length, 3);
-  for (const sRow of beforeSessions) { assert.equal(sRow.expires_at, null); assert.equal(sRow.revoked_at, null); }
-  db0.close();
-
   // Restart server on same DB: startup reconciliation must convert orphaned connected sessions.
-  const config2 = makeConfig(dir, { reconnectGraceMs: 60_000 });
+  const config2: ServerConfig = { ...base };
   const built2 = await buildApp(config2);
   const addr2 = await built2.app.listen({ host: '127.0.0.1', port: 0 });
   const wsUrl2 = addr2.replace('http', 'ws') + '/ws';
   t.after(async () => { await built2.app.close(); });
 
   // All players should now be disconnected (not left) with fresh reconnect deadlines.
-  const db1 = new DatabaseSync(dbPath);
-  const afterPlayers = db1.prepare(`SELECT id, alias, connection_status FROM players WHERE room_id = (SELECT id FROM rooms WHERE code=?) ORDER BY joined_at`).all(info.code) as any[];
-  assert.deepEqual(afterPlayers.map((p: any) => [p.id, p.connection_status]), [[info.playerA,'disconnected'],[info.playerB,'disconnected'],[info.playerC,'disconnected']]);
-  const afterSessions = db1.prepare(`SELECT player_id, expires_at, revoked_at FROM sessions WHERE room_id = (SELECT id FROM rooms WHERE code=?) ORDER BY created_at`).all(info.code) as any[];
-  assert.equal(afterSessions.length, 3);
-  for (const sRow of afterSessions) {
-    assert.equal(sRow.revoked_at, null);
-    assert.ok(sRow.expires_at);
-    assert.ok(Date.parse(sRow.expires_at) > Date.now());
-    assert.ok(Date.parse(sRow.expires_at) <= Date.now() + 61_000);
+  const room = await built2.roomService.getRoomStateByCode(info.code);
+  assert.deepEqual(room.players.map((p) => [p.id, p.connectionStatus]), [[info.playerA, 'disconnected'], [info.playerB, 'disconnected'], [info.playerC, 'disconnected']]);
+  for (const pid of [info.playerA, info.playerB, info.playerC]) {
+    const s = await built2.gameStore.findSessionByPlayerId(pid);
+    assert.equal(s?.revokedAt, null);
+    assert.ok(s?.expiresAt);
+    assert.ok(Date.parse(s!.expiresAt!) > Date.now());
+    assert.ok(Date.parse(s!.expiresAt!) <= Date.now() + 61_000);
   }
-  db1.close();
 
   // Reconnect with original identity/token works (same playerId).
   const b2 = connect(wsUrl2); await b2.open;
@@ -156,11 +142,10 @@ test('abrupt crash: orphaned connected sessions are reconciled on startup and ca
 });
 
 test('startup reconciliation expires disconnected sessions past deadline and transfers host', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-restart-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const base = await makeConfig();
 
   // Phase 1: create room, disconnect host (Ana), keep Bruno connected.
-  const config1 = makeConfig(dir, { reconnectGraceMs: 60_000 });
+  const config1: ServerConfig = { ...base };
   const built1 = await buildApp(config1);
   const addr1 = await built1.app.listen({ host: '127.0.0.1', port: 0 });
   const wsUrl1 = addr1.replace('http', 'ws') + '/ws';
@@ -187,20 +172,20 @@ test('startup reconciliation expires disconnected sessions past deadline and tra
   await sleep(50);
   await built1.app.close();
 
-  // Make Ana's disconnected session expired in DB (deadline passed).
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(path.join(dir, 'test.db'));
-  db.exec(`UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE player_id = '${playerA}'`);
+  // Make Ana's disconnected session expired (deadline passed).
+  const direct = await openTestStores(base.mongodbUri, base.mongodbDb);
+  t.after(async () => { await direct.mongo.close(); });
+  const anaSession = await direct.gameStore.findSessionByPlayerId(playerA);
+  await direct.gameStore.updateSession(anaSession!._id, { expiresAt: '2000-01-01T00:00:00.000Z' });
   // Bruno was connected at crash time; startup reconciliation should convert it to disconnected with fresh window.
   // We'll also expire Bruno to test empty-room expiry in a second scenario.
-  db.close();
 
   // Phase 2: restart server. Startup reconciliation should expire Ana and transfer host to Bruno.
-  const config2 = makeConfig(dir, { reconnectGraceMs: 60_000 });
+  const config2: ServerConfig = { ...base };
   const built2 = await buildApp(config2);
   t.after(async () => { await built2.app.close(); });
 
-  const room = built2.roomService.getRoomStateByCode(code);
+  const room = await built2.roomService.getRoomStateByCode(code);
   const ana = room.players.find((p) => p.id === playerA);
   const bruno = room.players.find((p) => p.id === playerB);
   assert.equal(ana, undefined); // left/removed from active list
@@ -209,22 +194,19 @@ test('startup reconciliation expires disconnected sessions past deadline and tra
   assert.equal(bruno!.isHost, true); // host transferred
 
   // Session for Ana should be revoked.
-  const db2 = new DatabaseSync(path.join(dir, 'test.db'));
-  const anaSession = db2.prepare(`SELECT revoked_at FROM sessions WHERE player_id = ?`).get(playerA) as any;
-  assert.ok(anaSession.revoked_at);
+  const anaSessionAfter = await built2.gameStore.findSessionByPlayerId(playerA);
+  assert.ok(anaSessionAfter?.revokedAt);
   // Bruno session should have a reconnect deadline (orphaned connected -> disconnected).
-  const brunoSession = db2.prepare(`SELECT revoked_at, expires_at FROM sessions WHERE player_id = ?`).get(playerB) as any;
-  assert.equal(brunoSession.revoked_at, null);
-  assert.ok(brunoSession.expires_at);
-  assert.ok(Date.parse(brunoSession.expires_at) > Date.now());
-  db2.close();
+  const brunoSession = await built2.gameStore.findSessionByPlayerId(playerB);
+  assert.equal(brunoSession?.revokedAt, null);
+  assert.ok(brunoSession?.expiresAt);
+  assert.ok(Date.parse(brunoSession!.expiresAt!) > Date.now());
 });
 
 test('startup reconciliation expires empty room after last player expires', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-restart2-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const base = await makeConfig();
 
-  const config1 = makeConfig(dir, { reconnectGraceMs: 60_000 });
+  const config1: ServerConfig = { ...base };
   const built1 = await buildApp(config1);
   const addr1 = await built1.app.listen({ host: '127.0.0.1', port: 0 });
   const wsUrl1 = addr1.replace('http', 'ws') + '/ws';
@@ -240,30 +222,29 @@ test('startup reconciliation expires empty room after last player expires', asyn
   await built1.app.close();
 
   // Expire the disconnected session.
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(path.join(dir, 'test.db'));
-  db.exec(`UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE player_id = '${playerA}'`);
-  db.close();
+  const direct = await openTestStores(base.mongodbUri, base.mongodbDb);
+  t.after(async () => { await direct.mongo.close(); });
+  const s = await direct.gameStore.findSessionByPlayerId(playerA);
+  await direct.gameStore.updateSession(s!._id, { expiresAt: '2000-01-01T00:00:00.000Z' });
 
-  const config2 = makeConfig(dir, { reconnectGraceMs: 60_000 });
+  const config2: ServerConfig = { ...base };
   const built2 = await buildApp(config2);
   t.after(async () => { await built2.app.close(); });
 
-  const db2 = new DatabaseSync(path.join(dir, 'test.db'));
-  const room = db2.prepare(`SELECT status FROM rooms WHERE code = ?`).get(code) as any;
-  assert.equal(room.status, 'expired');
-  const player = db2.prepare(`SELECT connection_status FROM players WHERE id = ?`).get(playerA) as any;
-  assert.equal(player.connection_status, 'left');
-  const session = db2.prepare(`SELECT revoked_at FROM sessions WHERE player_id = ?`).get(playerA) as any;
-  assert.ok(session.revoked_at);
-  db2.close();
+  const room = await built2.roomService.getRoomStateByCode(code).catch(() => null);
+  // La sala expirada puede seguir existiendo con status expired y sin jugadores.
+  assert.ok(room);
+  assert.equal(room!.status, 'expired');
+  const player = await built2.gameStore.findPlayerById(playerA);
+  assert.equal(player?.connectionStatus, 'left');
+  const session = await built2.gameStore.findSessionByPlayerId(playerA);
+  assert.ok(session?.revokedAt);
 });
 
 test('reconciliation is idempotent', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-restart3-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const base = await makeConfig();
 
-  const config1 = makeConfig(dir, { reconnectGraceMs: 60_000 });
+  const config1: ServerConfig = { ...base };
   const built1 = await buildApp(config1);
   const addr1 = await built1.app.listen({ host: '127.0.0.1', port: 0 });
   const wsUrl1 = addr1.replace('http', 'ws') + '/ws';
@@ -277,21 +258,21 @@ test('reconciliation is idempotent', async (t) => {
   await sleep(50);
   await built1.app.close();
 
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(path.join(dir, 'test.db'));
-  db.exec(`UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE player_id = '${playerA}'`);
-  db.close();
+  const direct = await openTestStores(base.mongodbUri, base.mongodbDb);
+  t.after(async () => { await direct.mongo.close(); });
+  const s = await direct.gameStore.findSessionByPlayerId(playerA);
+  await direct.gameStore.updateSession(s!._id, { expiresAt: '2000-01-01T00:00:00.000Z' });
 
-  const config2 = makeConfig(dir, { reconnectGraceMs: 60_000 });
+  const config2: ServerConfig = { ...base };
   const built2 = await buildApp(config2);
   t.after(async () => { await built2.app.close(); });
 
-  const first = built2.roomService.reconcileExpiredSessions('2099-01-01T00:00:00.000Z');
-  const second = built2.roomService.reconcileExpiredSessions('2099-01-01T00:00:00.000Z');
+  const first = await built2.roomService.reconcileExpiredSessions('2099-01-01T00:00:00.000Z');
+  const second = await built2.roomService.reconcileExpiredSessions('2099-01-01T00:00:00.000Z');
   assert.equal(first.length, 0); // already reconciled on startup
   assert.equal(second.length, 0);
 
-  const room = built2.roomService.getRoomStateByCode(code);
+  const room = await built2.roomService.getRoomStateByCode(code);
   assert.equal(room.status, 'expired');
   assert.equal(room.players.length, 0);
 });

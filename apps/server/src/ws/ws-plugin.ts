@@ -68,7 +68,12 @@ export const wsPlugin = (hub: RoomHub, security: WsSecurityConfig): FastifyPlugi
       }
       if (command.type === 'client.hello') return;
 
-      hub.handleCommand(socket as any, command);
+      hub.handleCommand(socket as any, command).catch((err) => {
+        try {
+          hub.sendError(socket as any, 'INTERNAL_ERROR', 'Error interno.', (command as { requestId?: string }).requestId);
+        } catch { /* ignore */ }
+        void err;
+      });
     });
 
     socket.on('close', () => {

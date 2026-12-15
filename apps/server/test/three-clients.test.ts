@@ -1,14 +1,13 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { buildApp } from '../src/app.ts';
 import type { ServerConfig } from '../src/config.ts';
+import { makeMongoConfig, closeTestMongo } from './mongo-test.ts';
 
-function makeConfig(): ServerConfig {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-3c-'));
-  return { host: '127.0.0.1', port: 0, logLevel: 'silent', databasePath: path.join(dir, 'test.db'), reconnectGraceMs: 120_000, expirySweepMs: 60_000, wsMaxPayloadBytes: 16_384, allowedOrigins: ['http://localhost:5173'], allowNoOrigin: true };
+after(async () => { await closeTestMongo(); });
+
+async function makeConfig(): Promise<ServerConfig> {
+  return makeMongoConfig();
 }
 
 function connect(wsUrl: string) {
@@ -34,11 +33,11 @@ function connect(wsUrl: string) {
 }
 
 test('3 clients: create/join/sync/disconnect/reconnect preserve identity', async (t) => {
-  const config = makeConfig();
+  const config = await makeConfig();
   const built = await buildApp(config);
   const address = await built.app.listen({ host: '127.0.0.1', port: 0 });
   const wsUrl = address.replace('http', 'ws') + '/ws';
-  t.after(async () => { await new Promise(r => setTimeout(r, 50)); await built.app.close(); fs.rmSync(path.dirname(config.databasePath), { recursive: true, force: true }); });
+  t.after(async () => { await new Promise(r => setTimeout(r, 50)); await built.app.close(); });
 
   const A = connect(wsUrl); await A.open;
   A.send({ v: '1.0', type: 'room.create', requestId: 'a1', payload: { alias: 'Ana' } });

@@ -1,19 +1,22 @@
-import path from 'node:path';
-
 export interface ServerConfig {
   host: string;
   port: number;
   logLevel: string;
-  databasePath: string;
   reconnectGraceMs: number;
   expirySweepMs: number;
   wsMaxPayloadBytes: number;
   allowedOrigins: string[];
   allowNoOrigin: boolean;
+  /** Token del Content Studio. Vacío = área /admin deshabilitada (503). */
+  adminToken: string;
+  /** URI de MongoDB Atlas (obligatoria; sin valor por defecto a propósito). */
+  mongodbUri: string;
+  /** Base de datos MongoDB (por defecto 'party'; inofensiva sin URI). */
+  mongodbDb: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const port = Number(env.PORT ?? 3000);
+  const port = Number(env.PORT ?? 3002);
   if (!Number.isInteger(port) || port <= 0) {
     throw new Error(`Invalid PORT: ${env.PORT ?? ''}`);
   }
@@ -38,15 +41,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   const allowNoOrigin = (env.ALLOW_NO_ORIGIN ?? 'true').toLowerCase() !== 'false';
 
+  const adminToken = env.ADMIN_TOKEN ?? '';
+  const mongodbUri = env.MONGODB_URI ?? '';
+  if (!mongodbUri) {
+    throw new Error('Missing required MONGODB_URI (p. ej. mongodb+srv://usuario:***@cluster.mongodb.net). Sin base de datos no se arranca.');
+  }
   return {
     host: env.HOST ?? '0.0.0.0',
     port,
     logLevel: env.LOG_LEVEL ?? 'info',
-    databasePath: path.resolve(env.DATABASE_PATH ?? './data/party-game.db'),
     reconnectGraceMs,
     expirySweepMs,
     wsMaxPayloadBytes,
     allowedOrigins,
     allowNoOrigin,
+    adminToken,
+    mongodbUri,
+    mongodbDb: env.MONGODB_DB ?? 'party',
   };
 }

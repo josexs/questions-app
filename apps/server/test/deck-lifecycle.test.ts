@@ -1,33 +1,10 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { parseContentPack, type ContentPack } from '@party/content';
 import { RoomService } from '../src/services/room-service.js';
 import { MatchService } from '../src/services/match-service.js';
-import { openDatabase } from '../src/db/sqlite.js';
-import type { ServerConfig } from '../src/config.js';
+import { makeTestDb, closeTestMongo, openTestStores, publishUnits } from './mongo-test.ts';
 
-function makeConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-decks-'));
-  return {
-    host: '127.0.0.1',
-    port: 0,
-    logLevel: 'silent',
-    databasePath: path.join(dir, 'test.db'),
-    reconnectGraceMs: 120_000,
-    expirySweepMs: 60_000,
-    wsMaxPayloadBytes: 16_384,
-    allowedOrigins: ['http://localhost:5173'],
-    allowNoOrigin: true,
-    ...overrides,
-  };
-}
-
-function packsDir() {
-  return path.resolve(import.meta.dirname, '..', '..', '..', 'packages', 'content', 'packs');
-}
+after(async () => { await closeTestMongo(); });
 
 function seededRng(seed = 7) {
   let s = seed >>> 0;
@@ -37,281 +14,250 @@ function seededRng(seed = 7) {
   };
 }
 
-function setup(packs?: ContentPack[]) {
-  const config = makeConfig();
-  const sqlite = openDatabase(config.databasePath);
-  const roomService = new RoomService(sqlite.db, config.reconnectGraceMs);
-  const matchService = new MatchService(
-    sqlite.db,
-    packs ?? MatchService.loadPacksFromDir(packsDir()),
-    { rng: seededRng() },
-  );
-  return { config, sqlite, roomService, matchService };
+async function setup() {
+  const { uri, dbName } = await makeTestDb();
+  const direct = await openTestStores(uri, dbName);
+  const roomService = new RoomService(direct.gameStore, 120_000);
+  // Sin mazos de disco (Fase G): cada test publica sus unidades.
+  const matchService = new MatchService(direct.gameStore, [], { rng: seededRng() });
+  return { roomService, matchService, studioStore: direct.studioStore, mongo: direct.mongo };
 }
 
-function cleanup(ctx: { config: ServerConfig; sqlite: { close: () => void }; matchService: MatchService }) {
+async function cleanup(ctx: Awaited<ReturnType<typeof setup>>) {
   ctx.matchService.close();
-  ctx.sqlite.close();
-  fs.rmSync(path.dirname(ctx.config.databasePath), { recursive: true, force: true });
+  await ctx.mongo.close();
 }
 
-function tenPlayers(roomService: RoomService, config: Record<string, unknown>, adultAccepted = false) {
+async function tenPlayers(roomService: RoomService, config: Record<string, unknown>, adultAccepted = false) {
   const names = ['Ana', 'Beto', 'Carla', 'Dani', 'Elena', 'Fran', 'Gina', 'Hugo', 'Irene', 'Joel'];
-  const host = roomService.createRoom(names[0]!, { rounds: 10, handSize: 7, ...config });
+  const host = await roomService.createRoom(names[0]!, { rounds: 10, ...config });
   const sessions = [host.session];
   for (const name of names.slice(1)) {
-    sessions.push(roomService.joinRoom(host.session.roomCode, name, { adultAccepted }).session);
+    sessions.push((await roomService.joinRoom(host.session.roomCode, name, { adultAccepted })).session);
   }
   return { code: host.session.roomCode, sessions };
 }
 
 /** Play a whole match through to `finished` using valid moves only. */
-function playFullMatch(ctx: ReturnType<typeof setup>, code: string, sessions: Array<{ sessionToken: string; playerId: string }>) {
+async function playFullMatch(ctx: Awaited<ReturnType<typeof setup>>, code: string, sessions: Array<{ sessionToken: string; playerId: string }>) {
   const { matchService } = ctx;
+  const seenQuestions: string[] = [];
   let guard = 0;
   for (;;) {
     if (++guard > 200) throw new Error('match did not finish (safety guard)');
-    const probe = matchService.forPlayer(code, sessions[0]!.sessionToken, true);
-    if (probe.match?.status === 'finished') return probe;
+    const probe = await matchService.forPlayer(code, sessions[0]!.sessionToken, true);
+    if (probe.match?.status === 'finished') return { probe, seenQuestions };
     const round = probe.match?.round;
     if (!round) throw new Error('no active round while match in progress');
+    if (!seenQuestions.includes(round.question.id)) seenQuestions.push(round.question.id);
     if (round.phase === 'collecting_responses') {
+      let submitIdx = 0;
       for (const s of sessions) {
-        const view = matchService.forPlayer(code, s.sessionToken, true);
+        const view = await matchService.forPlayer(code, s.sessionToken, true);
         if (view.match?.round?.phase !== 'collecting_responses') break;
         if ((view.match.round.submittedPlayerIds as string[]).includes(s.playerId)) continue;
-        const fmt = view.match.round.question.responseFormat;
-        const hand = view.hand;
-        if ((fmt === 'cards' || fmt === 'hybrid') && hand.length > 0) {
-          matchService.submitAnswer(code, s.sessionToken, { kind: 'card', cardId: hand[0]!.id });
-        } else {
-          assert.ok(fmt !== 'cards', 'card question with empty hand must not happen while deck is healthy');
-          matchService.submitAnswer(code, s.sessionToken, { kind: 'free_text', text: `respuesta de ${s.playerId.slice(0, 4)}` });
-        }
+        const offered = view.match.round.offeredAnswers;
+        await matchService.submitAnswer(code, s.sessionToken, { kind: 'card', cardId: offered[submitIdx++ % offered.length]!.id });
       }
     } else if (round.phase === 'voting') {
       for (const s of sessions) {
-        const view = matchService.forPlayer(code, s.sessionToken, true);
+        const view = await matchService.forPlayer(code, s.sessionToken, true);
         if (view.match?.round?.phase !== 'voting') break;
         if ((view.match.round.votedPlayerIds as string[]).includes(s.playerId)) continue;
         for (const a of view.match.round.revealedAnswers) {
           try {
-            matchService.castVote(code, s.sessionToken, a.anonymousId);
+            await matchService.castVote(code, s.sessionToken, a.anonymousId);
             break;
           } catch { /* own answer: try the next one */ }
         }
       }
     } else {
       // responses_closed / votes_closed / results: drive the clock past every deadline.
-      matchService.tick(code, Date.now() + 3_600_000);
+      await matchService.tick(code, Date.now() + 3_600_000);
     }
   }
 }
 
-function assertHandsHealthy(ctx: ReturnType<typeof setup>, code: string, sessions: Array<{ sessionToken: string; playerId: string }>, handSize: number) {
-  const seen = new Set<string>();
-  for (const s of sessions) {
-    const view = ctx.matchService.forPlayer(code, s.sessionToken, true);
-    const ids = view.hand.map((c) => c.id);
-    assert.equal(new Set(ids).size, ids.length, 'no duplicates within one hand');
-    for (const id of ids) assert.ok(!seen.has(id), `card ${id} dealt to two hands`);
-    for (const id of ids) seen.add(id);
-    if (view.match?.status === 'in_progress') {
-      assert.equal(ids.length, handSize, 'active hands stay full while the deck (incl. discards) can cover them');
-    }
+/** Las unidades se ofrecen iguales a todos, sin autores y sin repetición. */
+async function assertUnitsHealthy(ctx: Awaited<ReturnType<typeof setup>>, code: string, sessions: Array<{ sessionToken: string; playerId: string }>, optionCount = 6) {
+  const views = await Promise.all(sessions.map((s) => ctx.matchService.forPlayer(code, s.sessionToken, true)));
+  const ref = views[0]!.match!.round!.offeredAnswers.map((o) => o.id);
+  assert.equal(ref.length, optionCount, 'la unidad ofrece su conjunto completo');
+  for (const v of views) {
+    assert.deepEqual(v.match!.round!.offeredAnswers.map((o) => o.id), ref, 'opciones idénticas para todos');
   }
+  const dumped = JSON.stringify(views[0]!.match!.round);
+  assert.ok(!dumped.includes('anonymousToPlayerId'), 'sin mapeo interno de autoría');
+  assert.ok(!dumped.includes('votesByVoterPlayerId'), 'sin mapeo interno de votos');
 }
 
 for (const mode of ['familiar', 'adult', 'chaos'] as const) {
-  test(`10 players with default config start and finish in ${mode}`, () => {
-    const ctx = setup();
+  test(`10 players with default config start and finish in ${mode}`, async () => {
+    const ctx = await setup();
     try {
+      await publishUnits(ctx.studioStore, ctx.matchService, { mode, count: 10, prefix: `dl-${mode}` });
       const adult = mode === 'adult' ? { mode, adultHostConfirmed: true } : { mode };
-      const { code, sessions } = tenPlayers(ctx.roomService, adult, mode === 'adult');
-      ctx.matchService.startMatch(code, sessions[0]!.sessionToken);
-      const final = playFullMatch(ctx, code, sessions);
+      const { code, sessions } = await tenPlayers(ctx.roomService, adult, mode === 'adult');
+      await ctx.matchService.startMatch(code, sessions[0]!.sessionToken);
+      const { probe: final, seenQuestions } = await playFullMatch(ctx, code, sessions);
       assert.equal(final.match?.status, 'finished');
-      const room = ctx.roomService.getRoomStateByCode(code);
+      assert.equal(seenQuestions.length, 10, '10 rondas con 10 unidades distintas');
+      assert.equal(new Set(seenQuestions).size, 10, 'sin repeticiones');
+      const room = await ctx.roomService.getRoomStateByCode(code);
       assert.equal(room.status, 'finished');
-      assertHandsHealthy(ctx, code, sessions, 7);
+      await assertUnitsHealthy(ctx, code, sessions);
     } finally {
-      cleanup(ctx);
+      await cleanup(ctx);
     }
   });
 }
 
-test('adult 10-player game requires per-participant acceptance', () => {
-  const ctx = setup();
+test('adult 10-player game requires per-participant acceptance', async () => {
+  const ctx = await setup();
   try {
+    await publishUnits(ctx.studioStore, ctx.matchService, { mode: 'adult', count: 10, prefix: 'dl-ad' });
     const names = ['Ana', 'Beto', 'Carla', 'Dani', 'Elena', 'Fran', 'Gina', 'Hugo', 'Irene', 'Joel'];
-    const host = ctx.roomService.createRoom(names[0]!, { rounds: 2, handSize: 3, mode: 'adult', adultHostConfirmed: true });
+    const host = await ctx.roomService.createRoom(names[0]!, { rounds: 2, mode: 'adult', adultHostConfirmed: true });
     const sessions = [host.session];
     for (const name of names.slice(1)) {
-      sessions.push(ctx.roomService.joinRoom(host.session.roomCode, name, { adultAccepted: true }).session);
+      sessions.push((await ctx.roomService.joinRoom(host.session.roomCode, name, { adultAccepted: true })).session);
     }
-    ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
-    const final = playFullMatch(ctx, host.session.roomCode, sessions);
+    await ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
+    const { probe: final } = await playFullMatch(ctx, host.session.roomCode, sessions);
     assert.equal(final.match?.status, 'finished');
   } finally {
-    cleanup(ctx);
+    await cleanup(ctx);
   }
 });
 
-test('tiny deck forces discard recycling and hands stay unique and disjoint', () => {
-  const tiny = parseContentPack({
-    id: 'tiny-test',
-    name: 'Tiny',
-    mode: 'familiar',
-    language: 'es',
-    version: '1.0.0',
-    cards: [
-      ...[1, 2, 3, 4, 5, 6].map((n) => ({
-        id: `tq${n}`, type: 'question', text: `¿Pregunta ${n}? ____`, modes: ['familiar'],
-        contentRating: 'familiar', responseFormat: 'cards', tags: [], active: true,
-      })),
-      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
-        id: `ta${n}`, type: 'answer', text: `Respuesta ${n}`, modes: ['familiar'],
-        contentRating: 'familiar', tags: [], active: true,
-      })),
-    ],
-  });
-  const ctx = setup([tiny]);
+test('small unit set: every round uses a distinct unit, no cross-question mixing', async () => {
+  const ctx = await setup();
   try {
-    const host = ctx.roomService.createRoom('Ana', { rounds: 6, handSize: 3 });
-    const s2 = ctx.roomService.joinRoom(host.session.roomCode, 'Beto').session;
-    const s3 = ctx.roomService.joinRoom(host.session.roomCode, 'Carla').session;
+    const ids = await publishUnits(ctx.studioStore, ctx.matchService, { count: 2, prefix: 'tiny' });
+    const host = await ctx.roomService.createRoom('Ana', { rounds: 2 });
+    const s2 = (await ctx.roomService.joinRoom(host.session.roomCode, 'Beto')).session;
+    const s3 = (await ctx.roomService.joinRoom(host.session.roomCode, 'Carla')).session;
     const sessions = [host.session, s2, s3];
-    ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
+    const view0 = await ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
+    assert.ok(ids.includes(view0.match!.round!.question.id));
 
-    // Round 1 consumes 3 of the 9 cards; advancing must recycle discards to refill.
-    const round1Cards: string[] = [];
-    for (const s of sessions) {
-      const hand = ctx.matchService.forPlayer(host.session.roomCode, s.sessionToken, true).hand;
-      round1Cards.push(hand[0]!.id);
-      ctx.matchService.submitAnswer(host.session.roomCode, s.sessionToken, { kind: 'card', cardId: hand[0]!.id });
+    // Round 1: everyone picks from the same unit set.
+    const offered1 = view0.match!.round!.offeredAnswers;
+    assert.equal(offered1.length, 6);
+    for (const [i, s] of sessions.entries()) {
+      await ctx.matchService.submitAnswer(host.session.roomCode, s.sessionToken, { kind: 'card', cardId: offered1[i % offered1.length]!.id });
     }
-    let view = ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
+    let view = await ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
     assert.equal(view.match?.round?.phase, 'voting');
     for (const s of sessions) {
-      const current = ctx.matchService.forPlayer(host.session.roomCode, s.sessionToken, true);
+      const current = await ctx.matchService.forPlayer(host.session.roomCode, s.sessionToken, true);
       for (const a of current.match!.round!.revealedAnswers) {
-        try { ctx.matchService.castVote(host.session.roomCode, s.sessionToken, a.anonymousId); break; }
+        try { await ctx.matchService.castVote(host.session.roomCode, s.sessionToken, a.anonymousId); break; }
         catch { /* own answer */ }
       }
     }
-    ctx.matchService.tick(host.session.roomCode, Date.now() + 3_600_000);
-    view = ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
+    await ctx.matchService.tick(host.session.roomCode, Date.now() + 30_000);
+    view = await ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
     assert.equal(view.match?.currentRoundIndex, 1);
-    // Fresh pool was empty: round-2 hands are refilled by recycling the discards.
-    // Every round-1 submitted card is back in circulation in some round-2 hand.
-    const round2Ids = sessions.flatMap((s) =>
-      ctx.matchService.forPlayer(host.session.roomCode, s.sessionToken, true).hand.map((c) => c.id),
-    );
-    assert.equal(round2Ids.length, 9);
-    for (const id of round1Cards) assert.ok(round2Ids.includes(id), `discarded ${id} recycled`);
-    assertHandsHealthy(ctx, host.session.roomCode, sessions, 3);
+    // Round 2 uses the other unit: no repeats while alternatives exist.
+    assert.notEqual(view.match!.round!.question.id, view0.match!.round!.question.id);
+    assert.deepEqual([view0.match!.round!.question.id, view.match!.round!.question.id].sort(), [...ids].sort());
 
-    // Finish the 6-round game: recycling keeps every hand full.
-    const final = playFullMatch(ctx, host.session.roomCode, sessions);
+    // Finish the 2-round game.
+    const { probe: final } = await playFullMatch(ctx, host.session.roomCode, sessions);
     assert.equal(final.match?.status, 'finished');
-    assertHandsHealthy(ctx, host.session.roomCode, sessions, 3);
-
-    // Reconnecting late in a recycled deck still restores a healthy hand.
-    ctx.roomService.disconnectBySocket(s2.sessionToken, host.session.roomCode);
-    const re = ctx.roomService.reconnectRoom(host.session.roomCode, s2.sessionToken);
-    const rev = ctx.matchService.forPlayer(host.session.roomCode, re.session.sessionToken, true);
-    const ids = rev.hand.map((c) => c.id);
-    assert.equal(new Set(ids).size, ids.length);
   } finally {
-    cleanup(ctx);
+    await cleanup(ctx);
   }
 });
 
-test('impossible configs are rejected before starting (no partial state)', () => {
-  const ctx = setup();
+test('impossible configs are rejected before starting (no partial state)', async () => {
+  const ctx = await setup();
   try {
-    // 10 players x handSize 12 needs 120 unique answers; no mode deck has that many.
+    // No units at all: the mode cannot start.
     const names = ['Ana', 'Beto', 'Carla', 'Dani', 'Elena', 'Fran', 'Gina', 'Hugo', 'Irene', 'Joel'];
-    const host = ctx.roomService.createRoom(names[0]!, { rounds: 2, handSize: 12 });
-    for (const name of names.slice(1)) ctx.roomService.joinRoom(host.session.roomCode, name);
-    assert.throws(
-      () => ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken),
-      /insuficientes para 10 jugadores con mano de 12 \(necesitas 120\)/,
+    const host = await ctx.roomService.createRoom(names[0]!, { rounds: 2 });
+    for (const name of names.slice(1)) await ctx.roomService.joinRoom(host.session.roomCode, name);
+    await assert.rejects(
+      async () => await ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken),
+      /No hay unidades publicadas para el modo familiar/,
     );
     // Nothing was persisted: no match row, room still waiting.
-    const view = ctx.matchService.forPlayer(host.session.roomCode, host.session.playerId);
+    const view = await ctx.matchService.forPlayer(host.session.roomCode, host.session.playerId);
     assert.equal(view.match, null);
-    assert.equal(ctx.roomService.getRoomStateByCode(host.session.roomCode).status, 'waiting');
+    assert.equal((await ctx.roomService.getRoomStateByCode(host.session.roomCode)).status, 'waiting');
 
-    // More rounds than questions is also rejected upfront.
-    const host2 = ctx.roomService.createRoom('Zed', { rounds: 30, handSize: 3 });
-    ctx.roomService.joinRoom(host2.session.roomCode, 'Yol');
-    ctx.roomService.joinRoom(host2.session.roomCode, 'Xan');
-    assert.throws(
-      () => ctx.matchService.startMatch(host2.session.roomCode, host2.session.sessionToken),
-      /insuficientes para 30 rondas/,
+    // Fewer units than rounds is also rejected upfront.
+    await publishUnits(ctx.studioStore, ctx.matchService, { count: 2, prefix: 'few' });
+    const host2 = await ctx.roomService.createRoom('Zed', { rounds: 3 });
+    await ctx.roomService.joinRoom(host2.session.roomCode, 'Yol');
+    await ctx.roomService.joinRoom(host2.session.roomCode, 'Xan');
+    await assert.rejects(
+      async () => await ctx.matchService.startMatch(host2.session.roomCode, host2.session.sessionToken),
+      /insuficientes para 3 rondas/,
     );
   } finally {
-    cleanup(ctx);
+    await cleanup(ctx);
   }
 });
 
-test('deck info reports playable sizes per mode', () => {
-  const ctx = setup();
+test('deck info reports published units and nested answers per mode', async () => {
+  const ctx = await setup();
   try {
+    assert.deepEqual(ctx.matchService.getDeckInfo(), [
+      { mode: 'familiar', questions: 0, answers: 0 },
+      { mode: 'adult', questions: 0, answers: 0 },
+      { mode: 'chaos', questions: 0, answers: 0 },
+    ]);
+    await publishUnits(ctx.studioStore, ctx.matchService, { mode: 'familiar', count: 3, answersPerUnit: 6, prefix: 'di-f' });
+    await publishUnits(ctx.studioStore, ctx.matchService, { mode: 'chaos', count: 2, answersPerUnit: 5, prefix: 'di-c' });
     const info = ctx.matchService.getDeckInfo();
     const byMode = new Map(info.map((d) => [d.mode, d]));
-    assert.ok((byMode.get('familiar')?.answers ?? 0) >= 70);
-    assert.ok((byMode.get('adult')?.answers ?? 0) >= 70);
-    assert.ok((byMode.get('chaos')?.answers ?? 0) >= 70);
-    assert.ok((byMode.get('familiar')?.questions ?? 0) >= 10);
+    assert.deepEqual(byMode.get('familiar'), { mode: 'familiar', questions: 3, answers: 18 });
+    assert.deepEqual(byMode.get('chaos'), { mode: 'chaos', questions: 2, answers: 10 });
+    assert.deepEqual(byMode.get('adult'), { mode: 'adult', questions: 0, answers: 0 });
     const only = ctx.matchService.getDeckInfo('chaos');
     assert.deepEqual(only.map((d) => d.mode), ['chaos']);
   } finally {
-    cleanup(ctx);
+    await cleanup(ctx);
   }
 });
 
-test('1 player cannot start a match (clear rejection, nothing persisted)', () => {
-  const ctx = setup();
+test('1 player cannot start a match (clear rejection, nothing persisted)', async () => {
+  const ctx = await setup();
   try {
-    const host = ctx.roomService.createRoom('Ana', { rounds: 2, handSize: 3 });
-    assert.throws(
-      () => ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken),
+    const host = await ctx.roomService.createRoom('Ana', { rounds: 2 });
+    await assert.rejects(
+      async () => await ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken),
       /al menos 2 jugadores conectados/,
     );
-    const view = ctx.matchService.forPlayer(host.session.roomCode, host.session.playerId);
+    const view = await ctx.matchService.forPlayer(host.session.roomCode, host.session.playerId);
     assert.equal(view.match, null);
-    assert.equal(ctx.roomService.getRoomStateByCode(host.session.roomCode).status, 'waiting');
+    assert.equal((await ctx.roomService.getRoomStateByCode(host.session.roomCode)).status, 'waiting');
   } finally {
-    cleanup(ctx);
+    await cleanup(ctx);
   }
 });
 
-test('2 players play a full match: no self-votes, scores add up, match finishes', () => {
-  const ctx = setup();
+test('2 players play a full match: self-votes allowed, scores add up, match finishes', async () => {
+  const ctx = await setup();
   try {
-    const host = ctx.roomService.createRoom('Ana', { rounds: 2, handSize: 3 });
-    const other = ctx.roomService.joinRoom(host.session.roomCode, 'Beto');
+    await publishUnits(ctx.studioStore, ctx.matchService, { count: 2, prefix: 'two' });
+    const host = await ctx.roomService.createRoom('Ana', { rounds: 2 });
+    const other = await ctx.roomService.joinRoom(host.session.roomCode, 'Beto');
     const sessions = [host.session, other.session];
-    ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
+    await ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
 
-    // Round 1: anonymous reveal, then exactly one self-vote rejection in total:
-    // whoever owns the first revealed answer hits it; the other player votes
-    // successfully on the first try.
-    const fmt = () => ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true)
-      .match!.round!.question.responseFormat;
-    const submitFor = (s: { sessionToken: string }) => {
-      if (fmt() === 'free_text') {
-        ctx.matchService.submitAnswer(host.session.roomCode, s.sessionToken, { kind: 'free_text', text: 'texto' });
-      } else {
-        const hand = ctx.matchService.forPlayer(host.session.roomCode, s.sessionToken, true).hand;
-        ctx.matchService.submitAnswer(host.session.roomCode, s.sessionToken, { kind: 'card', cardId: hand[0]!.id });
-      }
+    // Round 1: anonymous reveal. With 2 voters self-voting is allowed, so the
+    // first revealed answer always accepts every vote (no rejections at all).
+    const submitUnit = async (s: { sessionToken: string }, idx: number) => {
+      const v = await ctx.matchService.forPlayer(host.session.roomCode, s.sessionToken, true);
+      const offered = v.match!.round!.offeredAnswers;
+      await ctx.matchService.submitAnswer(host.session.roomCode, s.sessionToken, { kind: 'card', cardId: offered[idx % offered.length]!.id });
     };
-    submitFor(host.session);
-    submitFor(other.session);
-    let view = ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
+    await submitUnit(host.session, 0);
+    await submitUnit(other.session, 1);
+    let view = await ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
     assert.equal(view.match?.round?.phase, 'voting');
     assert.equal(view.match?.round?.revealedAnswers.length, 2);
 
@@ -319,7 +265,7 @@ test('2 players play a full match: no self-votes, scores add up, match finishes'
     for (const s of sessions) {
       for (const a of view.match!.round!.revealedAnswers) {
         try {
-          ctx.matchService.castVote(host.session.roomCode, s.sessionToken, a.anonymousId);
+          await ctx.matchService.castVote(host.session.roomCode, s.sessionToken, a.anonymousId);
           break;
         } catch (e: any) {
           assert.match(String(e?.message ?? e), /propia respuesta/);
@@ -327,8 +273,8 @@ test('2 players play a full match: no self-votes, scores add up, match finishes'
         }
       }
     }
-    assert.equal(selfRejections, 1);
-    view = ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
+    assert.equal(selfRejections, 0, 'con 2 votantes el autovoto está permitido');
+    view = await ctx.matchService.forPlayer(host.session.roomCode, host.session.sessionToken, true);
     assert.equal(view.match?.round?.phase, 'results');
     assert.deepEqual([...view.match!.round!.votedPlayerIds].sort(), [host.session.playerId, other.session.playerId].sort());
     const result = view.match!.round!.result!;
@@ -341,33 +287,32 @@ test('2 players play a full match: no self-votes, scores add up, match finishes'
     );
 
     // Finish the match and check coherence.
-    const final = playFullMatch(ctx, host.session.roomCode, sessions);
+    const { probe: final } = await playFullMatch(ctx, host.session.roomCode, sessions);
     assert.equal(final.match?.status, 'finished');
     const totalScores = Object.values(final.match!.scoresByPlayerId).reduce((a, b) => a + b, 0);
     assert.ok(totalScores >= 3, 'some points were awarded over the match');
     assert.deepEqual(
-      Object.keys(ctx.matchService.getPublicMatch(final.match!.roomId)!.scoresByPlayerId).sort(),
+      Object.keys((await ctx.matchService.getPublicMatch(final.match!.roomId))!.scoresByPlayerId).sort(),
       Object.keys(final.match!.scoresByPlayerId).sort(),
     );
-    assertHandsHealthy(ctx, host.session.roomCode, sessions, 3);
   } finally {
-    cleanup(ctx);
+    await cleanup(ctx);
   }
 });
 
-test('3 players keep the existing behavior (short game finishes)', () => {
-  const ctx = setup();
+test('3 players keep the existing behavior (short game finishes)', async () => {
+  const ctx = await setup();
   try {
-    const host = ctx.roomService.createRoom('Ana', { rounds: 2, handSize: 3 });
-    const s2 = ctx.roomService.joinRoom(host.session.roomCode, 'Beto').session;
-    const s3 = ctx.roomService.joinRoom(host.session.roomCode, 'Carla').session;
+    await publishUnits(ctx.studioStore, ctx.matchService, { count: 2, prefix: 'three' });
+    const host = await ctx.roomService.createRoom('Ana', { rounds: 2 });
+    const s2 = (await ctx.roomService.joinRoom(host.session.roomCode, 'Beto')).session;
+    const s3 = (await ctx.roomService.joinRoom(host.session.roomCode, 'Carla')).session;
     const sessions = [host.session, s2, s3];
-    ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
-    const final = playFullMatch(ctx, host.session.roomCode, sessions);
+    await ctx.matchService.startMatch(host.session.roomCode, host.session.sessionToken);
+    const { probe: final } = await playFullMatch(ctx, host.session.roomCode, sessions);
     assert.equal(final.match?.status, 'finished');
-    assert.equal(ctx.roomService.getRoomStateByCode(host.session.roomCode).status, 'finished');
-    assertHandsHealthy(ctx, host.session.roomCode, sessions, 3);
+    assert.equal((await ctx.roomService.getRoomStateByCode(host.session.roomCode)).status, 'finished');
   } finally {
-    cleanup(ctx);
+    await cleanup(ctx);
   }
 });

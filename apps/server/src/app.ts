@@ -3,8 +3,11 @@ import cors from '@fastify/cors';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import type { ServerConfig } from './config.js';
-import { openDatabase } from './db/sqlite.js';
+import { connectMongo, type MongoConnection } from './db/mongo.js';
+import { MongoGameStore, MongoStudioStore } from './db/store.js';
 import { healthRoutes } from './routes/health.js';
+import { adminRoutes } from './routes/admin.js';
+import { StudioService } from './services/studio-service.js';
 import { wsPlugin } from './ws/ws-plugin.js';
 import { RoomService } from './services/room-service.js';
 import { MatchService } from './services/match-service.js';
@@ -12,6 +15,9 @@ import { RoomHub } from './ws/room-hub.js';
 
 function resolveContentPacksDir(): string {
   // apps/server/src|dist -> repo root -> packages/content/packs
+  // Solo lo usa el seed de apoyo a tests (BDs aisladas). El motor de
+  // partidas y el arranque de producción ya no los leen: su única
+  // fuente es MongoDB (ver setPublishedCards).
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, '..', '..', '..', 'packages', 'content', 'packs');
 }
@@ -21,59 +27,93 @@ export async function buildApp(config: ServerConfig) {
     logger: { level: config.logLevel },
   });
 
-  const sqlite = openDatabase(config.databasePath);
-  const roomService = new RoomService(sqlite.db, config.reconnectGraceMs);
+  // Única base de datos: MongoDB (Atlas). Sin URI válida no se arranca.
+  const mongo: MongoConnection = await connectMongo(config.mongodbUri, config.mongodbDb);
+  const gameStore = new MongoGameStore(mongo.db);
+  const studioStore = new MongoStudioStore(mongo.db);
+  const roomService = new RoomService(gameStore, config.reconnectGraceMs);
 
   // Startup reconciliation: clean up expired/disconnected sessions from previous runs.
-  const reconciled = roomService.reconcileOnStartup();
+  const reconciled = await roomService.reconcileOnStartup();
   if (reconciled.length > 0) {
     app.log.info({ count: reconciled.length }, 'reconciled expired sessions on startup');
   }
 
   const roomHub = new RoomHub(roomService, config.reconnectGraceMs);
 
-  // Server-authoritative match loop (content packs validated at startup).
-  const matchService = new MatchService(sqlite.db, MatchService.loadPacksFromDir(resolveContentPacksDir()));
+  // Server-authoritative match loop. Decks come exclusively from MongoDB
+  // published cards (Content Studio); no JSON fallback at runtime.
+  const matchService = new MatchService(gameStore, []);
   roomHub.setMatchService(matchService);
-  matchService.onChange = (roomCode: string) => roomHub.broadcastMatch(roomCode);
+  matchService.onChange = (roomCode: string) => { void roomHub.broadcastMatch(roomCode); };
 
   // Resume in-progress matches after a restart (deadlines re-armed from stored state).
   try {
-    const resumed = matchService.resumeAll();
+    const resumed = await matchService.resumeAll();
     if (resumed.length > 0) app.log.info({ count: resumed.length }, 'resumed in-progress matches');
-    for (const code of resumed) roomHub.broadcastMatch(code);
+    for (const code of resumed) void roomHub.broadcastMatch(code);
   } catch (err) {
     app.log.error({ err }, 'match resume failed');
   }
 
   const sweepTimer = setInterval(() => {
-    try {
-      const expired = roomService.reconcileExpiredSessions();
-      for (const item of expired) {
-        // No live socket is guaranteed to be in the room after restart; broadcast is best-effort.
-        roomHub.broadcastRoomEvent(item.roomCode, item.room, item.playerId);
+    void (async () => {
+      try {
+        const expired = await roomService.reconcileExpiredSessions();
+        for (const item of expired) {
+          // No live socket is guaranteed to be in the room after restart; broadcast is best-effort.
+          roomHub.broadcastRoomEvent(item.roomCode, item.room, item.playerId);
+        }
+      } catch (err) {
+        app.log.error({ err }, 'expiry sweep failed');
       }
-    } catch (err) {
-      app.log.error({ err }, 'expiry sweep failed');
-    }
+    })();
   }, config.expirySweepMs);
   // Do not keep the Node process alive only because of the sweeper.
   sweepTimer.unref?.();
 
-  await app.register(cors, { origin: true });
+  await app.register(cors, { origin: config.allowedOrigins });
   await app.register(wsPlugin(roomHub, {
     maxPayloadBytes: config.wsMaxPayloadBytes,
     allowedOrigins: config.allowedOrigins,
     allowNoOrigin: config.allowNoOrigin,
   }));
-  await app.register(healthRoutes(sqlite));
+  await app.register(healthRoutes(mongo));
+
+  // Content Studio: biblioteca editorial + propuestas.
+  // Sin file-seed en producción: MongoDB es la única fuente editorial.
+  // Los base-*.json son formato portable legado y nunca se leen en arranque:
+  // una base vacía permanece vacía y el contenido nuevo nace exclusivamente
+  // en Content Studio (crear borrador → aprobar → publicar).
+  const studioService = new StudioService(studioStore, resolveContentPacksDir());
+  // Única fuente del motor: publicadas de MongoDB. Sin fallback a JSON.
+  // Paginado como en admin reload: listCards topa en 200/500 por página y
+  // la biblioteca puede crecer por encima.
+  try {
+    const all: Array<{
+      id: string; kind: string; mode: string; text: string; response_format: string | null;
+      answers?: Array<{ id: string; text: string }>; allow_free_text?: boolean | null; is_unit?: boolean;
+    }> = [];
+    let offset = 0;
+    for (;;) {
+      const page = await studioService.listCards({ status: 'published', limit: 200, offset });
+      all.push(...page.cards);
+      offset += page.cards.length;
+      if (offset >= page.total || page.cards.length === 0) break;
+    }
+    matchService.setPublishedCards(all);
+    app.log.info({ count: all.length }, 'match decks loaded from published studio cards');
+  } catch (err) {
+    app.log.error({ err }, 'match decks could not load published cards; games cannot start until publish');
+  }
+  await app.register(adminRoutes({ studio: studioService, matchService, adminToken: config.adminToken }));
 
   app.addHook('onClose', async () => {
     clearInterval(sweepTimer);
     roomHub.close();
     matchService.close();
-    sqlite.close();
+    await mongo.close();
   });
 
-  return { app, sqlite, roomService, roomHub, matchService };
+  return { app, mongo, gameStore, studioStore, roomService, roomHub, matchService, studioService };
 }

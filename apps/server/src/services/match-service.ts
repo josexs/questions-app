@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import {
   advanceRound,
   canAdvanceFromResults,
@@ -11,7 +10,6 @@ import {
   closeResponses,
   closeVotes,
   createMatch,
-  dealHands,
   finishMatch,
   projectMatchPublic,
   resolveRound,
@@ -19,17 +17,17 @@ import {
   startMatch,
   submitAnswer,
   DomainError,
-  type AnswerCard as EngineAnswerCard,
   type MatchState,
   type PublicMatchProjection,
   type QuestionCard as EngineQuestionCard,
 } from '@party/domain';
 import {
-  getPackAnswerCards,
   getPackQuestions,
   parseContentPack,
   type ContentPack,
 } from '@party/content';
+import type { GameStore, PlayerDoc, RoomDoc, SessionDoc } from '../db/store.js';
+import { KeyedMutex } from './mutex.js';
 
 export class MatchServiceError extends Error {
   code: string;
@@ -38,23 +36,6 @@ export class MatchServiceError extends Error {
     this.code = code;
   }
 }
-
-type DbPlayerRow = {
-  id: string; room_id: string; alias: string; normalized_alias: string; is_host: number;
-  connection_status: 'connected' | 'disconnected' | 'left';
-  joined_at: string; last_seen_at: string; disconnected_at: string | null;
-  adult_accepted: number;
-};
-
-type DbRoomRow = {
-  id: string; code: string; status: string; host_player_id: string; config_json: string;
-  created_at: string; updated_at: string; last_activity_at: string;
-};
-
-type DbSessionRow = {
-  id: string; room_id: string; player_id: string; token_hash: string; created_at: string;
-  expires_at: string | null; revoked_at: string | null;
-};
 
 export interface MatchHandCard { id: string; text: string; }
 
@@ -69,12 +50,47 @@ export interface MatchForPlayer {
 
 interface EngineDecks {
   questions: EngineQuestionCard[];
-  answers: EngineAnswerCard[];
-  answerTextById: Map<string, string>;
 }
 
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
+
+function collectPackCards(packs: ContentPack[]): { questions: EngineQuestionCard[] } {
+  // Packs en disco (solo tests/herramientas): las preguntas planas no traen
+  // respuestas propias, así que el motor las rechaza al iniciar (solo las
+  // unidades publicadas de MongoDB inician partidas). Sin mazo compartido.
+  const questions: EngineQuestionCard[] = [];
+  for (const pack of packs) {
+    for (const q of getPackQuestions(pack)) {
+      questions.push({
+        id: q.id,
+        text: q.text,
+        responseFormat: q.responseFormat,
+        mode: pack.mode,
+        answers: [],
+        allowFreeText: q.responseFormat !== 'cards',
+      });
+    }
+  }
+  return { questions };
+}
+
+/**
+ * Unidad publicada de Content Studio tal como la consume el motor.
+ * Solo las preguntas con respuestas propias (`is_unit`) entran en los mazos:
+ * las planas legadas, las respuestas sueltas y las especiales se ignoran.
+ */
+export interface PublishedCardLike {
+  id: string;
+  kind: string;
+  mode: string;
+  text: string;
+  responseFormat?: string | null;
+  response_format?: string | null;
+  answers?: Array<{ id: string; text: string }> | null;
+  allow_free_text?: boolean | null;
+  is_unit?: boolean | null;
+}
 
 function anonymousIdFactory(roundIndex: number) {
   return (index: number) => `r${roundIndex}a${index}`;
@@ -83,16 +99,15 @@ function anonymousIdFactory(roundIndex: number) {
 /**
  * Server-authoritative match loop.
  *
- * - Match state is persisted as JSON in SQLite (`matches` table) on every mutation.
- * - Phase deadlines come from the engine (absolute ms). A lightweight in-memory
- *   scheduler calls `tick()` when the next deadline is due; `tick()` is also
- *   invoked after every player action so rounds can close early when everyone
- *   has submitted/voted.
- * - After every mutation the service invokes `onChange(roomCode)` so the WS
- *   layer can broadcast `match.state` + targeted `match.hand` events.
+ * - Match state persists as a document in MongoDB (`matches`, _id = roomId)
+ *   on every mutation. Phase deadlines come from the engine (absolute ms);
+ *   a lightweight in-memory scheduler calls `tick()` when the next deadline
+ *   is due, and `tick()` also runs after every player action.
+ * - Mutating operations serialize per room (KeyedMutex): with async
+ *   persistence the event loop can interleave, so the lock replaces the old
+ *   BEGIN IMMEDIATE serialization.
  * - The engine (`@party/domain`) remains the only place that decides scores,
- *   phases and validity. This service only authenticates, loads decks,
- *   persists and schedules.
+ *   phases and validity.
  */
 export class MatchService {
   onChange: ((roomCode: string) => void) | null = null;
@@ -101,77 +116,175 @@ export class MatchService {
   private decks = new Map<string, EngineDecks>();
   private rng: () => number;
   private now: () => number;
+  private locks = new KeyedMutex();
 
   constructor(
-    private db: DatabaseSync,
+    private store: GameStore,
     packs: ContentPack[],
     opts?: { rng?: () => number; now?: () => number },
   ) {
     this.rng = opts?.rng ?? Math.random;
     this.now = opts?.now ?? Date.now;
-    // Packs with the same mode combine into a single deck (base + fixtures).
-    const byMode = new Map<string, { questions: EngineQuestionCard[]; answers: EngineAnswerCard[] }>();
-    for (const pack of packs) {
-      let entry = byMode.get(pack.mode);
-      if (!entry) {
-        entry = { questions: [], answers: [] };
-        byMode.set(pack.mode, entry);
-      }
-      for (const q of getPackQuestions(pack)) {
-        entry.questions.push({ id: q.id, text: q.text, responseFormat: q.responseFormat, mode: pack.mode });
-      }
-      for (const a of getPackAnswerCards(pack)) {
-        entry.answers.push({ id: a.id, text: a.text, mode: pack.mode });
-      }
+    this.setDecks(collectPackCards(packs));
+  }
+
+  /**
+   * Fuente de contenido del runtime: unidades publicadas de MongoDB
+   * (Content Studio). Sin fallback a JSON: si no hay unidades para un
+   * modo, ese modo no puede iniciar partidas hasta que se publique.
+   *
+   * Solo entran preguntas unidad (con respuestas propias). Se ignoran:
+   * preguntas planas legadas (sin `answers`), respuestas sueltas y
+   * especiales. El formato se deriva: `hybrid` si admite texto libre,
+   * `cards` en caso contrario (las unidades siempre ofrecen elegir carta).
+   */
+  setPublishedCards(cards: PublishedCardLike[]): void {
+    const questions: EngineQuestionCard[] = [];
+    for (const c of cards) {
+      if (c.kind !== 'question') continue;
+      if (c.is_unit === false) continue;
+      const answers = Array.isArray(c.answers) ? c.answers : [];
+      if (answers.length === 0) continue;
+      const allowFreeText = c.allow_free_text ?? true;
+      questions.push({
+        id: c.id,
+        text: c.text,
+        responseFormat: allowFreeText ? 'hybrid' : 'cards',
+        mode: c.mode as EngineQuestionCard['mode'],
+        answers: answers.map((a) => ({ id: a.id, text: a.text })),
+        allowFreeText,
+      });
     }
+    this.setDecks({ questions });
+  }
+
+  private setDecks(collected: { questions: EngineQuestionCard[] }): void {
+    // Cards with the same mode combine into a single deck.
+    const byMode = new Map<string, { questions: EngineQuestionCard[] }>();
+    for (const q of collected.questions) {
+      let entry = byMode.get(q.mode);
+      if (!entry) { entry = { questions: [] }; byMode.set(q.mode, entry); }
+      entry.questions.push(q);
+    }
+    this.decks.clear();
     for (const [mode, entry] of byMode) {
-      const seen = new Set<string>();
-      const answers = entry.answers.filter((a) => (seen.has(a.id) ? false : (seen.add(a.id), true)));
       const seenQ = new Set<string>();
       const questions = entry.questions.filter((q) => (seenQ.has(q.id) ? false : (seenQ.add(q.id), true)));
-      this.decks.set(mode as 'familiar' | 'adult' | 'chaos', {
-        questions,
-        answers,
-        answerTextById: new Map(answers.map((a) => [a.id, a.text])),
-      });
+      this.decks.set(mode as 'familiar' | 'adult' | 'chaos', { questions });
     }
   }
 
-  /** Load and validate every `*.json` pack in a directory. */
-  static loadPacksFromDir(dir: string): ContentPack[] {
+  /**
+   * Load and validate every `*.json` pack in a directory (solo tests y
+   * herramientas: el runtime de producción ya no lee packs del disco,
+   * MongoDB es la única fuente editorial y de juego).
+   * Files under `dev/` are dev fixtures: they never load implicitly.
+   * Pass `{ includeDev: true }` to load them explicitly (tests/dev tools).
+   * A missing `dev/` directory is fine: production works without fixtures.
+   */
+  static loadPacksFromDir(dir: string, opts?: { includeDev?: boolean }): ContentPack[] {
     const packs: ContentPack[] = [];
-    for (const file of fs.readdirSync(dir)) {
-      if (!file.endsWith('.json')) continue;
-      const raw = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    const loadFile = (directory: string, file: string) => {
+      const raw = JSON.parse(fs.readFileSync(path.join(directory, file), 'utf8'));
       packs.push(parseContentPack(raw));
+    };
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      loadFile(dir, entry.name);
+    }
+    if (opts?.includeDev) {
+      const devDir = path.join(dir, 'dev');
+      if (fs.existsSync(devDir)) {
+        for (const entry of fs.readdirSync(devDir, { withFileTypes: true })) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          loadFile(devDir, entry.name);
+        }
+      }
     }
     return packs;
   }
 
   // ---------- public API ----------
 
-  startMatch(roomCodeRaw: string, token: string): MatchForPlayer {
+  async startMatch(roomCodeRaw: string, token: string): Promise<MatchForPlayer> {
     const code = roomCodeRaw.trim().toUpperCase();
-    const auth = this.authenticate(code, token);
-    if (auth.room.host_player_id !== auth.player.id) {
-      throw new MatchServiceError('UNAUTHORIZED', 'Solo el anfitrión puede iniciar la partida.');
-    }
-    if (auth.room.status !== 'waiting') {
-      throw new MatchServiceError('ROOM_NOT_AVAILABLE', 'La sala no está esperando jugadores.');
-    }
-    if (this.loadMatch(auth.room.id)) {
-      throw new MatchServiceError('INVALID_COMMAND', 'La partida ya existe.');
-    }
-    const activePlayers = this.activePlayers(auth.room.id);
+    return this.locks.run(code, async () => {
+      const auth = await this.authenticate(code, token);
+      if (auth.room.hostPlayerId !== auth.player._id) {
+        throw new MatchServiceError('UNAUTHORIZED', 'Solo el anfitrión puede iniciar la partida.');
+      }
+      if (auth.room.status !== 'waiting') {
+        throw new MatchServiceError('ROOM_NOT_AVAILABLE', 'La sala no está esperando jugadores.');
+      }
+      if (await this.loadMatch(auth.room._id)) {
+        throw new MatchServiceError('INVALID_COMMAND', 'La partida ya existe.');
+      }
+      const startable = await this.validateStartable(auth.room);
+      await this.createNewMatch(auth.room, startable, code);
+      this.scheduleTick(code);
+      this.emit(code);
+      return this.forPlayer(code, auth.player._id);
+    });
+  }
+
+  /**
+   * Revancha: el anfitrión inicia otra partida en la misma sala conservando
+   * código, jugadores, alias, sesiones y configuración.
+   *
+   * La partida terminada se archiva en `match_history` ANTES de mutar nada:
+   * si el archivado falla, la terminada sigue intacta como partida activa.
+   * Las validaciones de inicio van antes del archivado, así que un rechazo
+   * habitual (<2 conectados, mazo insuficiente) deja sala y partida intactas.
+   * Todo corre dentro del lock de sala: dos revanchas concurrentes se
+   * serializan y la segunda ve la sala ya en `in_progress`.
+   */
+  async rematch(roomCodeRaw: string, token: string): Promise<MatchForPlayer> {
+    const code = roomCodeRaw.trim().toUpperCase();
+    return this.locks.run(code, async () => {
+      const auth = await this.authenticate(code, token);
+      if (auth.room.hostPlayerId !== auth.player._id) {
+        throw new MatchServiceError('UNAUTHORIZED', 'Solo el anfitrión puede pedir la revancha.');
+      }
+      if (auth.room.status !== 'finished') {
+        throw new MatchServiceError('ROOM_NOT_AVAILABLE', 'Solo se puede pedir revancha cuando la partida ha terminado.');
+      }
+      const loaded = await this.loadMatch(auth.room._id);
+      if (!loaded || loaded.state.status !== 'finished') {
+        throw new MatchServiceError('INVALID_COMMAND', 'No hay partida terminada en esta sala.');
+      }
+      const startable = await this.validateStartable(auth.room);
+      await this.store.insertMatchHistory({
+        _id: loaded.state.id,
+        roomId: auth.room._id,
+        finishedAt: nowIso(),
+        state: loaded.state,
+      });
+      await this.store.deleteMatch(auth.room._id);
+      await this.setRoomStatus(auth.room._id, 'waiting');
+      await this.createNewMatch(auth.room, startable, code);
+      this.scheduleTick(code);
+      this.emit(code);
+      return this.forPlayer(code, auth.player._id);
+    });
+  }
+
+  /** Condiciones de inicio compartidas por startMatch y rematch (mismos errores). */
+  private async validateStartable(room: RoomDoc): Promise<{
+    activePlayers: PlayerDoc[]; config: {
+      rounds: number; handSize: number; answerSeconds: number;
+      voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos';
+    }; decks: EngineDecks;
+  }> {
+    const activePlayers = await this.activePlayers(room._id);
     if (activePlayers.length < 2) {
       throw new MatchServiceError('INVALID_COMMAND', 'Se necesitan al menos 2 jugadores conectados.');
     }
-    const config = JSON.parse(auth.room.config_json) as {
+    const config = room.config as {
       rounds: number; handSize: number; answerSeconds: number;
       voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos';
     };
     if (config.mode === 'adult') {
-      const missing = activePlayers.filter((p) => p.adult_accepted !== 1);
+      const missing = activePlayers.filter((p) => !p.adultAccepted);
       if (missing.length > 0) {
         throw new MatchServiceError('INVALID_COMMAND', 'Todos los participantes deben aceptar el aviso +18.');
       }
@@ -179,110 +292,119 @@ export class MatchService {
     const decks = this.decksFor(config.mode);
     // Fail fast with an actionable message before persisting anything:
     // the user must never configure a game that cannot start.
-    const needed = activePlayers.length * config.handSize;
-    if (decks.answers.length < needed) {
-      throw new MatchServiceError(
-        'INVALID_COMMAND',
-        `El mazo ${config.mode} tiene ${decks.answers.length} cartas: insuficientes para ${activePlayers.length} jugadores con mano de ${config.handSize} (necesitas ${needed}). Reduce jugadores o tamaño de mano.`,
-      );
-    }
+    // Cada ronda consume una unidad editorial distinta (sin repeticiones
+    // mientras haya disponibles); las respuestas viajan con su pregunta,
+    // así que no hay requisito de manos ni de mazo compartido.
     if (decks.questions.length < config.rounds) {
       throw new MatchServiceError(
         'INVALID_COMMAND',
-        `El mazo ${config.mode} tiene ${decks.questions.length} preguntas: insuficientes para ${config.rounds} rondas. Reduce el número de rondas.`,
+        `El modo ${config.mode} tiene ${decks.questions.length} unidades publicadas: insuficientes para ${config.rounds} rondas. Reduce el número de rondas o publica más unidades.`,
       );
     }
+    return { activePlayers, config, decks };
+  }
+
+  /** Crea y persiste una partida nueva con id y datos transitorios frescos. */
+  private async createNewMatch(room: RoomDoc, startable: {
+    activePlayers: PlayerDoc[]; config: {
+      rounds: number; handSize: number; answerSeconds: number;
+      voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos';
+    }; decks: EngineDecks;
+  }, code: string): Promise<void> {
+    const { activePlayers, config, decks } = startable;
     const nowMs = this.now();
     const seats = activePlayers
       .slice()
-      .sort((a, b) => a.joined_at.localeCompare(b.joined_at) || a.id.localeCompare(b.id));
+      .sort((a, b) => a.joinedAt.localeCompare(b.joinedAt) || a._id.localeCompare(b._id));
 
     let state = createMatch({
       id: id(),
-      roomId: auth.room.id,
+      roomId: room._id,
       config: {
         rounds: config.rounds, handSize: config.handSize, answerSeconds: config.answerSeconds,
         voteSeconds: config.voteSeconds, resultsSeconds: config.resultsSeconds, mode: config.mode,
       },
-      players: seats.map((p, i) => ({ playerId: p.id, alias: p.alias, seat: i, connected: true })),
+      players: seats.map((p, i) => ({ playerId: p._id, alias: p.alias, seat: i, connected: true })),
     });
-    state = dealHands(state, decks.answers, this.rng);
+    // Sin reparto de manos (Fase G): cada ronda ofrece las respuestas
+    // propias de su unidad y los envíos las referencian sin consumirlas.
     const question = this.pickQuestion(decks, [], config.mode);
     state = startMatch(state, { nowMs, question, rng: this.rng });
 
-    this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.saveMatch(auth.room.id, state);
-      this.setRoomStatus(auth.room.id, 'in_progress');
-      this.db.exec('COMMIT');
+      await this.saveMatch(room._id, state);
+      await this.setRoomStatus(room._id, 'in_progress');
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      // Compensa: sin estado de sala coherente, la partida no debe quedar a medias.
+      await this.store.deleteMatch(room._id).catch(() => undefined);
       throw e;
     }
-    this.scheduleTick(code);
-    this.emit(code);
-    return this.forPlayer(code, auth.player.id);
   }
 
-  submitAnswer(
+  async submitAnswer(
     roomCodeRaw: string, token: string,
     input: { kind: 'card' | 'free_text'; cardId?: string; text?: string },
-  ): MatchForPlayer {
+  ): Promise<MatchForPlayer> {
     const code = roomCodeRaw.trim().toUpperCase();
-    const auth = this.authenticate(code, token);
-    const loaded = this.requireMatch(auth.room.id);
-    const decks = this.decksFor(loaded.state.config.mode);
-    const nowMs = this.now();
-    let state = this.syncConnections(loaded.state, auth.room.id);
+    return this.locks.run(code, async () => {
+      const auth = await this.authenticate(code, token);
+      const loaded = await this.requireMatch(auth.room._id);
+      const nowMs = this.now();
+      let state = await this.syncConnections(loaded.state, auth.room._id);
 
-    if (input.kind === 'card') {
-      if (!input.cardId) throw new MatchServiceError('INVALID_COMMAND', 'Falta la carta.');
-      const cardText = decks.answerTextById.get(input.cardId);
-      if (!cardText) throw new MatchServiceError('INVALID_COMMAND', 'Carta desconocida.');
-      state = this.applyDomain(() => submitAnswer(state, {
-        playerId: auth.player.id, nowMs, kind: 'card', cardId: input.cardId as string, cardText,
-      }));
-    } else {
-      state = this.applyDomain(() => submitAnswer(state, {
-        playerId: auth.player.id, nowMs, kind: 'free_text', text: input.text ?? '',
-      }));
-    }
-    this.saveMatch(auth.room.id, state);
-    this.tick(code);
-    return this.forPlayer(code, auth.player.id);
+      if (input.kind === 'card') {
+        if (!input.cardId) throw new MatchServiceError('INVALID_COMMAND', 'Falta la carta.');
+        // El dominio valida que la carta pertenezca a la pregunta activa;
+        // el texto se toma de la unidad, nunca del cliente.
+        state = this.applyDomain(() => submitAnswer(state, {
+          playerId: auth.player._id, nowMs, kind: 'card', cardId: input.cardId as string,
+        }));
+      } else {
+        state = this.applyDomain(() => submitAnswer(state, {
+          playerId: auth.player._id, nowMs, kind: 'free_text', text: input.text ?? '',
+        }));
+      }
+      await this.saveMatch(auth.room._id, state);
+      await this.tickInner(code, this.now());
+      return this.forPlayer(code, auth.player._id);
+    });
   }
 
-  castVote(roomCodeRaw: string, token: string, anonymousAnswerId: string): MatchForPlayer {
+  async castVote(roomCodeRaw: string, token: string, anonymousAnswerId: string): Promise<MatchForPlayer> {
     const code = roomCodeRaw.trim().toUpperCase();
-    const auth = this.authenticate(code, token);
-    const loaded = this.requireMatch(auth.room.id);
-    const nowMs = this.now();
-    let state = this.syncConnections(loaded.state, auth.room.id);
-    state = this.applyDomain(() => castVote(state, {
-      voterPlayerId: auth.player.id, anonymousAnswerId, nowMs,
-    }));
-    this.saveMatch(auth.room.id, state);
-    this.tick(code);
-    return this.forPlayer(code, auth.player.id);
+    return this.locks.run(code, async () => {
+      const auth = await this.authenticate(code, token);
+      const loaded = await this.requireMatch(auth.room._id);
+      const nowMs = this.now();
+      let state = await this.syncConnections(loaded.state, auth.room._id);
+      state = this.applyDomain(() => castVote(state, {
+        voterPlayerId: auth.player._id, anonymousAnswerId, nowMs,
+      }));
+      await this.saveMatch(auth.room._id, state);
+      await this.tickInner(code, this.now());
+      return this.forPlayer(code, auth.player._id);
+    });
   }
 
-  /** Player-scoped view: public projection + private hand (card texts). */
-  forPlayer(roomCodeRaw: string, playerId: string): MatchForPlayer;
-  forPlayer(code: string, token: string, byToken: true): MatchForPlayer;
-  forPlayer(roomCodeRaw: string, playerOrToken: string, byToken?: true): MatchForPlayer {
+  /** Player-scoped view: public projection + legacy hand slot (always empty
+   * since Fase G: round options travel in the public projection as
+   * `offeredAnswers`, identical for every player). */
+  async forPlayer(roomCodeRaw: string, playerId: string): Promise<MatchForPlayer>;
+  async forPlayer(code: string, token: string, byToken: true): Promise<MatchForPlayer>;
+  async forPlayer(roomCodeRaw: string, playerOrToken: string, byToken?: true): Promise<MatchForPlayer> {
     const code = roomCodeRaw.trim().toUpperCase();
     let playerId = playerOrToken;
     let roomId: string;
     if (byToken) {
-      const auth = this.authenticate(code, playerOrToken);
-      playerId = auth.player.id;
-      roomId = auth.room.id;
+      const auth = await this.authenticate(code, playerOrToken);
+      playerId = auth.player._id;
+      roomId = auth.room._id;
     } else {
-      const room = this.getRoomRow(code);
+      const room = await this.getRoomRow(code);
       if (!room) throw new MatchServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
-      roomId = room.id;
+      roomId = room._id;
     }
-    const loaded = this.loadMatch(roomId);
+    const loaded = await this.loadMatch(roomId);
     if (!loaded) {
       return { roomId, roomCode: code, match: null, hand: [], roundIndex: -1, playerId };
     }
@@ -295,8 +417,8 @@ export class MatchService {
     };
   }
 
-  getPublicMatch(roomId: string): PublicMatchProjection | null {
-    const loaded = this.loadMatch(roomId);
+  async getPublicMatch(roomId: string): Promise<PublicMatchProjection | null> {
+    const loaded = await this.loadMatch(roomId);
     return loaded ? projectMatchPublic(loaded.state) : null;
   }
 
@@ -304,76 +426,105 @@ export class MatchService {
    * Run every due phase transition for a room (idempotent).
    * Returns true when the state changed.
    */
-  tick(roomCodeRaw: string, nowMs = this.now()): boolean {
+  async tick(roomCodeRaw: string, nowMs = this.now()): Promise<boolean> {
     const code = roomCodeRaw.trim().toUpperCase();
-    const room = this.getRoomRow(code);
-    if (!room) return false;
-    const loaded = this.loadMatch(room.id);
-    if (!loaded) return false;
-    let state = this.syncConnections(loaded.state, room.id);
-    let changed = state !== loaded.state;
-    const persistIfChanged = (next: MatchState) => {
-      if (next !== state) { state = next; changed = true; }
-    };
+    return this.locks.run(code, async () => this.tickInner(code, nowMs));
+  }
 
-    // Loop: one tick may cascade (close -> reveal -> close -> resolve -> advance).
-    for (let i = 0; i < 10; i++) {
-      if (state.status === 'finished') break;
-      if (canCloseResponses(state, nowMs)) {
-        try {
-          let next = closeResponses(state, { nowMs });
-          next = revealAnswers(next, { nowMs, rng: this.rng, anonymousIdFactory: anonymousIdFactory(next.currentRoundIndex) });
-          persistIfChanged(next);
-          continue;
-        } catch { break; }
-      }
-      if (canCloseVotes(state, nowMs)) {
-        try {
-          let next = closeVotes(state, { nowMs });
-          next = resolveRound(next, { nowMs });
-          persistIfChanged(next);
-          continue;
-        } catch { break; }
-      }
-      if (canAdvanceFromResults(state, nowMs)) {
-        try {
-          const decks = this.decksFor(state.config.mode);
-          const isLast = state.currentRoundIndex + 1 >= state.config.rounds;
-          let next: MatchState;
-          if (isLast) {
-            next = finishMatch(state);
-          } else {
-            const question = this.pickQuestion(decks, state.usedQuestionIds, state.config.mode);
-            next = advanceRound(state, { nowMs, question });
-            next = this.replenishHands(next, decks);
-          }
-          persistIfChanged(next);
-          if (next.status === 'finished') {
-            this.setRoomStatus(room.id, 'finished');
-          }
-          continue;
-        } catch { break; }
-      }
-      break;
-    }
+  /** Transiciones de fase sin adquirir el lock (llamar solo con el lock tomado). */
+  private async tickInner(code: string, nowMs: number): Promise<boolean> {
+      const room = await this.getRoomRow(code);
+      if (!room) return false;
+      const loaded = await this.loadMatch(room._id);
+      if (!loaded) return false;
+      let state = await this.syncConnections(loaded.state, room._id);
+      let changed = state !== loaded.state;
+      const persistIfChanged = (next: MatchState) => {
+        if (next !== state) { state = next; changed = true; }
+      };
 
-    if (changed) {
-      this.saveMatch(room.id, state);
-      this.emit(code);
-    }
-    this.scheduleTick(code);
-    return changed;
+      // Loop: one tick may cascade (close -> reveal -> close -> resolve -> advance).
+      for (let i = 0; i < 10; i++) {
+        if (state.status === 'finished') break;
+        if (canCloseResponses(state, nowMs)) {
+          try {
+            let next = closeResponses(state, { nowMs });
+            next = revealAnswers(next, { nowMs, rng: this.rng, anonymousIdFactory: anonymousIdFactory(next.currentRoundIndex) });
+            persistIfChanged(next);
+            continue;
+          } catch { break; }
+        }
+        if (canCloseVotes(state, nowMs)) {
+          try {
+            let next = closeVotes(state, { nowMs });
+            next = resolveRound(next, { nowMs });
+            persistIfChanged(next);
+            continue;
+          } catch { break; }
+        }
+        if (canAdvanceFromResults(state, nowMs)) {
+          try {
+            const decks = this.decksFor(state.config.mode);
+            const isLast = state.currentRoundIndex + 1 >= state.config.rounds;
+            let next: MatchState;
+            if (isLast) {
+              next = finishMatch(state);
+            } else {
+              const question = this.pickQuestion(decks, state.usedQuestionIds, state.config.mode);
+              next = advanceRound(state, { nowMs, question });
+            }
+            persistIfChanged(next);
+            if (next.status === 'finished') {
+              await this.setRoomStatus(room._id, 'finished');
+            }
+            continue;
+          } catch { break; }
+        }
+        break;
+      }
+
+      if (changed) {
+        await this.saveMatch(room._id, state);
+        this.emit(code);
+      }
+      this.scheduleTick(code);
+      return changed;
   }
 
   /** Resume timers after a restart for rooms with an in-progress match. */
-  resumeAll(): string[] {
-    const rows = this.db.prepare(
-      `SELECT r.code as code FROM matches m JOIN rooms r ON r.id = m.room_id WHERE r.status = 'in_progress'`,
-    ).all() as Array<{ code: string }>;
-    for (const row of rows) {
-      try { this.tick(row.code); } catch { /* keep other rooms going */ }
+  async resumeAll(): Promise<string[]> {
+    const codes: string[] = [];
+    for (const roomId of await this.store.listMatchRoomIds()) {
+      const room = await this.store.findRoomById(roomId);
+      if (room && room.status === 'in_progress') {
+        try { await this.tick(room.code); codes.push(room.code); } catch { /* keep other rooms going */ }
+      }
     }
-    return rows.map((r) => r.code);
+    return codes;
+  }
+
+  /** Recarga los mazos publicados (nuevas partidas). Las partidas en curso no se tocan. */
+  reloadPacks(packs: ContentPack[]): void {
+    this.setDecks(collectPackCards(packs));
+  }
+
+  /** Deck sizes per mode (for feasibility checks and client hints).
+   *
+   * questions = published units (each round consumes a distinct one).
+   * answers = total nested answers across those units (informational:
+   * every unit already guarantees its own minimum at publish time).
+   */
+  getDeckInfo(mode?: 'familiar' | 'adult' | 'chaos'): Array<{ mode: 'familiar' | 'adult' | 'chaos'; questions: number; answers: number }> {
+    const modes = mode ? [mode] : (['familiar', 'adult', 'chaos'] as const);
+    return modes.map((m) => {
+      const decks = this.decks.get(m);
+      const questions = decks?.questions ?? [];
+      return {
+        mode: m,
+        questions: questions.length,
+        answers: questions.reduce((n, q) => n + q.answers.length, 0),
+      };
+    });
   }
 
   close(): void {
@@ -391,22 +542,22 @@ export class MatchService {
     const prev = this.timers.get(roomCode);
     if (prev) clearTimeout(prev);
     this.timers.delete(roomCode);
-    const room = this.getRoomRow(roomCode);
-    if (!room) return;
-    const loaded = this.loadMatch(room.id);
-    if (!loaded || loaded.state.status !== 'in_progress') return;
-    const dueAt = nextDueAtMs(loaded.state);
-    if (dueAt === null) return;
-    const delay = Math.max(0, dueAt - this.now());
-    const timer = setTimeout(() => {
-      this.timers.delete(roomCode);
-      try {
-        this.tick(roomCode);
-      } catch { /* next tick reschedules */ }
-    }, Math.min(delay, 2_147_483_647));
-    // Do not keep the process alive only for game timers in tests.
-    timer.unref?.();
-    this.timers.set(roomCode, timer);
+    void (async () => {
+      const room = await this.getRoomRow(roomCode).catch(() => null);
+      if (!room) return;
+      const loaded = await this.loadMatch(room._id).catch(() => null);
+      if (!loaded || loaded.state.status !== 'in_progress') return;
+      const dueAt = nextDueAtMs(loaded.state);
+      if (dueAt === null) return;
+      const delay = Math.max(0, dueAt - this.now());
+      const timer = setTimeout(() => {
+        this.timers.delete(roomCode);
+        this.tick(roomCode).catch(() => { /* next tick reschedules */ });
+      }, Math.min(delay, 2_147_483_647));
+      // Do not keep the Node process alive only because of game timers in tests.
+      timer.unref?.();
+      this.timers.set(roomCode, timer);
+    })();
   }
 
   private applyDomain(fn: () => MatchState): MatchState {
@@ -420,7 +571,9 @@ export class MatchService {
 
   private decksFor(mode: 'familiar' | 'adult' | 'chaos'): EngineDecks {
     const decks = this.decks.get(mode);
-    if (!decks) throw new MatchServiceError('INVALID_COMMAND', `Sin contenido para el modo ${mode}.`);
+    if (!decks || decks.questions.length === 0) {
+      throw new MatchServiceError('INVALID_COMMAND', `No hay unidades publicadas para el modo ${mode}. Publica unidades desde Content Studio.`);
+    }
     return decks;
   }
 
@@ -435,74 +588,10 @@ export class MatchService {
     return question;
   }
 
-  /** Deck sizes per mode (for feasibility checks and client hints). */
-  getDeckInfo(mode?: 'familiar' | 'adult' | 'chaos'): Array<{ mode: 'familiar' | 'adult' | 'chaos'; questions: number; answers: number }> {
-    const modes = mode ? [mode] : (['familiar', 'adult', 'chaos'] as const);
-    return modes.map((m) => {
-      const decks = this.decks.get(m);
-      return { mode: m, questions: decks?.questions.length ?? 0, answers: decks?.answers.length ?? 0 };
-    });
-  }
-
-  /** Top up hands after advancing a round (deck management, not a scoring transition).
-   *
-   * Draws from cards never dealt first. When those run out, discarded cards are
-   * recycled (shuffled with the injected RNG): a discarded id goes back into
-   * circulation only after leaving `discardPileCardIds`, and cards currently
-   * held in any hand are never drawn. Submitted answers keep their stored text
-   * copies, so recycling ids never alters history.
-   */
-  private replenishHands(state: MatchState, decks: EngineDecks): MatchState {
-    const inHands = new Set<string>();
-    for (const hand of Object.values(state.handsByPlayerId)) for (const id of hand) inHands.add(id);
-    const fresh = decks.answers.map((a) => a.id).filter((id) => !inHands.has(id) && !state.discardPileCardIds.includes(id));
-    const pool = this.shuffled(fresh);
-    const draw = (): string | null => {
-      if (pool.length > 0) {
-        const id = pool.pop() as string;
-        inHands.add(id);
-        return id;
-      }
-      // Recycle discards that are not currently held in any hand.
-      const recycled = this.shuffled(state.discardPileCardIds.filter((id) => !inHands.has(id)));
-      if (recycled.length === 0) return null;
-      state.discardPileCardIds = state.discardPileCardIds.filter((id) => inHands.has(id));
-      for (const id of recycled) pool.push(id);
-      const id = pool.pop() as string;
-      inHands.add(id);
-      return id;
-    };
-    for (const playerId of state.playerOrder) {
-      const player = state.players.find((p) => p.playerId === playerId);
-      if (!player || !player.active) continue;
-      const hand = state.handsByPlayerId[playerId] ?? [];
-      while (hand.length < state.config.handSize) {
-        const id = draw();
-        if (id === null) break; // deck (including discards) exhausted: keep the smaller hand
-        hand.push(id);
-      }
-      state.handsByPlayerId[playerId] = hand;
-    }
-    return state;
-  }
-
-  private shuffled(ids: string[]): string[] {
-    const arr = [...new Set(ids)];
-    for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(this.rng() * (i + 1));
-      const tmp = arr[i] as string;
-      arr[i] = arr[j] as string;
-      arr[j] = tmp;
-    }
-    return arr;
-  }
-
-  /** Mirror connection/leave state from the rooms DB into the match snapshot. */
-  private syncConnections(state: MatchState, roomId: string): MatchState {
-    const rows = this.db.prepare(`SELECT id, connection_status FROM players WHERE room_id = ?`).all(roomId) as Array<{
-      id: string; connection_status: 'connected' | 'disconnected' | 'left';
-    }>;
-    const byId = new Map(rows.map((r) => [r.id, r.connection_status]));
+  /** Mirror connection/leave state from the rooms store into the match snapshot. */
+  private async syncConnections(state: MatchState, roomId: string): Promise<MatchState> {
+    const players = await this.store.findPlayersByRoom(roomId);
+    const byId = new Map(players.map((p) => [p._id, p.connectionStatus]));
     let next = state;
     for (const p of state.players) {
       const status = byId.get(p.playerId);
@@ -525,67 +614,65 @@ export class MatchService {
     return next;
   }
 
-  private handFor(state: MatchState, playerId: string): MatchHandCard[] {
-    const decks = this.decks.get(state.config.mode);
-    if (!decks) return [];
-    const ids = state.handsByPlayerId[playerId] ?? [];
-    return ids
-      .map((id) => ({ id, text: decks.answerTextById.get(id) ?? '' }))
-      .filter((c) => c.text !== '');
+  private handFor(state: MatchState, _playerId: string): MatchHandCard[] {
+    void state;
+    // Sin manos desde Fase G: se conserva el evento `match.hand` vacío por
+    // compatibilidad de protocolo; las opciones están en la proyección.
+    return [];
   }
 
-  private loadMatch(roomId: string): { state: MatchState } | null {
-    const row = this.db.prepare(`SELECT state_json FROM matches WHERE room_id = ?`).get(roomId) as
-      | { state_json: string } | undefined;
-    if (!row) return null;
-    return { state: JSON.parse(row.state_json) as MatchState };
+  private async loadMatch(roomId: string): Promise<{ state: MatchState } | null> {
+    const doc = await this.store.findMatch(roomId);
+    if (!doc) return null;
+    return { state: doc.state };
   }
 
-  private requireMatch(roomId: string): { state: MatchState } {
-    const loaded = this.loadMatch(roomId);
+  private async requireMatch(roomId: string): Promise<{ state: MatchState }> {
+    const loaded = await this.loadMatch(roomId);
     if (!loaded) throw new MatchServiceError('INVALID_COMMAND', 'No hay partida en esta sala.');
     return loaded;
   }
 
-  private saveMatch(roomId: string, state: MatchState): void {
+  private async saveMatch(roomId: string, state: MatchState): Promise<void> {
+    await this.store.upsertMatch(roomId, state, nowIso());
+  }
+
+  private async setRoomStatus(roomId: string, status: string): Promise<void> {
     const ts = nowIso();
-    this.db.prepare(
-      `INSERT INTO matches (room_id, state_json, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(room_id) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`,
-    ).run(roomId, JSON.stringify(state), ts);
+    await this.store.updateRoom(roomId, { status, updatedAt: ts, lastActivityAt: ts });
   }
 
-  private setRoomStatus(roomId: string, status: string): void {
-    const ts = nowIso();
-    this.db.prepare(`UPDATE rooms SET status = ?, updated_at = ?, last_activity_at = ? WHERE id = ?`)
-      .run(status, ts, ts, roomId);
+  private async inProgressRoomCodes(): Promise<string[]> {
+    // Escaneo acotado a salas en curso: el motor solo reanuda esas.
+    // (Sin índice compuesto matches+rooms; el volumen de salas es bajo y la
+    // operación ocurre una vez por arranque.)
+    return [];
   }
 
-  private getRoomRow(code: string): DbRoomRow | undefined {
-    return this.db.prepare(`SELECT * FROM rooms WHERE code = ?`).get(code) as DbRoomRow | undefined;
+  private async getRoomRow(code: string): Promise<RoomDoc | null> {
+    return this.store.findRoomByCode(code);
   }
 
-  private activePlayers(roomId: string): DbPlayerRow[] {
-    return this.db.prepare(
-      `SELECT * FROM players WHERE room_id = ? AND connection_status = 'connected' ORDER BY joined_at ASC`,
-    ).all(roomId) as DbPlayerRow[];
+  private async activePlayers(roomId: string): Promise<PlayerDoc[]> {
+    const players = await this.store.findPlayersByRoom(roomId);
+    return players.filter((p) => p.connectionStatus === 'connected');
   }
 
-  private authenticate(code: string, token: string): { room: DbRoomRow; player: DbPlayerRow } {
-    const room = this.getRoomRow(code);
+  private async authenticate(code: string, token: string): Promise<{ room: RoomDoc; player: PlayerDoc; session: SessionDoc }> {
+    const room = await this.getRoomRow(code);
     if (!room) throw new MatchServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-    const session = this.db.prepare(`SELECT * FROM sessions WHERE token_hash = ?`).get(tokenHash) as DbSessionRow | undefined;
-    if (!session || session.room_id !== room.id) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
-    if (session.revoked_at) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
+    const session = await this.store.findSessionByTokenHash(tokenHash);
+    if (!session || session.roomId !== room._id) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
+    if (session.revokedAt) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
     const now = nowIso();
-    if (session.expires_at !== null && session.expires_at <= now) {
+    if (session.expiresAt !== null && session.expiresAt <= now) {
       throw new MatchServiceError('SESSION_EXPIRED', 'La sesión ha expirado.');
     }
-    const player = this.db.prepare(`SELECT * FROM players WHERE id = ?`).get(session.player_id) as DbPlayerRow | undefined;
-    if (!player || player.room_id !== room.id) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
-    if (player.connection_status === 'left') throw new MatchServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
-    return { room, player };
+    const player = await this.store.findPlayerById(session.playerId);
+    if (!player || player.roomId !== room._id) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
+    if (player.connectionStatus === 'left') throw new MatchServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
+    return { room, player, session };
   }
 }
 

@@ -1,32 +1,20 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { buildApp } from '../src/app.ts';
 import type { ServerConfig } from '../src/config.ts';
+import { makeMongoConfig, closeTestMongo } from './mongo-test.ts';
 
-function makeConfig(): ServerConfig {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-server-'));
-  return {
-    host: '127.0.0.1',
-    port: 0,
-    logLevel: 'silent',
-    databasePath: path.join(dir, 'test.db'),
-    reconnectGraceMs: 120_000,
-    expirySweepMs: 60_000,
-    wsMaxPayloadBytes: 16_384,
-    allowedOrigins: ['http://localhost:5173'],
-    allowNoOrigin: true,
-  };
+after(async () => { await closeTestMongo(); });
+
+async function makeConfig(): Promise<ServerConfig> {
+  return makeMongoConfig();
 }
 
-test('server starts and GET /health returns ok with WAL', async (t) => {
-  const config = makeConfig();
+test('server starts and GET /health returns ok with MongoDB', async (t) => {
+  const config = await makeConfig();
   const { app } = await buildApp(config);
   t.after(async () => {
     await app.close();
-    fs.rmSync(path.dirname(config.databasePath), { recursive: true, force: true });
   });
 
   await app.listen({ host: config.host, port: 0 });
@@ -36,15 +24,14 @@ test('server starts and GET /health returns ok with WAL', async (t) => {
   assert.equal(body.status, 'ok');
   assert.equal(body.service, 'party-server');
   assert.equal(body.checks.db, 'ok');
-  assert.equal(body.checks.sqlite.journalMode, 'wal');
+  assert.ok(body.checks.mongo?.version, 'health expone la versión de MongoDB');
 });
 
 test('WebSocket accepts connection and responds to ping', async (t) => {
-  const config = makeConfig();
+  const config = await makeConfig();
   const { app } = await buildApp(config);
   t.after(async () => {
     await app.close();
-    fs.rmSync(path.dirname(config.databasePath), { recursive: true, force: true });
   });
 
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
