@@ -145,6 +145,7 @@ export async function buildApp(config: ServerConfig) {
     ratings: ratingsService,
     studioStore,
     matchService,
+    mongoDb: mongo.db,
     adminToken: config.adminToken,
     authService: adminAuthService,
     allowedOrigins: config.allowedOrigins,

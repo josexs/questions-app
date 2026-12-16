@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { adminFetch, adminLogin, adminLogout, adminMe, adminListUsers, adminCreateUser, adminUpdateUser, adminRevokeUserSessions, adminChangePassword, NEXT_STATUS, type AdminUser, type ManagedAdminUser, type StudioCard } from './api';
+import { adminFetch, adminLogin, adminLogout, adminMe, adminListUsers, adminCreateUser, adminUpdateUser, adminRevokeUserSessions, adminChangePassword, adminMetricsOverview, type MetricsOverview, type MetricsPeriod, NEXT_STATUS, type AdminUser, type ManagedAdminUser, type StudioCard } from './api';
+import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, shortDayLabel } from './metrics';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, clampPage, pageCount, pageOffset, visibleRange } from './paging';
 import ConfirmButton from './ConfirmButton.vue';
 
@@ -11,13 +12,14 @@ const adminUser = ref<AdminUser | null>(null);
 const authed = ref(false);
 const booting = ref(false);
 const banner = ref<{ kind: 'ok' | 'err'; text: string } | null>(null);
-const tab = ref<'biblio' | 'generar' | 'propuestas' | 'ratings' | 'users'>('biblio');
+const tab = ref<'biblio' | 'generar' | 'propuestas' | 'ratings' | 'metrics' | 'users'>('biblio');
 
 const NAV_ITEMS = [
   { id: 'biblio', label: 'Preguntas' },
   { id: 'generar', label: 'Generar' },
   { id: 'propuestas', label: 'Propuestas' },
   { id: 'ratings', label: 'Valoraciones' },
+  { id: 'metrics', label: 'Actividad' },
   { id: 'users', label: 'Equipo' },
 ] as const;
 
@@ -26,6 +28,7 @@ function goTab(id: (typeof NAV_ITEMS)[number]['id']) {
   if (detail.value) closeDetail();
   if (id === 'ratings') void loadRated();
   if (id === 'users') void loadUsers();
+  if (id === 'metrics') void loadMetrics();
 }
 
 const sectionMeta = computed(() => {
@@ -36,6 +39,8 @@ const sectionMeta = computed(() => {
       return { crumb: 'Revisión', title: 'Propuestas', desc: 'Valida, aprueba o rechaza lo que propone la IA. Nada se publica solo.' };
     case 'ratings':
       return { crumb: 'Comunidad', title: 'Valoraciones', desc: '👍/👎 recibidos por pregunta, desde el primer voto. Solo editorial.' };
+    case 'metrics':
+      return { crumb: 'Analítica propia', title: 'Actividad', desc: 'Uso real del juego desde MongoDB. Sin proveedores externos ni seguimiento personal.' };
     case 'users':
       return isOwner.value
         ? { crumb: 'Equipo', title: 'Administradores', desc: 'Cada colaborador entra con su usuario. Editor crea y edita; propietario publica y gestiona.' }
@@ -843,6 +848,41 @@ async function reconcileRatings() {
   }
 }
 
+// ---------------------------------------------------------------- actividad (analítica propia)
+const mPeriod = ref<MetricsPeriod>('30d');
+const mData = ref<MetricsOverview | null>(null);
+const mLoading = ref(false);
+
+async function loadMetrics() {
+  if (mLoading.value) return;
+  mLoading.value = true;
+  try {
+    mData.value = await adminMetricsOverview(mPeriod.value);
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'Error cargando actividad.');
+  } finally {
+    mLoading.value = false;
+  }
+}
+
+function changeMetricsPeriod(p: MetricsPeriod) {
+  mPeriod.value = p;
+  void loadMetrics();
+}
+
+const mMaxDay = computed(() => {
+  const vals = (mData.value?.evolution ?? []).flatMap((d) => [d.rooms, d.completed]);
+  return Math.max(1, ...vals);
+});
+const mFunnelMax = computed(() => {
+  const r = mData.value?.rooms;
+  return Math.max(1, r?.created ?? 0, r?.started ?? 0, r?.completed ?? 0);
+});
+function funnelPct(part: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.max(part > 0 ? 4 : 0, Math.round((part / total) * 100));
+}
+
 async function loadDetailRatings(id: string) {
   detailRatings.value = null;
   try {
@@ -1466,6 +1506,97 @@ onMounted(() => {
         </div>
       </section>
 
+      <!-- ACTIVIDAD -->
+      <section v-if="tab === 'metrics'" class="dashsec" aria-label="Actividad del juego">
+        <div class="row">
+          <div class="tabs" role="group" aria-label="Periodo">
+            <button v-for="p in (['7d', '30d', '90d', 'all'] as const)" :key="p" :class="{ active: mPeriod === p }" @click="changeMetricsPeriod(p)">{{ p === 'all' ? 'Todo' : p === '7d' ? '7 días' : p === '30d' ? '30 días' : '90 días' }}</button>
+          </div>
+          <button class="btn btn-secondary btn-sm" :disabled="mLoading" @click="loadMetrics">Recargar</button>
+        </div>
+        <p v-if="mLoading" class="muted" role="status">Cargando actividad…</p>
+        <template v-else-if="mData">
+          <div class="kpis" role="group" aria-label="Indicadores">
+            <div class="kpi">
+              <span class="kpi-n">{{ mData.rooms.created }}</span>
+              <span class="kpi-l">Salas creadas <template v-if="mData.rooms.createdPrev !== null">({{ deltaLabel(mData.rooms.created, mData.rooms.createdPrev) }})</template></span>
+            </div>
+            <div class="kpi ok">
+              <span class="kpi-n">{{ mData.matches.completed }}</span>
+              <span class="kpi-l">Completadas <template v-if="mData.matches.completedPrev !== null">({{ deltaLabel(mData.matches.completed, mData.matches.completedPrev) }})</template></span>
+            </div>
+            <div class="kpi warn">
+              <span class="kpi-n">{{ mData.matches.abandoned }}</span>
+              <span class="kpi-l">Abandonadas</span>
+            </div>
+            <div class="kpi">
+              <span class="kpi-n">{{ mData.matches.inProgress }}</span>
+              <span class="kpi-l">En curso</span>
+            </div>
+          </div>
+
+          <div class="detail-grid">
+            <div class="detail-main">
+              <section class="detail-section" aria-label="Embudo">
+                <h4>Embudo: salas → partidas</h4>
+                <div class="funnel">
+                  <div class="funnel-row"><span>Salas</span><div class="funnel-bar"><i :style="{ width: funnelPct(mData.rooms.created, mFunnelMax) + '%' }"></i></div><strong>{{ mData.rooms.created }}</strong></div>
+                  <div class="funnel-row"><span>Iniciadas</span><div class="funnel-bar"><i :style="{ width: funnelPct(mData.rooms.started, mFunnelMax) + '%' }"></i></div><strong>{{ mData.rooms.started }}</strong></div>
+                  <div class="funnel-row"><span>Completadas</span><div class="funnel-bar done"><i :style="{ width: funnelPct(mData.matches.completed, mFunnelMax) + '%' }"></i></div><strong>{{ mData.matches.completed }}</strong></div>
+                </div>
+                <p class="muted">Finalización global: {{ formatPct(mData.completionRate) }} · Cohorte del periodo: {{ formatPct(mData.cohortCompletionRate) }}</p>
+              </section>
+
+              <section class="detail-section" aria-label="Evolución">
+                <h4>Evolución diaria</h4>
+                <div v-if="mData.evolution.length" class="evo" role="img" aria-label="Salas y partidas por día">
+                  <div v-for="d in mData.evolution" :key="d.day" class="evo-day" :title="`${d.day}: ${d.rooms} salas, ${d.completed} completadas`">
+                    <div class="evo-bars">
+                      <i class="evo-b rooms" :style="{ height: barHeight(d.rooms, mMaxDay) + '%' }"></i>
+                      <i class="evo-b done" :style="{ height: barHeight(d.completed, mMaxDay) + '%' }"></i>
+                    </div>
+                    <span class="evo-d">{{ shortDayLabel(d.day) }}</span>
+                  </div>
+                </div>
+                <p v-else class="muted">Sin actividad en el periodo.</p>
+                <p class="muted"><span class="legend rooms">■</span> salas · <span class="legend done">■</span> completadas</p>
+              </section>
+
+              <section v-if="mData.topQuestions.length" class="detail-section" aria-label="Preguntas más servidas">
+                <h4>Más servidas en rondas</h4>
+                <ul class="card-list">
+                  <li v-for="q in mData.topQuestions" :key="q.id" class="card-row topline">
+                    <div class="card-main">
+                      <p class="card-text ans-text">{{ q.text }}</p>
+                      <p class="card-meta"><code>{{ q.id }}</code> · servida {{ q.times }} {{ q.times === 1 ? 'vez' : 'veces' }}</p>
+                    </div>
+                  </li>
+                </ul>
+              </section>
+            </div>
+            <aside class="detail-side">
+              <section class="detail-section" aria-label="Promedios">
+                <h4>Ritmo de juego</h4>
+                <p class="muted">Rondas por partida <strong>{{ formatAvg(mData.avgRoundsPlayed) }}</strong></p>
+                <p class="muted">Jugadores por partida <strong>{{ formatAvg(mData.avgPlayers) }}</strong></p>
+                <p class="muted">Respuestas enviadas <strong>{{ mData.answersSubmitted }}</strong></p>
+                <p class="muted">Votos emitidos <strong>{{ mData.votesCast }}</strong></p>
+                <h4>Rondas por partida</h4>
+                <p v-for="r in mData.roundsConfigDist" :key="r.rounds" class="muted">{{ r.rounds === 1 ? '1 ronda' : `${r.rounds} rondas` }} × {{ r.count }} {{ r.count === 1 ? 'partida' : 'partidas' }}</p>
+                <p v-if="!mData.roundsConfigDist.length" class="muted">Sin datos.</p>
+              </section>
+              <section class="detail-section" aria-label="Estados">
+                <h4>Estados</h4>
+                <p class="muted">Expiradas <strong>{{ mData.matches.expired }}</strong> ({{ mData.matches.expiredWithAttempt }} con intento)</p>
+                <p class="muted">En revisión editorial: usa la pestaña Preguntas.</p>
+                <p v-for="note in mData.notes" :key="note" class="muted">Nota: {{ note }}.</p>
+              </section>
+            </aside>
+          </div>
+        </template>
+        <p v-else class="muted">Sin datos todavía.</p>
+      </section>
+
       <section v-if="tab === 'users'" class="dashsec" aria-label="Gestión de administradores">
         <template v-if="isOwner">
         <p class="muted">Cada colaborador entra con su propio usuario y contraseña. Nunca compartas tu cuenta.</p>
@@ -1709,6 +1840,24 @@ select:hover, .input:hover { border-color: rgba(255, 255, 255, .3); }
 select:focus, .input:focus { outline: none; border-color: var(--acid); box-shadow: 0 0 0 4px rgba(215, 255, 95, .12); }
 textarea.input { resize: vertical; line-height: 1.5; }
 select:disabled, .input:disabled { opacity: .5; }
+
+/* Actividad: embudo y evolución */
+.funnel { display: grid; gap: 8px; }
+.funnel-row { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px; align-items: center; font-size: .85rem; }
+.funnel-row > span { color: var(--muted); font-weight: 700; }
+.funnel-row > strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.05rem; min-width: 2ch; text-align: right; }
+.funnel-bar { height: 12px; border-radius: 99px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+.funnel-bar > i { display: block; height: 100%; border-radius: 99px; background: var(--acid); opacity: .75; }
+.funnel-bar.done > i { background: #34d399; opacity: 1; }
+.evo { display: flex; gap: 6px; align-items: end; min-height: 120px; overflow-x: auto; padding-bottom: 4px; }
+.evo-day { display: grid; gap: 4px; justify-items: center; min-width: 34px; flex: 1; }
+.evo-bars { display: flex; gap: 3px; align-items: flex-end; height: 90px; }
+.evo-b { width: 9px; border-radius: 3px; background: var(--acid); opacity: .8; display: block; }
+.evo-b.done { background: #34d399; }
+.evo-d { font-size: .68rem; color: var(--muted); white-space: nowrap; }
+.legend.rooms { color: var(--acid); }
+.legend.done { color: #34d399; }
+li.card-row.topline { grid-template-columns: 1fr; }
 
 /* Ficha de pregunta: 2 columnas en desktop */
 .detail { display: grid; gap: 14px; align-content: start; }

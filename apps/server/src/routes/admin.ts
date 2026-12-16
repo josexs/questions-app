@@ -2,9 +2,15 @@ import crypto from 'node:crypto';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import { buildStudioPrompt, buildOpenCodeAssistPrompt, buildOpenCodeUnitPrompt } from '@party/content';
+import type { Db } from 'mongodb';
 import { MatchService } from '../services/match-service.js';
 import { StudioService, StudioServiceError } from '../services/studio-service.js';
 import { RatingsService, MIN_RATINGS_FOR_RANKING } from '../services/ratings-service.js';
+import {
+  getMetricsOverview,
+  resolveMetricsRanges,
+  type MetricsPeriod,
+} from '../services/metrics-service.js';
 import type { MongoStudioStore, RatingPreset, RatingSortField } from '../db/store.js';
 import type { AdminAuthConfig } from '../config.js';
 import { AdminAuthService } from '../services/admin-auth-service.js';
@@ -14,6 +20,7 @@ interface AdminDeps {
   ratings: RatingsService;
   studioStore: MongoStudioStore;
   matchService: MatchService;
+  mongoDb: Db;
   adminToken: string;
   authService: AdminAuthService;
   allowedOrigins: string[];
@@ -276,6 +283,18 @@ export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) 
     // El conjunto publicado puede haber cambiado: resincronizar mazos.
     await reloadDecksFromStudio(deps);
     return { card };
+  });
+
+  // ---- métricas operativas (solo lectura, datos propios) ----
+  // Sin proveedores externos ni cookies: agregaciones sobre rooms, matches
+  // y match_history. Accesible a propietario y editor autenticados.
+  app.get('/admin/metrics/overview', async (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const period = (['7d', '30d', '90d', 'all'] as const).includes(q.period as never)
+      ? (q.period as MetricsPeriod)
+      : '30d';
+    const { current, previous } = resolveMetricsRanges(period);
+    return getMetricsOverview(deps.mongoDb, current, period, previous);
   });
 
   // ---- generador de prompts ----
