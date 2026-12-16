@@ -127,6 +127,167 @@ export function isDuplicateKeyError(err: unknown): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Valoraciones editoriales de preguntas (👍/👎). Separadas de partidas y
+// snapshots: sobreviven al cierre de partidas y a reinicios del servidor.
+// ---------------------------------------------------------------------------
+
+export type RatingValue = 'up' | 'down';
+
+export interface QuestionRatingDoc {
+  /** _id determinista `${matchId}:${questionCardId}:${playerId}`: el upsert es atómico e idempotente. */
+  _id: string;
+  matchId: string;
+  questionCardId: string;
+  playerId: string;
+  value: RatingValue;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QuestionRatingStatsDoc {
+  /** _id = questionCardId. Agregado de lectura; la fuente de verdad es question_ratings. */
+  _id: string;
+  up: number;
+  down: number;
+  total: number;
+  /** up / (up + down) * 100 con 1 decimal; 0 cuando no hay valoraciones. */
+  approvalPct: number;
+  updatedAt: string;
+}
+
+export interface RatingStats {
+  cardId: string;
+  up: number;
+  down: number;
+  total: number;
+  approvalPct: number;
+}
+
+export function ratingStatsOf(cardId: string, up: number, down: number): RatingStats {
+  const total = up + down;
+  return {
+    cardId,
+    up,
+    down,
+    total,
+    approvalPct: total === 0 ? 0 : Math.round((up / total) * 1000) / 10,
+  };
+}
+
+export class MongoRatingsStore {
+  constructor(private db: Db) {}
+
+  async ensureRatingIndexes(): Promise<void> {
+    await this.db.collection<QuestionRatingDoc>('question_ratings').createIndex(
+      { matchId: 1, questionCardId: 1, playerId: 1 }, { unique: true },
+    );
+    await this.db.collection<QuestionRatingDoc>('question_ratings').createIndex({ questionCardId: 1 });
+  }
+
+  /**
+   * Upsert atómico de una valoración. Devuelve el valor previo (o null si es
+   * nueva) para que el llamador ajuste contadores solo por el delta.
+   */
+  async upsertRating(input: { matchId: string; questionCardId: string; playerId: string; value: RatingValue; nowIso: string }): Promise<{ previous: RatingValue | null; value: RatingValue }> {
+    const _id = `${input.matchId}:${input.questionCardId}:${input.playerId}`;
+    const res = await this.db.collection<QuestionRatingDoc>('question_ratings').findOneAndUpdate(
+      { _id },
+      {
+        $set: { matchId: input.matchId, questionCardId: input.questionCardId, playerId: input.playerId, value: input.value, updatedAt: input.nowIso },
+        $setOnInsert: { createdAt: input.nowIso },
+      },
+      { upsert: true, returnDocument: 'before', includeResultMetadata: true },
+    );
+    const before = res.value?.value ?? null;
+    return { previous: before, value: input.value };
+  }
+
+  async getRating(matchId: string, questionCardId: string, playerId: string): Promise<QuestionRatingDoc | null> {
+    return this.db.collection<QuestionRatingDoc>('question_ratings').findOne({
+      _id: `${matchId}:${questionCardId}:${playerId}`,
+    });
+  }
+
+  async getStats(cardIds: string[]): Promise<RatingStats[]> {
+    if (cardIds.length === 0) return [];
+    const rows = await this.db.collection<QuestionRatingStatsDoc>('studio_question_stats')
+      .find({ _id: { $in: cardIds } }).toArray();
+    const byId = new Map(rows.map((r) => [r._id, r]));
+    return cardIds.map((id) => {
+      const r = byId.get(id);
+      return r ? ratingStatsOf(id, r.up, r.down) : ratingStatsOf(id, 0, 0);
+    });
+  }
+
+  /** Ajuste atómico de contadores por delta (p. ej. nueva: +1 up; cambio: +1 up, -1 down). */
+  async applyStatsDelta(cardId: string, dUp: number, dDown: number, nowIso: string): Promise<void> {
+    if (dUp === 0 && dDown === 0) return;
+    await this.db.collection<QuestionRatingStatsDoc>('studio_question_stats').updateOne(
+      { _id: cardId },
+      [
+        {
+          $set: {
+            up: { $add: [{ $ifNull: ['$up', 0] }, dUp] },
+            down: { $add: [{ $ifNull: ['$down', 0] }, dDown] },
+            updatedAt: nowIso,
+          },
+        },
+        {
+          $set: {
+            total: { $add: ['$up', '$down'] },
+            approvalPct: {
+              $cond: [
+                { $eq: [{ $add: ['$up', '$down'] }, 0] },
+                0,
+                { $round: [{ $multiply: [{ $divide: ['$up', { $add: ['$up', '$down'] }] }, 100] }, 1] },
+              ],
+            },
+          },
+        },
+      ],
+      { upsert: true },
+    );
+  }
+
+  /**
+   * Reconciliación: reconstruye `studio_question_stats` desde la fuente de
+   * verdad (`question_ratings`). Idempotente; repara cualquier deriva causada
+   * por un fallo entre el upsert y el ajuste de contadores.
+   */
+  async reconcileStats(): Promise<{ cards: number; ratings: number }> {
+    const grouped = await this.db.collection<QuestionRatingDoc>('question_ratings').aggregate<{ _id: string; up: number; down: number }>([
+      {
+        $group: {
+          _id: '$questionCardId',
+          up: { $sum: { $cond: [{ $eq: ['$value', 'up'] }, 1, 0] } },
+          down: { $sum: { $cond: [{ $eq: ['$value', 'down'] }, 1, 0] } },
+        },
+      },
+    ]).toArray();
+    const now = new Date().toISOString();
+    if (grouped.length > 0) {
+      await this.db.collection<QuestionRatingStatsDoc>('studio_question_stats').bulkWrite(
+        grouped.map((g) => ({
+          updateOne: {
+            filter: { _id: g._id },
+            update: { $set: { ...ratingStatsOf(g._id, g.up, g.down), updatedAt: now } },
+            upsert: true,
+          },
+        })),
+      );
+    }
+    // Limpia contadores de tarjetas sin ninguna valoración (quedaron a cero).
+    await this.db.collection<QuestionRatingStatsDoc>('studio_question_stats').deleteMany({ total: 0 });
+    const ratings = await this.db.collection('question_ratings').countDocuments();
+    return { cards: grouped.length, ratings };
+  }
+
+  async countRatings(): Promise<number> {
+    return this.db.collection('question_ratings').countDocuments();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // GameStore: toda la persistencia del juego, sin SQL en los servicios
 // ---------------------------------------------------------------------------
 
@@ -328,6 +489,32 @@ export interface StudioCardFilters {
   offset?: number;
 }
 
+export type RatingPreset = 'all' | 'best' | 'worst' | 'most_up' | 'most_down' | 'unrated';
+export type RatingSortField = 'approval' | 'total' | 'up' | 'down';
+
+export interface RatedCardRow {
+  id: string;
+  mode: string;
+  text: string;
+  category: string;
+  status: string;
+  rating: RatingStats;
+}
+
+export interface RatedCardsQuery {
+  mode?: string | undefined;
+  status?: string | undefined;
+  category?: string | undefined;
+  search?: string | undefined;
+  preset?: RatingPreset | undefined;
+  sort?: RatingSortField | undefined;
+  order?: 'asc' | 'desc' | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  /** Mínimo de valoraciones para los rankings mejor/peor valoradas. */
+  minRankings?: number | undefined;
+}
+
 export interface StudioStore {
   countCards(): Promise<number>;
   insertCard(doc: StudioCardDoc): Promise<void>;
@@ -480,5 +667,97 @@ export class MongoStudioStore implements StudioStore {
     const items = await this.db.collection<StudioProposalItemDoc>('studio_proposal_items').deleteMany({ proposalId: id });
     await this.db.collection<StudioProposalDoc>('studio_proposals').deleteOne({ _id: id });
     return items.deletedCount;
+  }
+
+  /**
+   * Listado administrativo de preguntas con sus estadísticas de valoración.
+   * Las stats viven SOLO en `studio_question_stats` (única proyección: nada
+   * duplicado en `studio_cards`); se unen con `$lookup` y los ausentes
+   * cuentan como cero («Sin valoraciones»). Orden final siempre con
+   * desempate determinista (`_id` asc).
+   */
+  async listCardsWithRatings(q: RatedCardsQuery): Promise<{ cards: RatedCardRow[]; total: number }> {
+    const preset = q.preset ?? 'all';
+    const minRankings = q.minRankings ?? 1;
+    const match: Record<string, unknown> = { kind: 'question' };
+    if (q.mode) match.mode = q.mode;
+    if (q.status) match.status = q.status;
+    if (q.category) match.category = q.category;
+    if (q.search) match.text = { $regex: escapeRegex(q.search), $options: 'i' };
+
+    const sortField: RatingSortField = q.sort ?? (
+      preset === 'worst' ? 'approval'
+      : preset === 'most_up' ? 'up'
+      : preset === 'most_down' ? 'down'
+      : 'approval'
+    );
+    const order = q.order ?? (preset === 'worst' ? 'asc' : 'desc');
+    const dir = order === 'asc' ? 1 : -1;
+
+    const pipeline: Record<string, unknown>[] = [
+      { $match: match },
+      {
+        $lookup: {
+          from: 'studio_question_stats',
+          localField: '_id',
+          foreignField: '_id',
+          as: '_rs',
+        },
+      },
+      {
+        $addFields: {
+          _up: { $ifNull: [{ $first: '$_rs.up' }, 0] },
+          _down: { $ifNull: [{ $first: '$_rs.down' }, 0] },
+        },
+      },
+      {
+        $addFields: {
+          _total: { $add: ['$_up', '$_down'] },
+          _approval: {
+            $cond: [
+              { $eq: [{ $add: ['$_up', '$_down'] }, 0] },
+              0,
+              { $round: [{ $multiply: [{ $divide: ['$_up', { $add: ['$_up', '$_down'] }] }, 100] }, 1] },
+            ],
+          },
+        },
+      },
+    ];
+    if (preset === 'best' || preset === 'worst') {
+      pipeline.push({ $match: { _total: { $gte: minRankings } } });
+    } else if (preset === 'unrated') {
+      pipeline.push({ $match: { _total: { $eq: 0 } } });
+    }
+    const sortKey = sortField === 'up' ? '_up' : sortField === 'down' ? '_down' : sortField === 'total' ? '_total' : '_approval';
+    const sortSpec: Record<string, 1 | -1> = { [sortKey]: dir };
+    // Desempates deterministas (sin pisar la clave principal).
+    if (sortKey !== '_total') sortSpec._total = -1;
+    if (sortKey !== '_approval') sortSpec._approval = dir;
+    sortSpec._id = 1;
+    pipeline.push({ $sort: sortSpec });
+    const limit = Math.min(Math.max(Math.floor(q.limit ?? 50), 1), 200);
+    const offset = Math.max(Math.floor(q.offset ?? 0), 0);
+    pipeline.push({
+      $facet: {
+        rows: [{ $skip: offset }, { $limit: limit }],
+        count: [{ $count: 'n' }],
+      },
+    });
+    const [page] = await this.db.collection<StudioCardDoc>('studio_cards').aggregate<{
+      rows: Array<StudioCardDoc & { _up: number; _down: number; _total: number; _approval: number }>;
+      count: Array<{ n: number }>;
+    }>(pipeline).toArray();
+    const rows = page?.rows ?? [];
+    return {
+      cards: rows.map((r) => ({
+        id: r._id,
+        mode: r.mode,
+        text: r.text,
+        category: r.category,
+        status: r.status,
+        rating: { cardId: r._id, up: r._up, down: r._down, total: r._total, approvalPct: r._approval },
+      })),
+      total: page?.count[0]?.n ?? 0,
+    };
   }
 }

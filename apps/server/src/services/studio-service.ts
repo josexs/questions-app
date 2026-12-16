@@ -338,13 +338,12 @@ export class StudioService {
     const doc = await this.store.findCard(id);
     if (!doc) throw new StudioServiceError('NOT_FOUND', 'Carta no encontrada.');
     if (!isUnitDoc(doc)) throw new StudioServiceError('INVALID_STATE', 'Solo las preguntas unidad tienen respuestas propias.');
-    if (doc.status === 'published') {
-      throw new StudioServiceError('INVALID_STATE', 'Las publicadas no se editan: despublica primero o duplícala.');
-    }
+    // Las publicadas SÍ se editan: las partidas en curso usan snapshots
+    // propios y no se ven afectadas; los mazos se recargan tras cada cambio.
     return doc;
   }
 
-  /** Añade una respuesta propia a una pregunta unidad (no publicada). */
+  /** Añade una respuesta propia a una pregunta unidad (borrador o publicada). */
   async addAnswer(questionId: string, input: { text: string; category?: string | undefined }): Promise<{ card: StudioCardRow; answer: { id: string; text: string; category: string } }> {
     const doc = await this.requireEditableUnit(questionId);
     const current = (doc.answers ?? []).map((a) => ({ id: a.id, text: a.text, category: a.category }));
@@ -368,7 +367,7 @@ export class StudioService {
     return { card: await this.getCard(questionId), answer: { id: saved.id, text: saved.text, category: saved.category } };
   }
 
-  /** Edita texto/categoría de una respuesta propia (pregunta no publicada). */
+  /** Edita texto/categoría de una respuesta propia (borrador o publicada). */
   async updateAnswer(questionId: string, answerId: string, patch: { text?: string | undefined; category?: string | undefined }): Promise<{ card: StudioCardRow }> {
     const doc = await this.requireEditableUnit(questionId);
     const found = (doc.answers ?? []).find((a) => a.id === answerId);
@@ -393,11 +392,14 @@ export class StudioService {
     return { card: await this.getCard(questionId) };
   }
 
-  /** Elimina una respuesta propia (no deja la unidad por debajo del mínimo si ya publica... solo borradores). */
+  /** Elimina una respuesta propia. En publicadas se exige mantener el mínimo. */
   async deleteAnswer(questionId: string, answerId: string): Promise<{ card: StudioCardRow; deleted: boolean }> {
     const doc = await this.requireEditableUnit(questionId);
     if (!(doc.answers ?? []).some((a) => a.id === answerId)) {
       throw new StudioServiceError('NOT_FOUND', 'Respuesta no encontrada en esta pregunta.');
+    }
+    if (doc.status === 'published' && (doc.answers ?? []).length <= MIN_UNIT_ANSWERS) {
+      throw new StudioServiceError('INVALID_STATE', `La unidad publicada necesita al menos ${MIN_UNIT_ANSWERS} respuestas: añade antes de eliminar.`);
     }
     const ts = nowIso();
     await this.store.updateCard(questionId, {
@@ -413,9 +415,8 @@ export class StudioService {
     if (current.kind === 'special') {
       throw new StudioServiceError('INVALID_STATE', 'Las cartas especiales son de solo lectura: conservan el efecto de juego original.');
     }
-    if (current.status === 'published') {
-      throw new StudioServiceError('INVALID_STATE', 'Las cartas publicadas no se editan directamente: duplícala o vuelve a borrador.');
-    }
+    // Las publicadas SÍ se editan: las partidas en curso usan snapshots
+    // propios y no se ven afectadas; las rutas recargan mazos tras el cambio.
     // Unidades editoriales: el texto nunca lleva marcador; las respuestas se gestionan aparte.
     // allowFreeText sí es editable (no publicadas): cambia cómo se juega la unidad.
     if (current.is_unit) {

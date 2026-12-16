@@ -11,7 +11,50 @@ const adminUser = ref<AdminUser | null>(null);
 const authed = ref(false);
 const booting = ref(false);
 const banner = ref<{ kind: 'ok' | 'err'; text: string } | null>(null);
-const tab = ref<'biblio' | 'generar' | 'propuestas' | 'users'>('biblio');
+const tab = ref<'biblio' | 'generar' | 'propuestas' | 'ratings' | 'users'>('biblio');
+
+const NAV_ITEMS = [
+  { id: 'biblio', label: 'Preguntas' },
+  { id: 'generar', label: 'Generar' },
+  { id: 'propuestas', label: 'Propuestas' },
+  { id: 'ratings', label: 'Valoraciones' },
+  { id: 'users', label: 'Equipo' },
+] as const;
+
+function goTab(id: (typeof NAV_ITEMS)[number]['id']) {
+  tab.value = id;
+  if (detail.value) closeDetail();
+  if (id === 'ratings') void loadRated();
+  if (id === 'users') void loadUsers();
+}
+
+const sectionMeta = computed(() => {
+  switch (tab.value) {
+    case 'generar':
+      return { crumb: 'Asistencia IA', title: 'Generar', desc: 'Construye prompts con tus mazos reales y pega el JSON resultante en Propuestas.' };
+    case 'propuestas':
+      return { crumb: 'Revisión', title: 'Propuestas', desc: 'Valida, aprueba o rechaza lo que propone la IA. Nada se publica solo.' };
+    case 'ratings':
+      return { crumb: 'Comunidad', title: 'Valoraciones', desc: '👍/👎 recibidos por pregunta, desde el primer voto. Solo editorial.' };
+    case 'users':
+      return isOwner.value
+        ? { crumb: 'Equipo', title: 'Administradores', desc: 'Cada colaborador entra con su usuario. Editor crea y edita; propietario publica y gestiona.' }
+        : { crumb: 'Cuenta', title: 'Mi cuenta', desc: 'Tu acceso y tu contraseña.' };
+    case 'biblio':
+    default:
+      return { crumb: 'Biblioteca editorial', title: 'Preguntas', desc: 'Crea, revisa y publica las unidades del juego. Los cambios en publicadas valen para futuras partidas.' };
+  }
+});
+
+const kpiTotal = computed(() => statusCounts.value.reduce((a, c) => a + c.count, 0));
+function kpiCount(status: string): number {
+  return statusCounts.value.find((c) => c.status === status)?.count ?? 0;
+}
+function filterByStatus(status: string) {
+  fStatus.value = status;
+  page.value = 1;
+  void loadCards();
+}
 
 const isOwner = computed(() => adminUser.value?.role === 'owner');
 const canPublish = computed(() => isOwner.value);
@@ -25,6 +68,14 @@ const STATUS_LABEL: Record<StudioCard['status'], string> = {
   inactive: 'Inactiva',
   archived: 'Archivada',
 };
+
+const MODE_LABEL: Record<string, string> = { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' };
+
+/** Oculta la categoría cuando repite el modo (p. ej. modo Adulto + cat. adulto). */
+function showCategory(c: StudioCard): boolean {
+  const mode = MODE_LABEL[c.mode]?.toLowerCase();
+  return !mode || (c.category ?? '').trim().toLowerCase() !== mode;
+}
 
 function say(kind: 'ok' | 'err', text: string) {
   banner.value = { kind, text };
@@ -202,6 +253,55 @@ const categories = ref<string[]>([]);
 const loadingCards = ref(false);
 const showCreate = ref(false);
 const editing = ref<StudioCard | null>(null);
+/** Vista de detalle: ficha separada de una pregunta (ver/editar/todo en un sitio). */
+const detail = ref<StudioCard | null>(null);
+const detailLoading = ref(false);
+
+async function openDetail(id: string) {
+  if (busyId.value || detailLoading.value) return;
+  detailLoading.value = true;
+  try {
+    const res = await adminFetch<{ card: StudioCard; history: Array<{ changed_at: string; change: string; note: string }> }>(`/admin/cards/${id}`);
+    detail.value = res.card;
+    unitCard.value = res.card;
+    editing.value = { ...res.card };
+    historyFor.value = id;
+    historyRows.value = res.history;
+    combosPreview.value = null;
+    editingAnswerId.value = null;
+    showCreate.value = false;
+    void loadDetailRatings(id);
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudo abrir la ficha.');
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+async function refreshDetail() {
+  if (!detail.value) return;
+  try {
+    const res = await adminFetch<{ card: StudioCard; history: Array<{ changed_at: string; change: string; note: string }> }>(`/admin/cards/${detail.value.id}`);
+    detail.value = res.card;
+    unitCard.value = res.card;
+    editing.value = { ...res.card };
+    historyRows.value = res.history;
+    void loadDetailRatings(detail.value.id);
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudo actualizar la ficha.');
+  }
+}
+
+function closeDetail() {
+  detail.value = null;
+  detailRatings.value = null;
+  unitCard.value = null;
+  editing.value = null;
+  historyRows.value = null;
+  combosPreview.value = null;
+  editingAnswerId.value = null;
+  void loadCards();
+}
 const historyRows = ref<Array<{ changed_at: string; change: string; note: string }> | null>(null);
 const historyFor = ref('');
 /** Evita dobles envíos: id de la acción en curso (o 'nuevo', 'filtros'). */
@@ -263,8 +363,12 @@ function changePageSize(n: number) {
   loadCards();
 }
 
-/** Las publicadas y las especiales no se editan: se duplican o se archivan. */
+/** Solo las especiales son de solo lectura. Las publicadas se editan
+ * directamente: las partidas en curso usan snapshots y no se ven afectadas. */
 function canEdit(c: StudioCard): boolean {
+  return c.kind !== 'special';
+}
+function canDelete(c: StudioCard): boolean {
   return c.kind !== 'special' && c.status !== 'published';
 }
 
@@ -331,6 +435,8 @@ async function createCard() {
     page.value = 1;
     await loadCards();
     say('ok', `Carta ${res.card.id} creada en borrador.` + (res.warnings.length ? ` Avisos: ${res.warnings.map((w) => w.message).join(' ')}` : ''));
+    busyId.value = null;
+    await openDetail(res.card.id);
   } catch (e) {
     say('err', e instanceof Error ? e.message : 'No se pudo crear.');
   } finally {
@@ -435,17 +541,6 @@ const answersBusy = ref(false);
 const editingAnswerId = ref<string | null>(null);
 const editingAnswerText = ref('');
 
-async function openUnit(id: string) {
-  try {
-    const res = await adminFetch<{ card: StudioCard }>(`/admin/cards/${id}`);
-    unitCard.value = res.card;
-    newAnswerText.value = '';
-    newAnswerCategory.value = '';
-  } catch (e) {
-    say('err', e instanceof Error ? e.message : 'No se pudo abrir la unidad.');
-  }
-}
-
 async function addAnswer() {
   if (!unitCard.value || answersBusy.value || !newAnswerText.value.trim()) return;
   answersBusy.value = true;
@@ -455,6 +550,7 @@ async function addAnswer() {
       body: { text: newAnswerText.value.trim(), category: newAnswerCategory.value.trim() || undefined },
     });
     unitCard.value = res.card;
+    if (detail.value && detail.value.id === res.card.id) detail.value = res.card;
     newAnswerText.value = '';
     newAnswerCategory.value = '';
     await loadCards();
@@ -472,6 +568,7 @@ async function deleteAnswer(answerId: string) {
   try {
     const res = await adminFetch<{ card: StudioCard }>(`/admin/cards/${unitCard.value.id}/answers/${answerId}`, { method: 'DELETE' });
     unitCard.value = res.card;
+    if (detail.value && detail.value.id === res.card.id) detail.value = res.card;
     await loadCards();
     say('ok', 'Respuesta eliminada.');
   } catch (e) {
@@ -495,6 +592,7 @@ async function saveEditAnswer(answerId: string) {
       body: { text: editingAnswerText.value.trim() },
     });
     unitCard.value = res.card;
+    if (detail.value && detail.value.id === res.card.id) detail.value = res.card;
     editingAnswerId.value = null;
     editingAnswerText.value = '';
     await loadCards();
@@ -525,7 +623,15 @@ async function saveEdit() {
     if (editing.value.kind === 'question' && !editing.value.is_unit) body.responseFormat = editing.value.response_format;
     if (editing.value.is_unit) body.allowFreeText = editing.value.allow_free_text ?? true;
     const res = await adminFetch<{ card: StudioCard; warnings: Array<{ message: string }> }>(`/admin/cards/${editing.value.id}`, { method: 'PATCH', body });
-    editing.value = null;
+    if (detail.value && detail.value.id === res.card.id) {
+      // En ficha: conserva el formulario y refresca con lo guardado.
+      detail.value = res.card;
+      unitCard.value = res.card;
+      editing.value = { ...res.card };
+      historyRows.value = (await adminFetch<{ history: Array<{ changed_at: string; change: string; note: string }> }>(`/admin/cards/${res.card.id}`)).history;
+    } else {
+      editing.value = null;
+    }
     await loadCards();
     say('ok', `Carta ${res.card.id} actualizada.` + (res.warnings.length ? ` Avisos: ${res.warnings.map((w) => w.message).join(' ')}` : ''));
   } catch (e) {
@@ -543,6 +649,8 @@ async function duplicate(id: string) {
     page.value = 1;
     await loadCards();
     say('ok', `Duplicada como ${res.card.id} (borrador).`);
+    busyId.value = null;
+    await openDetail(res.card.id);
   } catch (e) {
     say('err', e instanceof Error ? e.message : 'No se pudo duplicar.');
   } finally {
@@ -577,6 +685,7 @@ async function setStatus(id: string, status: string) {
   try {
     await adminFetch(`/admin/cards/${id}/status`, { method: 'POST', body: { status } });
     await loadCards();
+    if (detail.value && detail.value.id === id) await refreshDetail();
     say('ok', `${id} → ${status}.`);
   } catch (e) {
     say('err', e instanceof Error ? e.message : 'No se pudo cambiar el estado.');
@@ -590,22 +699,16 @@ async function deleteCard(id: string) {
   busyId.value = 'del-' + id;
   try {
     await adminFetch(`/admin/cards/${id}`, { method: 'DELETE' });
-    await loadCards();
+    if (detail.value && detail.value.id === id) {
+      closeDetail();
+    } else {
+      await loadCards();
+    }
     say('ok', `${id} eliminada.`);
   } catch (e) {
     say('err', e instanceof Error ? e.message : 'No se pudo eliminar.');
   } finally {
     busyId.value = null;
-  }
-}
-
-async function showHistory(id: string) {
-  try {
-    const res = await adminFetch<{ card: StudioCard; history: Array<{ changed_at: string; change: string; note: string }> }>(`/admin/cards/${id}`);
-    historyFor.value = id;
-    historyRows.value = res.history;
-  } catch (e) {
-    say('err', e instanceof Error ? e.message : 'No se pudo cargar el historial.');
   }
 }
 
@@ -660,6 +763,93 @@ async function copyPrompt() {
     say('ok', 'Prompt copiado al portapapeles.');
   } catch {
     say('err', 'No se pudo copiar: selecciona el texto manualmente.');
+  }
+}
+
+// ---------------------------------------------------------------- valoraciones
+type RatingPreset = 'all' | 'best' | 'worst' | 'most_up' | 'most_down' | 'unrated';
+type RatedCard = {
+  id: string; mode: string; text: string; category: string; status: string;
+  rating: { cardId: string; up: number; down: number; total: number; approvalPct: number };
+};
+const RATING_PRESETS: Array<{ id: RatingPreset; label: string }> = [
+  { id: 'all', label: 'Todas' },
+  { id: 'best', label: 'Mejor valoradas' },
+  { id: 'worst', label: 'Peor valoradas' },
+  { id: 'most_up', label: 'Más 👍' },
+  { id: 'most_down', label: 'Más 👎' },
+  { id: 'unrated', label: 'Sin valoraciones' },
+];
+const rPreset = ref<RatingPreset>('best');
+const rMode = ref('');
+const rStatus = ref('');
+const rSearch = ref('');
+const rSort = ref('approval');
+const rOrder = ref<'asc' | 'desc'>('desc');
+const ratedCards = ref<RatedCard[]>([]);
+const ratedTotal = ref(0);
+const rPage = ref(1);
+const ratedSummary = ref<RatedCard['rating'] | null>(null);
+/** Valoraciones de la ficha abierta (detalle de pregunta). */
+const detailRatings = ref<RatedCard['rating'] | null>(null);
+
+function ratingLabel(r: RatedCard['rating']): string {
+  if (r.total === 0) return 'Sin valoraciones';
+  return `${r.approvalPct}% (${r.total} valoraciones recibidas)`;
+}
+
+async function loadRated() {
+  const q = new URLSearchParams();
+  q.set('preset', rPreset.value);
+  if (rMode.value) q.set('mode', rMode.value);
+  if (rStatus.value) q.set('status', rStatus.value);
+  if (rSearch.value.trim()) q.set('search', rSearch.value.trim());
+  q.set('sort', rSort.value);
+  q.set('order', rOrder.value);
+  q.set('limit', String(pageSize.value));
+  q.set('offset', String((rPage.value - 1) * pageSize.value));
+  try {
+    const res = await adminFetch<{ cards: RatedCard[]; total: number }>(`/admin/ratings/cards?${q}`);
+    ratedCards.value = res.cards;
+    ratedTotal.value = res.total;
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'Error cargando valoraciones.');
+  }
+}
+
+function applyRatingFilters() {
+  rPage.value = 1;
+  void loadRated();
+}
+
+async function openFromRatings(id: string) {
+  // La ficha vive en Preguntas: cambia de sección y abre el detalle.
+  tab.value = 'biblio';
+  if (detail.value) closeDetail();
+  await openDetail(id);
+}
+
+async function reconcileRatings() {
+  if (busyId.value) return;
+  busyId.value = 'reconcile';
+  try {
+    const res = await adminFetch<{ cards: number; ratings: number }>('/admin/ratings/reconcile', { method: 'POST' });
+    await loadRated();
+    say('ok', `Contadores reconciliados: ${res.cards} tarjetas con votos, ${res.ratings} valoraciones recibidas.`);
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudo reconciliar.');
+  } finally {
+    busyId.value = null;
+  }
+}
+
+async function loadDetailRatings(id: string) {
+  detailRatings.value = null;
+  try {
+    const res = await adminFetch<{ ratings: RatedCard['rating'] }>(`/admin/cards/${id}/ratings`);
+    detailRatings.value = res.ratings;
+  } catch {
+    detailRatings.value = null;
   }
 }
 
@@ -760,11 +950,6 @@ async function loadStatus() {
 
 const pendingCount = computed(() => statusCounts.value.filter((c) => c.status === 'pending').reduce((a, c) => a + c.count, 0));
 
-function effectId(c: StudioCard): string {
-  const e = c.effect as { id?: unknown } | null | undefined;
-  return typeof e?.id === 'string' ? e.id : '(sin efecto)';
-}
-
 onMounted(() => {
   void restoreSession();
 });
@@ -772,26 +957,13 @@ onMounted(() => {
 
 <template>
   <div class="studio">
-    <div class="studio-head">
-      <div>
-        <p class="eyebrow">Caos en la Mesa · solo equipo editorial</p>
-        <h2>Content Studio</h2>
-      </div>
-      <div v-if="authed" class="studio-head-actions">
-        <span v-if="adminUser" class="badge" :class="isOwner ? 'unit' : 'mode'">{{ adminUser.username }} · {{ isOwner ? 'propietario' : 'editor' }}</span>
-        <span v-if="pendingCount" class="pending-chip">{{ pendingCount }} pendientes</span>
-        <button class="btn btn-secondary btn-sm" @click="logout">Cerrar sesión</button>
-      </div>
-    </div>
-
     <p v-if="banner" class="banner" :class="banner.kind === 'ok' ? 'ok-banner' : 'error-banner'" role="status">
       {{ banner.text }} <button class="link-btn" @click="banner = null">cerrar</button>
     </p>
 
     <!-- Acceso -->
-    <section v-if="!authed" class="panel">
+    <section v-if="!authed" class="panel boxed">
       <h3>Acceso al panel editorial</h3>
-      <p class="muted">Acceso solo para administradores. La sesión se guarda en una cookie HttpOnly del servidor.</p>
       <label class="field">
         <span>Usuario</span>
         <input v-model="username" class="input" type="text" placeholder="Usuario" autocomplete="username" @keyup.enter="login" />
@@ -805,32 +977,181 @@ onMounted(() => {
     </section>
 
     <template v-else>
-      <nav class="tabs" role="tablist" aria-label="Secciones del Content Studio">
-        <button role="tab" :aria-selected="tab === 'biblio'" :class="{ active: tab === 'biblio' }" @click="tab = 'biblio'">Preguntas</button>
-        <button role="tab" :aria-selected="tab === 'generar'" :class="{ active: tab === 'generar' }" @click="tab = 'generar'">Generar</button>
-        <button role="tab" :aria-selected="tab === 'propuestas'" :class="{ active: tab === 'propuestas' }" @click="tab = 'propuestas'">Propuestas</button>
-        <button role="tab" :aria-selected="tab === 'users'" :class="{ active: tab === 'users' }" @click="tab = 'users'; loadUsers()">{{ isOwner ? 'Administradores' : 'Mi cuenta' }}</button>
-      </nav>
+      <div class="dash">
+        <aside class="side" aria-label="Navegación del Content Studio">
+          <div class="side-brand">
+            <span class="brand-mark" aria-hidden="true">C</span>
+            <div>
+              <p class="eyebrow">Caos en la Mesa</p>
+              <strong class="side-title">Content Studio</strong>
+            </div>
+          </div>
+          <nav class="sidenav" role="tablist" aria-label="Secciones">
+            <button v-for="item in NAV_ITEMS" :key="item.id" role="tab" :aria-selected="tab === item.id" :class="{ active: tab === item.id }" @click="goTab(item.id)">
+              <span class="nav-label">{{ item.id === 'users' && !isOwner ? 'Mi cuenta' : item.label }}</span>
+              <span v-if="item.id === 'biblio' && pendingCount" class="nav-count" :title="`${pendingCount} pendientes de revisión`">{{ pendingCount }}</span>
+            </button>
+          </nav>
+          <div class="side-foot">
+            <span class="muted">Caos en la Mesa · equipo editorial</span>
+          </div>
+        </aside>
+        <div class="main">
+          <header class="pagehead">
+            <div>
+              <p class="crumb">{{ sectionMeta.crumb }}</p>
+              <h2>{{ sectionMeta.title }}</h2>
+              <p class="muted">{{ sectionMeta.desc }}</p>
+            </div>
+            <div class="pagehead-side">
+              <span v-if="adminUser" class="badge" :class="isOwner ? 'unit' : 'mode'">{{ adminUser.username }} · {{ isOwner ? 'propietario' : 'editor' }}</span>
+              <button v-if="tab === 'biblio' && !detail && !showCreate" class="btn btn-primary btn-sm" @click="detail = null; showCreate = true">+ Nueva pregunta</button>
+              <button class="btn btn-secondary btn-sm" @click="logout">Cerrar sesión</button>
+            </div>
+          </header>
 
       <!-- BIBLIOTECA -->
-      <section v-if="tab === 'biblio'" class="panel" aria-label="Preguntas de contenido">
-        <p class="muted">Cada pregunta es una unidad editorial con sus propias respuestas. Crea la pregunta, añade al menos 5 respuestas y muévela por <strong>Borrador → En revisión → Aprobada → Publicada</strong>. Solo el propietario publica.</p>
-        <div class="filters" role="search">
-          <label>Modo
-            <select v-model="fMode" @change="applyFilters">
-              <option value="">Todos</option>
-              <option value="familiar">Familiar</option>
-              <option value="adult">Adult</option>
-              <option value="chaos">Chaos</option>
-            </select>
-          </label>
-          <label>Tipo
-            <select v-model="fKind" @change="applyFilters" title="El flujo principal son preguntas; las respuestas sueltas son legado">
-              <option value="question">Preguntas</option>
-              <option value="">Todo (incluye legado)</option>
-              <option value="answer">Respuestas sueltas (legado)</option>
-              <option value="special">Especiales (solo lectura)</option>
-            </select>
+      <section v-if="tab === 'biblio'" class="dashsec" aria-label="Preguntas de contenido">
+        <div v-if="detail" class="detail">
+          <button class="back" @click="closeDetail">← Volver al listado</button>
+          <p v-if="detailLoading" class="muted" role="status">Cargando ficha…</p>
+          <div v-else class="detail-grid">
+          <div class="detail-main">
+            <div class="detail-head">
+              <p class="badges">
+                <code class="badge id">{{ detail.id }}</code>
+                <span class="badge mode">{{ MODE_LABEL[detail.mode] ?? detail.mode }}</span>
+                <span v-if="detail.is_unit" class="badge unit">unidad · {{ detail.answers?.length ?? 0 }} resp.</span>
+                <span v-else class="badge kind">{{ detail.kind }} · {{ detail.response_format }}</span>
+                <span v-if="showCategory(detail)" class="badge cat">{{ detail.category }}</span>
+                <span class="badge status" :data-s="detail.status">{{ STATUS_LABEL[detail.status] ?? detail.status }}</span>
+              </p>
+              <p v-if="detail.status === 'published'" class="muted">Publicada: los cambios afectan a las futuras partidas. Las que están en curso conservan su contenido.</p>
+            </div>
+
+            <div v-if="confirmAsk && confirmAsk.action === 'status'" class="confirm-bar" role="alertdialog" aria-label="Confirmar cambio de estado">
+              <p>{{ confirmAsk.label }}</p>
+              <div class="row">
+                <button class="btn btn-danger btn-sm" @click="confirmGo">Sí, continuar</button>
+                <button class="btn btn-secondary btn-sm" @click="confirmAsk = null">Cancelar</button>
+              </div>
+            </div>
+
+            <section v-if="editing" class="detail-section" aria-label="Datos de la pregunta">
+              <h4><span class="card-label" aria-hidden="true">Pregunta</span>Texto y categoría</h4>
+              <p v-if="detail.kind === 'question'" class="muted">
+                Valoraciones recibidas:
+                <strong v-if="detailRatings && detailRatings.total > 0">👍 {{ detailRatings.up }} · 👎 {{ detailRatings.down }} · {{ detailRatings.approvalPct }}% ({{ detailRatings.total }} valoraciones recibidas)</strong>
+                <span v-else>Sin valoraciones</span>
+              </p>
+              <label><span class="muted">Texto tal como se leerá en la partida</span><textarea v-model="editing.text" class="input qedit" rows="3" maxlength="280" :disabled="!canEdit(detail)" /></label>
+              <div class="form-grid">
+                <label>Categoría <input v-model="editing.category" class="input" maxlength="40" :disabled="!canEdit(detail)" /></label>
+                <label v-if="editing.kind === 'question' && !editing.is_unit">Formato
+                  <select v-model="editing.response_format" :disabled="!canEdit(detail)">
+                    <option value="cards">cards</option>
+                    <option value="free_text">free_text</option>
+                    <option value="hybrid">hybrid</option>
+                  </select>
+                </label>
+                <label v-if="editing.is_unit" class="check"><input v-model="editing.allow_free_text" type="checkbox" :disabled="!canEdit(detail)" /> Admite respuesta libre</label>
+              </div>
+              <p class="muted">Vista previa en partida: {{ editing.kind === 'question' ? editing.text : `Pregunta… ${editing.text}` }}</p>
+              <div v-if="canEdit(detail)" class="row">
+                <button class="btn btn-primary btn-sm" :disabled="busyId === 'edit-' + editing.id" @click="saveEdit">{{ busyId === 'edit-' + editing.id ? 'Guardando…' : 'Guardar cambios' }}</button>
+                <button class="btn btn-secondary btn-sm" @click="editing = { ...detail }">Descartar cambios</button>
+              </div>
+            </section>
+
+            <section v-if="unitCard?.is_unit" class="detail-section" aria-label="Respuestas propias">
+              <h4>Respuestas ({{ unitCard.answers?.length ?? 0 }})</h4>
+              <p class="muted">Publicar exige al menos 5 respuestas. Libre: {{ unitCard.allow_free_text ? 'sí' : 'no' }}.</p>
+              <ul v-if="(unitCard.answers ?? []).length" class="card-list">
+                <li v-for="(a, i) in unitCard.answers" :key="a.id" class="card-row ans-row">
+                  <span class="ans-n" aria-hidden="true">{{ i + 1 }}</span>
+                  <div class="card-main">
+                    <p v-if="editingAnswerId !== a.id" class="card-text ans-text">{{ a.text }}</p>
+                    <input v-else v-model="editingAnswerText" class="input" maxlength="140" @keyup.enter="saveEditAnswer(a.id)" @keyup.escape="editingAnswerId = null" />
+                    <p class="card-meta"><code>{{ a.id }}</code> · {{ a.category }}</p>
+                  </div>
+                  <div class="card-actions">
+                    <template v-if="canEdit(unitCard)">
+                      <button v-if="editingAnswerId !== a.id" class="btn-mini" :disabled="answersBusy" @click="startEditAnswer(a.id, a.text)">Editar</button>
+                      <template v-else>
+                        <button class="btn-mini accent" :disabled="answersBusy || !editingAnswerText.trim()" @click="saveEditAnswer(a.id)">Guardar</button>
+                        <button class="btn-mini" :disabled="answersBusy" @click="editingAnswerId = null">Cancelar</button>
+                      </template>
+                      <ConfirmButton :disabled="answersBusy" action-label="Eliminar respuesta" @confirm="deleteAnswer(a.id)" />
+                    </template>
+                  </div>
+                </li>
+              </ul>
+              <p v-else class="muted">Sin respuestas todavía.</p>
+              <div v-if="canEdit(unitCard)" class="row">
+                <input v-model="newAnswerText" class="input grow" maxlength="140" placeholder="Nueva respuesta…" @keyup.enter="addAnswer" />
+                <input v-model="newAnswerCategory" class="input" maxlength="40" placeholder="Cat. (opcional)" style="max-width: 160px" />
+                <button class="btn btn-primary btn-sm" :disabled="!newAnswerText.trim() || answersBusy" @click="addAnswer">Añadir</button>
+              </div>
+            </section>
+          </div>
+          <aside class="detail-side">
+
+            <section class="detail-section" aria-label="Estado">
+              <h4>Estado: {{ STATUS_LABEL[detail.status] ?? detail.status }}</h4>
+              <div class="row">
+                <template v-for="s in (NEXT_STATUS[detail.status] ?? [])" :key="s">
+                  <button v-if="s !== 'published' || canPublish" class="btn-mini accent" :disabled="busyId === 'status-' + detail.id" @click="askStatus(detail.id, s)">→ {{ STATUS_LABEL[s] ?? s }}</button>
+                </template>
+                <span v-if="(NEXT_STATUS[detail.status] ?? []).includes('published') && !canPublish" class="muted">Publicar: solo propietario</span>
+              </div>
+            </section>
+
+            <section class="detail-section" aria-label="Más acciones">
+              <h4>Más acciones</h4>
+              <div class="row">
+                <button v-if="detail.kind !== 'special'" class="btn-mini" :disabled="busyId === 'dup-' + detail.id" @click="duplicate(detail.id)" title="Crear una variante como borrador">Duplicar</button>
+                <button v-if="detail.kind === 'question'" class="btn-mini" :disabled="combosBusy" @click="showCombos(detail.id)">Vista previa</button>
+                <ConfirmButton v-if="canDelete(detail)" :disabled="!!busyId" action-label="Eliminar carta" @confirm="deleteCard(detail.id)" />
+                <span v-else-if="detail.kind !== 'special'" class="muted">Para eliminarla, despublícala primero (Borrador o Archivada).</span>
+              </div>
+              <div v-if="combosPreview" class="preview-box">
+                <h4>Vista previa <button class="btn-mini" @click="combosPreview = null">cerrar</button></h4>
+                <p class="muted">Cómo quedaría con respuestas publicadas reales (revisión manual, no es IA).</p>
+                <ul v-if="combosPreview.combos.length">
+                  <li v-for="combo in combosPreview.combos" :key="combo.answerId" class="muted">«{{ combo.rendered }}» <span class="card-meta">({{ combo.answerId }})</span></li>
+                </ul>
+                <p v-else class="muted">Sin respuestas publicadas en este modo todavía.</p>
+              </div>
+              <div v-if="historyRows" class="preview-box">
+                <h4>Historial</h4>
+                <ul>
+                  <li v-for="(h, i) in historyRows" :key="i" class="muted">{{ h.changed_at }} — {{ h.change }} {{ h.note }}</li>
+                </ul>
+                <p v-if="!historyRows.length" class="muted">Sin cambios registrados.</p>
+              </div>
+            </section>
+          </aside>
+          </div>
+        </div>
+
+        <template v-else>
+        <div v-if="!showCreate" class="kpis" role="group" aria-label="Resumen editorial">
+          <button class="kpi" @click="filterByStatus('')" :class="{ active: !fStatus }">
+            <span class="kpi-n">{{ kpiTotal }}</span><span class="kpi-l">Preguntas</span>
+          </button>
+          <button class="kpi ok" @click="filterByStatus('published')" :class="{ active: fStatus === 'published' }">
+            <span class="kpi-n">{{ kpiCount('published') }}</span><span class="kpi-l">Publicadas</span>
+          </button>
+          <button class="kpi warn" @click="filterByStatus('pending')" :class="{ active: fStatus === 'pending' }">
+            <span class="kpi-n">{{ kpiCount('pending') }}</span><span class="kpi-l">En revisión</span>
+          </button>
+          <button class="kpi" @click="filterByStatus('draft')" :class="{ active: fStatus === 'draft' }">
+            <span class="kpi-n">{{ kpiCount('draft') }}</span><span class="kpi-l">Borradores</span>
+          </button>
+        </div>
+        <div class="filters toolbar" role="search">
+          <label class="grow">Buscar
+            <input v-model="fSearch" class="input" placeholder="Texto… (Enter para buscar)" @keyup.enter="applyFilters" />
           </label>
           <label>Estado
             <select v-model="fStatus" @change="applyFilters">
@@ -844,25 +1165,42 @@ onMounted(() => {
               <option value="archived">Archivado</option>
             </select>
           </label>
-          <label>Rating
-            <select v-model="fRating" @change="applyFilters">
-              <option value="">Todos</option>
-              <option value="familiar">Familiar</option>
-              <option value="adult">Adulto</option>
-            </select>
-          </label>
-          <label>Categoría
-            <select v-model="fCategory" @change="applyFilters">
-              <option value="">Todas</option>
-              <option v-for="c in categories" :key="c" :value="c">{{ c }}</option>
-            </select>
-          </label>
-          <label class="grow">Buscar
-            <input v-model="fSearch" class="input" placeholder="Texto… (Enter para buscar)" @keyup.enter="applyFilters" />
-          </label>
           <button class="btn btn-secondary btn-sm" :disabled="loadingCards" @click="applyFilters">Filtrar</button>
           <button class="btn btn-secondary btn-sm" :disabled="!activeFilters.length" @click="clearFilters">Limpiar</button>
-          <button class="btn btn-primary btn-sm" @click="showCreate = !showCreate">+ Nueva pregunta</button>
+          <details class="more-filters">
+            <summary>Más filtros</summary>
+            <div class="filters">
+              <label>Modo
+                <select v-model="fMode" @change="applyFilters">
+                  <option value="">Todos</option>
+                  <option value="familiar">Familiar</option>
+                  <option value="adult">Adult</option>
+                  <option value="chaos">Chaos</option>
+                </select>
+              </label>
+              <label>Tipo
+                <select v-model="fKind" @change="applyFilters" title="El flujo principal son preguntas; las respuestas sueltas son legado">
+                  <option value="question">Preguntas</option>
+                  <option value="">Todo (incluye legado)</option>
+                  <option value="answer">Respuestas sueltas (legado)</option>
+                  <option value="special">Especiales (solo lectura)</option>
+                </select>
+              </label>
+              <label>Rating
+                <select v-model="fRating" @change="applyFilters">
+                  <option value="">Todos</option>
+                  <option value="familiar">Familiar</option>
+                  <option value="adult">Adulto</option>
+                </select>
+              </label>
+              <label>Categoría
+                <select v-model="fCategory" @change="applyFilters">
+                  <option value="">Todas</option>
+                  <option v-for="c in categories" :key="c" :value="c">{{ c }}</option>
+                </select>
+              </label>
+            </div>
+          </details>
         </div>
 
         <div v-if="activeFilters.length" class="chips" aria-label="Filtros activos">
@@ -870,15 +1208,8 @@ onMounted(() => {
           <span class="muted">{{ totalCards }} resultado{{ totalCards === 1 ? '' : 's' }}</span>
         </div>
 
-        <div v-if="confirmAsk && confirmAsk.action === 'status'" class="confirm-bar" role="alertdialog" aria-label="Confirmar cambio de estado">
-          <p>{{ confirmAsk.label }}</p>
-          <div class="row">
-            <button class="btn btn-danger btn-sm" @click="confirmGo">Sí, continuar</button>
-            <button class="btn btn-secondary btn-sm" @click="confirmAsk = null">Cancelar</button>
-          </div>
-        </div>
-
         <div v-if="showCreate" class="card-form">
+          <button class="back" @click="showCreate = false">← Volver al listado</button>
           <h4>Nueva pregunta (se guarda como borrador)</h4>
           <p class="muted">Sin selectores: escribe la pregunta y sus respuestas. Se publica solo tras revisión y aprobación.</p>
           <div class="form-grid">
@@ -933,6 +1264,7 @@ onMounted(() => {
           </div>
         </div>
 
+        <template v-if="!showCreate">
         <p v-if="loadingCards" class="muted" role="status">Cargando…</p>
         <template v-else>
           <p v-if="!cards.length && totalCards > 0" class="empty" role="status">Sin resultados con estos filtros. <button class="link-btn" @click="clearFilters">Limpiar filtros</button></p>
@@ -940,35 +1272,20 @@ onMounted(() => {
           <template v-else>
             <ul class="card-list">
               <li v-for="c in cards" :key="c.id" class="card-row" :class="{ special: c.kind === 'special' }">
-                <div class="card-main">
-                  <p class="card-text">{{ c.text }}</p>
-                  <p class="badges">
-                    <code class="badge id">{{ c.id }}</code>
-                    <span class="badge mode">{{ c.mode }}</span>
-                    <span class="badge kind">{{ c.kind }}</span>
-                    <span v-if="c.kind === 'question' && !c.is_unit" class="badge fmt">{{ c.response_format }}</span>
-                    <span v-if="c.is_unit" class="badge unit">unidad · {{ c.answers?.length ?? 0 }} resp.</span>
-                    <span v-if="c.kind === 'special'" class="badge effect">efecto {{ effectId(c) }}</span>
-                    <span class="badge rating">{{ c.contentRating ?? '—' }}</span>
-                    <span class="badge cat">{{ c.category }}</span>
-                    <span class="badge status" :data-s="c.status">{{ STATUS_LABEL[c.status] ?? c.status }}</span>
-                  </p>
-                  <p v-if="c.kind === 'special'" class="muted">Solo lectura: conserva el efecto de juego original.</p>
-                  <p v-else-if="c.status === 'published'" class="muted">Publicada: duplícala para editar sin tocar el mazo.</p>
-                  <p v-else-if="c.is_unit" class="muted">Pregunta con {{ c.answers?.length ?? 0 }} respuestas propias · libre: {{ c.allow_free_text ? 'sí' : 'no' }}.</p>
-                </div>
-                <div class="card-actions">
-                  <button v-if="canEdit(c)" class="btn-mini" :disabled="!!busyId" @click="editing = { ...c }">Editar</button>
-                  <button v-if="c.kind !== 'special'" class="btn-mini" :disabled="busyId === 'dup-' + c.id" @click="duplicate(c.id)">Duplicar</button>
-                  <button class="btn-mini" @click="showHistory(c.id)">Historial</button>
-                    <ConfirmButton v-if="c.kind !== 'special' && c.status !== 'published'" :disabled="!!busyId" action-label="Eliminar carta" @confirm="deleteCard(c.id)" />
-                  <button v-if="c.kind === 'question'" class="btn-mini" :disabled="combosBusy" @click="showCombos(c.id)">Vista previa</button>
-                  <button v-if="c.is_unit" class="btn-mini accent" @click="openUnit(c.id)">Respuestas ({{ c.answers?.length ?? 0 }})</button>
-                  <template v-for="s in (NEXT_STATUS[c.status] ?? [])" :key="s">
-                    <button v-if="s !== 'published' || canPublish" class="btn-mini accent" :disabled="busyId === 'status-' + c.id" @click="askStatus(c.id, s)" :title="s === 'published' ? 'Publicar: entra en los mazos (solo propietario)' : 'Cambiar estado'">→ {{ STATUS_LABEL[s] ?? s }}</button>
-                  </template>
-                  <span v-if="(NEXT_STATUS[c.status] ?? []).includes('published') && !canPublish" class="muted">Publicar: solo propietario</span>
-                </div>
+                <button class="row-open" @click="openDetail(c.id)" :aria-label="`Abrir ${c.text}`">
+                  <span class="rail" :data-s="c.status" aria-hidden="true"></span>
+                  <span class="row-body">
+                    <span class="card-text">{{ c.text }}</span>
+                    <span class="badges">
+                      <span class="badge status" :data-s="c.status">{{ STATUS_LABEL[c.status] ?? c.status }}</span>
+                      <span class="badge mode">{{ MODE_LABEL[c.mode] ?? c.mode }}</span>
+                      <span v-if="c.is_unit" class="badge unit">{{ c.answers?.length ?? 0 }} resp.</span>
+                      <span v-if="showCategory(c)" class="badge cat">{{ c.category }}</span>
+                    </span>
+                    <span v-if="c.status === 'published'" class="muted">Se edita directamente: los cambios valen para futuras partidas.</span>
+                  </span>
+                  <span class="go" aria-hidden="true">›</span>
+                </button>
               </li>
             </ul>
             <nav class="pager" aria-label="Paginación">
@@ -987,81 +1304,13 @@ onMounted(() => {
             </nav>
           </template>
         </template>
+        </template>
 
-        <div v-if="editing" class="card-form">
-          <h4>Editando <code>{{ editing.id }}</code> ({{ editing.status }})</h4>
-          <label>Texto <textarea v-model="editing.text" class="input" rows="2" maxlength="280" /></label>
-          <div class="form-grid">
-            <label>Categoría <input v-model="editing.category" class="input" maxlength="40" /></label>
-            <label v-if="editing.kind === 'question' && !editing.is_unit">Formato
-              <select v-model="editing.response_format">
-                <option value="cards">cards</option>
-                <option value="free_text">free_text</option>
-                <option value="hybrid">hybrid</option>
-              </select>
-            </label>
-            <label v-if="editing.is_unit" class="check"><input v-model="editing.allow_free_text" type="checkbox" /> Admite respuesta libre</label>
-          </div>
-          <p class="muted">Vista previa en partida: {{ editing.kind === 'question' ? editing.text : `Pregunta… ${editing.text}` }}</p>
-          <div class="row">
-            <button class="btn btn-primary btn-sm" :disabled="busyId === 'edit-' + editing.id" @click="saveEdit">{{ busyId === 'edit-' + editing.id ? 'Guardando…' : 'Guardar' }}</button>
-            <button class="btn btn-secondary btn-sm" @click="editing = null">Cancelar</button>
-          </div>
-        </div>
-
-        <div v-if="historyRows" class="card-form">
-          <h4>Historial de <code>{{ historyFor }}</code> <button class="btn-mini" @click="historyRows = null">cerrar</button></h4>
-          <ul>
-            <li v-for="(h, i) in historyRows" :key="i" class="muted">{{ h.changed_at }} — {{ h.change }} {{ h.note }}</li>
-          </ul>
-          <p v-if="!historyRows.length" class="muted">Sin cambios registrados.</p>
-        </div>
-
-        <div v-if="combosPreview" class="card-form">
-          <h4>Vista previa de <code>{{ combosPreview.id }}</code> <button class="btn-mini" @click="combosPreview = null">cerrar</button></h4>
-          <p class="muted">Cómo quedaría con respuestas publicadas reales (revisión manual, no es IA).</p>
-          <ul v-if="combosPreview.combos.length">
-            <li v-for="combo in combosPreview.combos" :key="combo.answerId" class="muted">«{{ combo.rendered }}» <span class="card-meta">({{ combo.answerId }})</span></li>
-          </ul>
-          <p v-else class="muted">Sin respuestas publicadas en este modo todavía.</p>
-        </div>
-
-        <div v-if="unitCard?.is_unit" class="card-form">
-          <h4>Respuestas de <code>{{ unitCard.id }}</code> ({{ unitCard.answers?.length ?? 0 }}) <button class="btn-mini" @click="unitCard = null">cerrar</button></h4>
-          <p class="card-text">{{ unitCard.text }}</p>
-          <p class="muted">Publicar exige al menos 5 respuestas. Libre: {{ unitCard.allow_free_text ? 'sí' : 'no' }}.</p>
-          <ul v-if="(unitCard.answers ?? []).length" class="card-list">
-            <li v-for="a in unitCard.answers" :key="a.id" class="card-row">
-              <div class="card-main">
-                <p v-if="editingAnswerId !== a.id" class="card-text">{{ a.text }}</p>
-                <input v-else v-model="editingAnswerText" class="input" maxlength="140" @keyup.enter="saveEditAnswer(a.id)" @keyup.escape="editingAnswerId = null" />
-                <p class="card-meta"><code>{{ a.id }}</code> · {{ a.category }}</p>
-              </div>
-              <div class="card-actions">
-                <template v-if="canEdit(unitCard)">
-                  <button v-if="editingAnswerId !== a.id" class="btn-mini" :disabled="answersBusy" @click="startEditAnswer(a.id, a.text)">Editar</button>
-                  <template v-else>
-                    <button class="btn-mini accent" :disabled="answersBusy || !editingAnswerText.trim()" @click="saveEditAnswer(a.id)">Guardar</button>
-                    <button class="btn-mini" :disabled="answersBusy" @click="editingAnswerId = null">Cancelar</button>
-                  </template>
-                  <ConfirmButton :disabled="answersBusy" action-label="Eliminar respuesta" @confirm="deleteAnswer(a.id)" />
-                </template>
-              </div>
-            </li>
-          </ul>
-          <p v-else class="muted">Sin respuestas todavía.</p>
-          <div v-if="canEdit(unitCard)" class="row">
-            <input v-model="newAnswerText" class="input grow" maxlength="140" placeholder="Nueva respuesta…" @keyup.enter="addAnswer" />
-            <input v-model="newAnswerCategory" class="input" maxlength="40" placeholder="Cat. (opcional)" style="max-width: 160px" />
-            <button class="btn btn-primary btn-sm" :disabled="!newAnswerText.trim() || answersBusy" @click="addAnswer">Añadir</button>
-          </div>
-        </div>
+        </template>
       </section>
 
       <!-- GENERAR -->
-      <section v-if="tab === 'generar'" class="panel">
-        <h3>Generar prompt para IA externa</h3>
-        <p class="muted">Sin integración ni costes: construye un prompt con tus mazos reales y cópialo a ChatGPT, OpenCode u otra IA. La salida es JSON importable en Propuestas.</p>
+      <section v-if="tab === 'generar'" class="dashsec">
         <div class="form-grid">
           <label>Modo
             <select v-model="gMode">
@@ -1120,9 +1369,7 @@ onMounted(() => {
       </section>
 
       <!-- PROPUESTAS -->
-      <section v-if="tab === 'propuestas'" class="panel">
-        <h3>Bandeja de propuestas</h3>
-        <p class="muted">Pega el JSON generado por la IA (formatos <code>studio-proposals/1</code> y <code>studio-proposals/2</code>). Se valida antes de guardar; nada se publica solo.</p>
+      <section v-if="tab === 'propuestas'" class="dashsec">
         <label>JSON de la IA <textarea v-model="importText" class="input prompt-box" rows="6" placeholder='{"version":"studio-proposals/2",...}' /></label>
         <div class="row">
           <button class="btn btn-primary btn-sm" :disabled="!importText.trim() || busyId === 'import'" @click="importProposal">{{ busyId === 'import' ? 'Importando…' : 'Importar y validar' }}</button>
@@ -1160,10 +1407,68 @@ onMounted(() => {
       </section>
 
       <!-- ADMINISTRADORES (solo owner) + MI CUENTA (todos) -->
-      <section v-if="tab === 'users'" class="panel" aria-label="Gestión de administradores">
+      <!-- VALORACIONES -->
+      <section v-if="tab === 'ratings'" class="dashsec" aria-label="Valoraciones de preguntas">
+        <div class="tabs">
+          <button v-for="p in RATING_PRESETS" :key="p.id" :class="{ active: rPreset === p.id }" @click="rPreset = p.id; applyRatingFilters()">{{ p.label }}</button>
+        </div>
+        <div class="filters">
+          <label>Modo
+            <select v-model="rMode" @change="applyRatingFilters()">
+              <option value="">Todos</option>
+              <option value="familiar">Familiar</option>
+              <option value="adult">Adulto</option>
+              <option value="chaos">Caos</option>
+            </select>
+          </label>
+          <label>Estado
+            <select v-model="rStatus" @change="applyRatingFilters()">
+              <option value="">Todos</option>
+              <option value="draft">Borrador</option>
+              <option value="pending">En revisión</option>
+              <option value="approved">Aprobada</option>
+              <option value="published">Publicada</option>
+              <option value="archived">Archivada</option>
+            </select>
+          </label>
+          <label>Orden
+            <select v-model="rSort" @change="applyRatingFilters()">
+              <option value="approval">% aprobación</option>
+              <option value="total">N.º valoraciones</option>
+              <option value="up">N.º 👍</option>
+              <option value="down">N.º 👎</option>
+            </select>
+          </label>
+          <label>Dirección
+            <select v-model="rOrder" @change="applyRatingFilters()">
+              <option value="desc">Desc</option>
+              <option value="asc">Asc</option>
+            </select>
+          </label>
+          <label class="grow">Buscar <input v-model="rSearch" class="input" placeholder="Texto…" @keyup.enter="applyRatingFilters()" /></label>
+          <button class="btn btn-secondary btn-sm" @click="applyRatingFilters()">Filtrar</button>
+          <button class="btn btn-secondary btn-sm" :disabled="busyId === 'reconcile'" @click="reconcileRatings">{{ busyId === 'reconcile' ? 'Reconciliando…' : 'Reconciliar contadores' }}</button>
+        </div>
+        <p class="muted">{{ ratedTotal }} preguntas · página {{ rPage }}</p>
+        <ul class="card-list">
+          <li v-for="c in ratedCards" :key="c.id" class="card-row">
+            <div class="card-main">
+              <p class="card-text">{{ c.text }}</p>
+              <p class="card-meta"><code>{{ c.id.slice(0, 8) }}</code> · {{ MODE_LABEL[c.mode] ?? c.mode }} · {{ STATUS_LABEL[c.status as keyof typeof STATUS_LABEL] ?? c.status }} · {{ c.category }} · <strong>{{ ratingLabel(c.rating) }}</strong> <span v-if="c.rating.total > 0">· 👍 {{ c.rating.up }} · 👎 {{ c.rating.down }}</span></p>
+            </div>
+            <div class="card-actions"><button class="btn-mini accent" :disabled="!!busyId" @click="openFromRatings(c.id)">Abrir ficha</button></div>
+          </li>
+        </ul>
+        <p v-if="!ratedCards.length" class="muted">Sin preguntas para este filtro.</p>
+        <div class="row">
+          <button class="btn-mini" :disabled="rPage <= 1" @click="rPage--; loadRated()">← Anterior</button>
+          <button class="btn-mini" :disabled="ratedCards.length < pageSize" @click="rPage++; loadRated()">Siguiente →</button>
+        </div>
+      </section>
+
+      <section v-if="tab === 'users'" class="dashsec" aria-label="Gestión de administradores">
         <template v-if="isOwner">
-        <h3>Administradores</h3>
-        <p class="muted">Cada colaborador entra con su propio usuario y contraseña. <strong>Editor</strong>: crea y edita preguntas, pero no publica ni gestiona usuarios. <strong>Propietario</strong>: publica y gestiona accesos. Nunca compartas tu cuenta.</p>
+        <p class="muted">Cada colaborador entra con su propio usuario y contraseña. Nunca compartas tu cuenta.</p>
         <div class="row">
           <button class="btn btn-primary btn-sm" @click="showNewAdmin = !showNewAdmin">{{ showNewAdmin ? 'Ocultar formulario' : '+ Invitar administrador' }}</button>
           <button class="btn btn-secondary btn-sm" :disabled="loadingUsers" @click="loadUsers">Recargar</button>
@@ -1222,8 +1527,7 @@ onMounted(() => {
         </div>
         </template>
         <template v-else>
-          <h3>Mi cuenta</h3>
-          <p class="muted">Has entrado como <strong>{{ adminUser?.username }}</strong> (editor). Puedes crear y editar preguntas, pero no publicar ni gestionar usuarios.</p>
+          <p class="muted">Has entrado como <strong>{{ adminUser?.username }}</strong> (editor).</p>
           <div class="card-form">
             <h4>Cambiar mi contraseña</h4>
             <div class="form-grid">
@@ -1237,115 +1541,225 @@ onMounted(() => {
           </div>
         </template>
       </section>
+        </div>
+      </div>
 
     </template>
   </div>
 </template>
 
 <style scoped>
-.studio { max-width: 1060px; margin: 0 auto; padding: 20px 16px 64px; display: grid; gap: 16px; }
-.studio-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
-.studio-head h2 { margin: 0; font-size: 1.8rem; letter-spacing: -.01em; }
-.studio-head-actions { display: flex; gap: 8px; align-items: center; }
-.pending-chip { background: rgba(255, 210, 63, .15); border: 1px solid rgba(255, 210, 63, .5); color: #ffd23f; border-radius: 999px; padding: 4px 12px; font-size: .8rem; font-weight: 600; }
-.panel { background: rgba(255, 255, 255, .03); border: 1px solid rgba(255, 255, 255, .09); border-radius: 18px; padding: 18px; display: grid; gap: 14px; }
-.panel h3 { margin: 0; font-size: 1.1rem; }
-.muted { opacity: .65; font-size: .85rem; margin: 0; }
-.banner { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.studio {
+  --bg: #121018;
+  --surface: #1f1b2b;
+  --surface2: #2a2540;
+  --ink: #f6f2e8;
+  --muted: #b8b2c9;
+  --acid: #d7ff5f;
+  --pink: #ff5ca8;
+  --violet: #7a5cff;
+  --orange: #ffb020;
+  --line: rgba(255, 255, 255, 0.1);
+  max-width: 1400px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 18px;
+  color: var(--ink);
+}
+.banner { display: flex; gap: 10px; align-items: center; justify-content: space-between; background: rgba(31, 27, 43, .9); border: 1px solid var(--line); padding: 12px 16px; border-radius: 14px; font-weight: 600; }
+.ok-banner { border-color: rgba(215, 255, 95, .45); }
+.error-banner { border-color: rgba(255, 92, 168, .5); }
 .link-btn { background: none; border: none; color: inherit; text-decoration: underline; cursor: pointer; font-size: inherit; padding: 2px 4px; }
 
-/* Pestañas */
+/* Cabecera del dashboard */
+.dash { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 20px; align-items: start; }
+.side { position: sticky; top: 16px; background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 22px; padding: 18px 14px; display: grid; gap: 16px; align-content: start; max-height: calc(100vh - 32px); overflow: auto; }
+.side-brand { display: flex; gap: 10px; align-items: center; padding: 0 6px; }
+.brand-mark { width: 36px; height: 36px; border-radius: 11px; background: var(--acid); color: #121018; display: grid; place-items: center; font-weight: 800; font-size: 22px; transform: rotate(-6deg); box-shadow: 4px 4px 0 rgba(255, 92, 168, .6); font-family: 'Bricolage Grotesque', sans-serif; flex-shrink: 0; }
+.eyebrow { color: var(--acid); font-weight: 700; text-transform: uppercase; letter-spacing: .14em; font-size: .68rem; margin: 0 0 2px; }
+.side-title { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1.02rem; letter-spacing: -.01em; }
+.sidenav { display: grid; gap: 4px; }
+.sidenav button { display: flex; align-items: center; gap: 10px; background: transparent; border: 0; color: var(--muted); border-radius: 12px; padding: 11px 12px; font-weight: 700; font-size: .9rem; cursor: pointer; text-align: left; border-left: 3px solid transparent; }
+.sidenav button:hover { color: var(--ink); background: rgba(255, 255, 255, .04); }
+.sidenav button.active { color: var(--ink); background: rgba(215, 255, 95, .08); border-left-color: var(--acid); }
+.sidenav button:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
+.nav-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: .45; flex-shrink: 0; }
+.sidenav button.active .nav-dot { opacity: 1; color: var(--acid); }
+.nav-label { flex: 1; }
+.nav-count { background: rgba(255, 176, 32, .15); border: 1px solid rgba(255, 176, 32, .5); color: var(--orange); border-radius: 999px; padding: 1px 9px; font-size: .72rem; font-weight: 800; }
+.side-foot { border-top: 1px solid var(--line); padding: 12px 6px 0; color: var(--muted); font-size: .78rem; }
+.main { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.pagehead { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; }
+.pagehead .crumb { color: var(--acid); font-weight: 700; text-transform: uppercase; letter-spacing: .14em; font-size: .7rem; margin: 0 0 4px; }
+.pagehead h2 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.2rem); font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; letter-spacing: -.02em; line-height: 1; }
+.pagehead .muted { margin-top: 6px; max-width: 640px; }
+.pagehead-side { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dashsec { display: grid; gap: 16px; align-content: start; min-width: 0; }
+
+/* KPIs editoriales */
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.kpi { background: rgba(255, 255, 255, .03); border: 1px solid var(--line); border-radius: 16px; padding: 12px 16px; display: grid; gap: 2px; text-align: left; color: inherit; cursor: pointer; transition: border-color .12s, transform .12s; font: inherit; }
+.kpi:hover { border-color: rgba(215, 255, 95, .5); transform: translateY(-1px); }
+.kpi.active { border-color: var(--acid); background: rgba(215, 255, 95, .07); }
+.kpi-n { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1.7rem; line-height: 1; }
+.kpi-l { color: var(--muted); font-size: .76rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+.kpi.ok .kpi-n { color: #34d399; }
+.kpi.warn .kpi-n { color: var(--orange); }
+
+/* Pestañas de presets (valoraciones) */
 .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
-.tabs button { background: transparent; border: 1px solid rgba(255, 255, 255, .15); color: inherit; border-radius: 999px; padding: 9px 18px; cursor: pointer; font-size: .9rem; }
-.tabs button:hover { border-color: rgba(200, 243, 29, .6); }
-.tabs button.active { background: #c8f31d; color: #111; border-color: #c8f31d; font-weight: 700; }
-.tabs button:focus-visible { outline: 2px solid #c8f31d; outline-offset: 2px; }
+.tabs button { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 9px 18px; border-radius: 999px; font-weight: 700; font-size: .85rem; cursor: pointer; min-height: 40px; }
+.tabs button:hover { color: var(--ink); border-color: rgba(215, 255, 95, .5); }
+.tabs button.active { background: var(--acid); color: #121018; border-color: var(--acid); font-weight: 800; }
+.tabs button:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
 
-/* Botones unificados */
-.btn { font: inherit; border-radius: 12px; padding: 10px 18px; font-size: .92rem; font-weight: 600; cursor: pointer; border: 1px solid transparent; transition: opacity .15s, transform .05s; }
-.btn:active { transform: translateY(1px); }
-.btn-primary { background: #c8f31d; color: #111; border-color: #c8f31d; }
-.btn-primary:hover { opacity: .92; }
-.btn-secondary { background: transparent; color: inherit; border-color: rgba(255, 255, 255, .22); }
-.btn-secondary:hover { border-color: rgba(200, 243, 29, .6); }
-.btn-danger { background: rgba(255, 92, 92, .14); color: #ff8a8a; border-color: rgba(255, 92, 92, .5); }
-.btn-danger:hover { background: rgba(255, 92, 92, .22); }
-.btn-sm { padding: 8px 14px; font-size: .85rem; border-radius: 10px; }
-.btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn:focus-visible { outline: 2px solid #c8f31d; outline-offset: 2px; }
+/* Barra de herramientas */
+.toolbar { background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; }
 
-.btn-mini { font: inherit; background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .18); color: inherit; border-radius: 8px; padding: 6px 11px; font-size: .78rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
-.btn-mini:hover { border-color: rgba(200, 243, 29, .6); }
-.btn-mini.accent { border-color: rgba(200, 243, 29, .55); color: #c8f31d; }
-.btn-mini.danger { border-color: rgba(255, 92, 92, .5); color: #ff8a8a; }
+/* Botones */
+.btn { font: inherit; border-radius: 14px; padding: 12px 20px; font-size: .92rem; font-weight: 800; cursor: pointer; border: 0; transition: transform .12s, box-shadow .12s, opacity .15s; display: inline-flex; align-items: center; justify-content: center; min-height: 48px; }
+.btn-primary { background: var(--acid); color: #121018; font-family: 'Bricolage Grotesque', sans-serif; box-shadow: 4px 4px 0 rgba(255, 92, 168, .55); }
+.btn-primary:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 rgba(255, 92, 168, .55); }
+.btn-primary:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 1px 1px 0 rgba(255, 92, 168, .55); }
+.btn-secondary { background: transparent; color: var(--ink); border: 2px solid rgba(255, 255, 255, .22); box-shadow: none; }
+.btn-secondary:hover { border-color: rgba(215, 255, 95, .6); }
+.btn-danger { background: rgba(255, 92, 168, .14); color: #ff8a8a; border: 1px solid rgba(255, 92, 168, .5); box-shadow: none; }
+.btn-danger:hover { background: rgba(255, 92, 168, .22); }
+.btn-sm { padding: 9px 16px; font-size: .85rem; min-height: 40px; border-radius: 12px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; transform: none; }
+.btn:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
+
+.btn-mini { font: inherit; background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .18); color: inherit; border-radius: 10px; padding: 8px 13px; font-size: .8rem; font-weight: 700; cursor: pointer; white-space: nowrap; min-height: 36px; transition: border-color .12s, background .12s; }
+.btn-mini:hover { border-color: rgba(215, 255, 95, .6); }
+.btn-mini.accent { border-color: rgba(215, 255, 95, .55); color: var(--acid); }
+.btn-mini.danger { border-color: rgba(255, 92, 168, .5); color: #ff8a8a; }
 .btn-mini:disabled { opacity: .45; cursor: not-allowed; }
-.btn-mini:focus-visible { outline: 2px solid #c8f31d; outline-offset: 2px; }
+.btn-mini:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
 
 /* Filtros */
-.filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
-.filters label, .form-grid label, .field { display: grid; gap: 5px; font-size: .78rem; font-weight: 600; opacity: 1; }
+.filters { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.filters label, .form-grid label, .field { display: grid; gap: 6px; font-size: .8rem; font-weight: 700; color: #e9e4f5; align-content: start; }
 .filters label { min-width: 120px; }
-.form-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.form-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end; }
 .grow { flex: 1; min-width: 170px; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.chip { display: inline-flex; gap: 6px; align-items: center; background: rgba(200, 243, 29, .1); border: 1px solid rgba(200, 243, 29, .4); border-radius: 999px; padding: 3px 6px 3px 12px; font-size: .78rem; }
+.chip { display: inline-flex; gap: 6px; align-items: center; background: rgba(215, 255, 95, .1); border: 1px solid rgba(215, 255, 95, .4); border-radius: 999px; padding: 4px 6px 4px 12px; font-size: .78rem; font-weight: 700; }
 .chip-x { background: none; border: none; color: inherit; cursor: pointer; font-size: .95rem; line-height: 1; padding: 0 4px; opacity: .8; }
 .chip-x:hover { opacity: 1; }
 
-/* Lista de cartas */
-.card-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.card-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; background: rgba(0, 0, 0, .25); border: 1px solid rgba(255, 255, 255, .08); border-radius: 14px; padding: 12px 14px; }
+/* Biblioteca: filas editoriales densas */
+.card-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.card-row { background: rgba(255, 255, 255, .03); border: 1px solid var(--line); border-radius: 16px; padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; transition: border-color .12s, background .12s; overflow: hidden; }
 .card-row.special { border-color: rgba(200, 150, 255, .45); background: rgba(120, 80, 200, .07); }
-.card-main { min-width: 0; display: grid; gap: 7px; }
-.card-text { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+li.card-row:has(.row-open) { padding: 0; grid-template-columns: 1fr; }
+li.card-row:has(.row-open):hover { border-color: rgba(215, 255, 95, .45); background: rgba(215, 255, 95, .03); }
+.row-open { all: unset; display: grid; grid-template-columns: 4px minmax(0, 1fr) auto; gap: 14px; align-items: center; width: 100%; cursor: pointer; box-sizing: border-box; padding: 12px 16px 12px 12px; }
+.row-open:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
+.rail { width: 4px; align-self: stretch; border-radius: 99px; background: var(--muted); opacity: .5; }
+.rail[data-s="published"] { background: #34d399; opacity: 1; }
+.rail[data-s="approved"] { background: #7dd3fc; opacity: 1; }
+.rail[data-s="pending"] { background: var(--orange); opacity: 1; }
+.rail[data-s="draft"] { background: var(--muted); }
+.rail[data-s="rejected"], .rail[data-s="inactive"], .rail[data-s="archived"] { background: transparent; border: 1px solid rgba(255, 255, 255, .25); }
+.row-body { min-width: 0; display: grid; gap: 6px; }
+.card-text { margin: 0; line-height: 1.35; overflow-wrap: anywhere; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 700; font-size: 1.04rem; letter-spacing: -.01em; }
+.row-open:hover .card-text { color: var(--acid); }
+.go { color: var(--muted); font-size: 1.4rem; font-weight: 800; line-height: 1; }
+li.card-row:has(.row-open):hover .go { color: var(--acid); }
 .badges { margin: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.badge { display: inline-block; font-size: .72rem; font-weight: 600; border-radius: 999px; padding: 2px 10px; border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .05); }
-.badge.id { font-family: ui-monospace, monospace; font-weight: 400; opacity: .85; }
+.badge { display: inline-flex; gap: 6px; align-items: center; font-size: .7rem; font-weight: 800; letter-spacing: .04em; border-radius: 999px; padding: 3px 10px; border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .05); color: var(--muted); }
+.badge.id { font-family: ui-monospace, monospace; font-weight: 400; }
 .badge.mode { border-color: rgba(125, 211, 252, .45); color: #7dd3fc; }
-.badge.kind { border-color: rgba(200, 243, 29, .45); color: #c8f31d; }
-.badge.fmt, .badge.effect { border-color: rgba(200, 150, 255, .5); color: #d3b5ff; }
+.badge.kind { border-color: rgba(215, 255, 95, .45); color: var(--acid); }
+.badge.fmt, .badge.effect { border-color: rgba(122, 92, 255, .55); color: #b3a3ff; }
 .badge.unit { border-color: rgba(52, 211, 153, .55); color: #34d399; }
-.check { display: flex; gap: 8px; align-items: center; font-size: .85rem; }
-.check input { width: auto; }
-.badge.rating { border-color: rgba(255, 210, 63, .45); color: #ffd23f; }
-.badge.cat { opacity: .8; }
+.badge.rating { border-color: rgba(255, 176, 32, .45); color: var(--orange); }
+.badge.cat { opacity: .85; }
+.badge.status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .badge.status[data-s="published"] { border-color: rgba(52, 211, 153, .55); color: #34d399; }
 .badge.status[data-s="approved"] { border-color: rgba(125, 211, 252, .55); color: #7dd3fc; }
-.badge.status[data-s="pending"] { border-color: rgba(255, 210, 63, .55); color: #ffd23f; }
+.badge.status[data-s="pending"] { border-color: rgba(255, 176, 32, .55); color: var(--orange); }
 .badge.status[data-s="draft"] { opacity: .75; }
-.badge.status[data-s="rejected"], .badge.status[data-s="inactive"] { border-color: rgba(255, 255, 255, .2); opacity: .65; }
-.card-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 300px; }
+.badge.status[data-s="rejected"], .badge.status[data-s="inactive"], .badge.status[data-s="archived"] { opacity: .6; }
+.check { display: flex; gap: 10px; align-items: center; font-size: .85rem; }
+.check input { width: 20px; height: 20px; accent-color: var(--pink); flex-shrink: 0; }
+.card-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.card-main { min-width: 0; display: grid; gap: 6px; }
+.card-meta { color: var(--muted); font-size: .78rem; margin: 0; overflow-wrap: anywhere; }
 code { font-family: ui-monospace, monospace; font-size: .78em; }
-.empty { border: 1px dashed rgba(255, 255, 255, .25); border-radius: 14px; padding: 22px; text-align: center; }
+.empty { border: 1px dashed rgba(255, 255, 255, .25); border-radius: 18px; padding: 26px; text-align: center; color: var(--muted); }
 
 /* Paginación */
 .pager { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
-.page-size { display: flex; gap: 8px; align-items: center; font-size: .8rem; font-weight: 600; }
+.page-size { display: flex; gap: 8px; align-items: center; font-size: .8rem; font-weight: 700; }
 .page-size select { width: auto; }
 .page-nav { display: flex; gap: 6px; align-items: center; }
 
 /* Formularios y diálogo de confirmación */
-.card-form { border: 1px dashed rgba(200, 243, 29, .5); border-radius: 14px; padding: 14px; display: grid; gap: 10px; }
-.card-form h4 { margin: 0; }
+.panel { background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 22px; padding: 20px; display: grid; gap: 16px; align-content: start; }
+.panel.boxed { max-width: 560px; margin: 24px auto; }
+.panel h3 { margin: 0; font-size: 1.2rem; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; }
+.card-form { border: 1px dashed rgba(215, 255, 95, .45); border-radius: 18px; padding: 18px; display: grid; gap: 12px; align-content: start; background: rgba(0, 0, 0, .18); }
+.card-form h4 { margin: 0; font-size: 1rem; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.confirm-bar { border: 1px solid rgba(255, 210, 63, .55); background: rgba(255, 210, 63, .07); border-radius: 14px; padding: 12px 14px; display: grid; gap: 10px; }
-.confirm-bar p { margin: 0; font-weight: 600; }
+.row .grow { min-width: 0; }
+.confirm-bar { border: 1px solid rgba(255, 176, 32, .55); background: rgba(255, 176, 32, .07); border-radius: 18px; padding: 14px 16px; display: grid; gap: 10px; }
+.confirm-bar p { margin: 0; font-weight: 700; }
 .prompt-box { font-family: ui-monospace, monospace; font-size: .78rem; width: 100%; }
-.assist-box { margin-top: 12px; border-top: 1px dashed rgba(255, 255, 255, .18); padding-top: 12px; display: grid; gap: 10px; }
-select, .input { background: rgba(0, 0, 0, .35); border: 1px solid rgba(255, 255, 255, .15); color: inherit; border-radius: 10px; padding: 9px 11px; font-size: .9rem; width: 100%; }
+.assist-box { margin-top: 4px; border-top: 1px dashed rgba(255, 255, 255, .18); padding-top: 14px; display: grid; gap: 12px; }
+select, .input { background: #14121c; color: var(--ink); border: 2px solid rgba(255, 255, 255, .14); border-radius: 12px; padding: 11px 13px; font-size: .9rem; width: 100%; }
 select:hover, .input:hover { border-color: rgba(255, 255, 255, .3); }
-select:focus, .input:focus { outline: none; border-color: #c8f31d; }
-textarea.input { resize: vertical; }
+select:focus, .input:focus { outline: none; border-color: var(--acid); box-shadow: 0 0 0 4px rgba(215, 255, 95, .12); }
+textarea.input { resize: vertical; line-height: 1.5; }
 select:disabled, .input:disabled { opacity: .5; }
 
-.ok-banner { border-color: rgba(52, 211, 153, .5); }
-.error-banner { border-color: rgba(255, 92, 92, .5); }
+/* Ficha de pregunta: 2 columnas en desktop */
+.detail { display: grid; gap: 14px; align-content: start; }
+.detail .back { justify-self: start; background: none; border: 0; color: var(--muted); font-weight: 700; padding: 8px 0; cursor: pointer; font-size: .92rem; min-height: 40px; }
+.detail .back:hover { color: var(--ink); }
+.detail .back { justify-self: start; background: none; border: 0; color: var(--muted); font-weight: 700; padding: 8px 0; cursor: pointer; font-size: .92rem; min-height: 40px; }
+.detail .back:hover { color: var(--ink); }
+.detail-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 320px; align-items: start; }
+.detail-main, .detail-side { display: grid; gap: 14px; align-content: start; min-width: 0; }
+.detail-section { background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 20px; padding: 18px; display: grid; gap: 12px; align-content: start; }
+.detail-section h4 { margin: 0; font-size: 1.02rem; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; letter-spacing: -.01em; display: flex; gap: 8px; align-items: center; }
+.card-label { font-size: .68rem; font-weight: 800; letter-spacing: .16em; color: var(--acid); display: block; margin-bottom: 2px; }
+.qedit { font-family: 'Bricolage Grotesque', sans-serif !important; font-weight: 700; font-size: 1.15rem !important; line-height: 1.35 !important; }
+.ans-n { display: inline-grid; place-items: center; min-width: 28px; height: 28px; border-radius: 9px; background: rgba(215, 255, 95, .12); color: var(--acid); font-weight: 800; font-size: .8rem; flex-shrink: 0; font-family: 'Bricolage Grotesque', sans-serif; }
+.ans-row { display: flex; gap: 10px; align-items: flex-start; }
+.ans-row .card-main { flex: 1; }
+.ans-text { font-family: 'DM Sans', system-ui, sans-serif; font-weight: 600; font-size: .98rem; }
+.preview-box { border-top: 1px dashed rgba(255, 255, 255, .18); padding-top: 12px; display: grid; gap: 8px; }
+.preview-box h4 { margin: 0; font-size: .9rem; display: flex; gap: 8px; align-items: center; justify-content: space-between; font-family: 'Bricolage Grotesque', sans-serif; }
 
+/* Listado: filas clicables */
+.more-filters { width: 100%; }
+.more-filters summary { cursor: pointer; font-size: .82rem; color: var(--muted); font-weight: 700; }
+.more-filters summary:hover { color: var(--ink); }
+.more-filters .filters { margin-top: 8px; }
+
+@media (max-width: 1100px) {
+  .detail-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 980px) {
+  .studio { max-width: 100%; }
+  .dash { grid-template-columns: 1fr; }
+  .side { position: sticky; top: 0; z-index: 20; max-height: none; border-radius: 0 0 20px 20px; padding: 10px 12px; gap: 8px; background: rgba(18, 16, 24, .94); backdrop-filter: blur(10px); }
+  .side-brand { display: none; }
+  .sidenav { display: flex; gap: 6px; overflow-x: auto; }
+  .sidenav button { border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; border-left: 0; white-space: nowrap; min-height: 40px; }
+  .sidenav button.active { border-color: var(--acid); }
+  .nav-count { display: none; }
+  .side-foot { border: 0; padding: 0; display: none; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 720px) {
-  .card-row { grid-template-columns: 1fr; }
-  .card-actions { justify-content: flex-start; max-width: none; }
+  .studio { padding: 16px 12px 48px; }
+  .panel { padding: 14px; border-radius: 20px; }
+  .detail-section { padding: 14px; }
+  .card-actions { justify-content: flex-start; }
+  .ans-row .card-actions { justify-content: flex-start; }
   .filters label { min-width: 0; flex: 1 1 45%; }
   .pager { flex-direction: column; align-items: stretch; }
   .page-nav { justify-content: center; }
+  .qedit { font-size: 1.05rem !important; }
+  .kpi-n { font-size: 1.4rem; }
 }
 </style>

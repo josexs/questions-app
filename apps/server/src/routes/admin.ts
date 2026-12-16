@@ -4,11 +4,15 @@ import { z, ZodError } from 'zod';
 import { buildStudioPrompt, buildOpenCodeAssistPrompt, buildOpenCodeUnitPrompt } from '@party/content';
 import { MatchService } from '../services/match-service.js';
 import { StudioService, StudioServiceError } from '../services/studio-service.js';
+import { RatingsService, MIN_RATINGS_FOR_RANKING } from '../services/ratings-service.js';
+import type { MongoStudioStore, RatingPreset, RatingSortField } from '../db/store.js';
 import type { AdminAuthConfig } from '../config.js';
 import { AdminAuthService } from '../services/admin-auth-service.js';
 
 interface AdminDeps {
   studio: StudioService;
+  ratings: RatingsService;
+  studioStore: MongoStudioStore;
   matchService: MatchService;
   adminToken: string;
   authService: AdminAuthService;
@@ -225,17 +229,23 @@ export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) 
     const { id } = (req as { params: { id: string } }).params;
     const body = UnitAnswerBodySchema.parse((req as { body: unknown }).body);
     const result = await deps.studio.addAnswer(id, body);
+    // La unidad puede estar publicada: resincronizar mazos para nuevas partidas.
+    await reloadDecksFromStudio(deps);
     reply.code(201);
     return result;
   });
   app.patch('/admin/cards/:id/answers/:answerId', async (req) => {
     const { id, answerId } = (req as { params: { id: string; answerId: string } }).params;
     const body = z.object({ text: z.string().min(1).max(140).optional(), category: z.string().min(1).max(40).optional() }).parse((req as { body: unknown }).body);
-    return await deps.studio.updateAnswer(id, answerId, body);
+    const result = await deps.studio.updateAnswer(id, answerId, body);
+    await reloadDecksFromStudio(deps);
+    return result;
   });
   app.delete('/admin/cards/:id/answers/:answerId', async (req) => {
     const { id, answerId } = (req as { params: { id: string; answerId: string } }).params;
-    return await deps.studio.deleteAnswer(id, answerId);
+    const result = await deps.studio.deleteAnswer(id, answerId);
+    await reloadDecksFromStudio(deps);
+    return result;
   });
   app.patch('/admin/cards/:id', async (req) => {
     const { id } = (req as { params: { id: string } }).params;
@@ -245,7 +255,9 @@ export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) 
       responseFormat: z.enum(['cards', 'free_text', 'hybrid']).optional(),
       allowFreeText: z.boolean().optional(),
     }).parse((req as { body: unknown }).body);
-    return await deps.studio.updateCard(id, body);
+    const result = await deps.studio.updateCard(id, body);
+    await reloadDecksFromStudio(deps);
+    return result;
   });
   app.post('/admin/cards/:id/duplicate', async (req, reply) => {
     const { id } = (req as { params: { id: string } }).params;
@@ -341,6 +353,48 @@ export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) 
     const result = await deps.studio.deleteProposal(id);
     reply.code(200);
     return { ok: true, ...result };
+  });
+
+  // ---- valoraciones editoriales (👍/👎) ----
+  // Solo lectura agregada desde `studio_question_stats` (única proyección;
+  // nada duplicado en `studio_cards`; ausentes = «Sin valoraciones»).
+  app.get('/admin/ratings/cards', async (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const preset = (['all', 'best', 'worst', 'most_up', 'most_down', 'unrated'] as const).includes(q.preset as never)
+      ? (q.preset as RatingPreset)
+      : 'all';
+    const presetDefaultSort: RatingSortField =
+      preset === 'most_up' ? 'up' : preset === 'most_down' ? 'down' : 'approval';
+    const sort: RatingSortField = (['approval', 'total', 'up', 'down'] as const).includes(q.sort as never)
+      ? (q.sort as RatingSortField)
+      : presetDefaultSort;
+    const order = q.order === 'asc' ? 'asc' : q.order === 'desc' ? 'desc' : undefined;
+    const limit = q.limit !== undefined ? Number(q.limit) : undefined;
+    const offset = q.offset !== undefined ? Number(q.offset) : 0;
+    const { cards, total } = await deps.studioStore.listCardsWithRatings({
+      mode: q.mode || undefined,
+      status: q.status || undefined,
+      category: q.category || undefined,
+      search: q.search || undefined,
+      preset,
+      sort,
+      order,
+      limit: Number.isFinite(limit) ? limit as number : undefined,
+      offset: Number.isFinite(offset) ? offset : 0,
+      minRankings: MIN_RATINGS_FOR_RANKING,
+    });
+    return { cards, total, limit: limit ?? 50, offset: Number.isFinite(offset) ? offset : 0, minRankings: MIN_RATINGS_FOR_RANKING };
+  });
+  app.get('/admin/cards/:id/ratings', async (req) => {
+    const { id } = (req as { params: { id: string } }).params;
+    // 404 si la tarjeta no existe; tarjeta existente sin votos = ceros.
+    await deps.studio.getCard(id);
+    return { ratings: await deps.ratings.getCardStats(id) };
+  });
+  // Reconciliación manual: reconstruye contadores desde `question_ratings`
+  // (fuente de verdad). Idempotente y segura; cualquier editor puede lanzarla.
+  app.post('/admin/ratings/reconcile', async () => {
+    return { ok: true, ...(await deps.ratings.reconcileStats()) };
   });
 };
 

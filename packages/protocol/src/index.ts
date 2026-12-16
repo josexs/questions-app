@@ -121,6 +121,20 @@ const MatchDeckInfoPayloadSchema = z.object({
   mode: z.enum(['familiar', 'adult', 'chaos']).optional(),
 });
 
+// --- Valoraciones de preguntas (👍/👎): editoriales, nunca del juego ---
+const RatingValueSchema = z.enum(['up', 'down']);
+
+const MatchRateQuestionPayloadSchema = z.object({
+  roomCode: RoomCodeSchema,
+  sessionToken: SessionTokenSchema,
+  value: RatingValueSchema,
+});
+
+const MatchMyRatingPayloadSchema = z.object({
+  roomCode: RoomCodeSchema,
+  sessionToken: SessionTokenSchema,
+});
+
 export const ClientCommandSchema = z.discriminatedUnion('type', [
   MessageEnvelopeSchema.extend({ type: z.literal('client.hello'), payload: ClientHelloPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('client.ping'), payload: PingPayloadSchema }),
@@ -137,6 +151,8 @@ export const ClientCommandSchema = z.discriminatedUnion('type', [
   MessageEnvelopeSchema.extend({ type: z.literal('match.cast_vote'), requestId: z.string().min(1), payload: MatchCastVotePayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('match.get_state'), requestId: z.string().min(1), payload: MatchSessionPayloadSchema }),
   MessageEnvelopeSchema.extend({ type: z.literal('match.deck_info'), payload: MatchDeckInfoPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.rate_question'), requestId: z.string().min(1), payload: MatchRateQuestionPayloadSchema }),
+  MessageEnvelopeSchema.extend({ type: z.literal('match.my_rating'), requestId: z.string().min(1), payload: MatchMyRatingPayloadSchema }),
 ]);
 
 export type ClientCommand = z.infer<typeof ClientCommandSchema>;
@@ -299,6 +315,20 @@ export const ServerEventSchema = z.discriminatedUnion('type', [
         questions: z.number().int().nonnegative(),
         answers: z.number().int().nonnegative(),
       })),
+    }),
+  }),
+  MessageEnvelopeSchema.extend({
+    type: z.literal('match.rating_confirmed'),
+    payload: z.object({
+      questionCardId: z.string().min(1),
+      value: z.enum(['up', 'down']),
+    }),
+  }),
+  MessageEnvelopeSchema.extend({
+    type: z.literal('match.my_rating'),
+    payload: z.object({
+      questionCardId: z.string().min(1).nullable(),
+      value: z.enum(['up', 'down']).nullable(),
     }),
   }),
 ]);

@@ -53,9 +53,11 @@ test('Fase F: crear unidad, gestionar respuestas y exigir mínimo para publicar'
     assert.equal(r.statusCode, 200);
   }
 
-  // Publicada no se edita: añadir respuesta debe fallar.
+  // Publicada SÍ se edita directamente: añadir respuesta funciona y
+  // las partidas en curso usan snapshots (ver studio-published-edit).
   const addOnPub = await app.inject({ method: 'POST', url: `/admin/cards/${id}/answers`, headers: auth(adminToken), payload: { text: 'Otra.' } });
-  assert.equal(addOnPub.statusCode, 400);
+  assert.equal(addOnPub.statusCode, 201);
+  assert.equal(((addOnPub.json() as { card: { answers: unknown[] } }).card.answers).length, 7);
 
   // Segunda unidad con solo 3 respuestas: publicar debe fallar por mínimo.
   const small = await app.inject({ method: 'POST', url: '/admin/cards', headers: auth(adminToken), payload: unitPayload(3) });
