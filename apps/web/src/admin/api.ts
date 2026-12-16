@@ -133,3 +133,36 @@ export const NEXT_STATUS: Record<StudioCard['status'], StudioCard['status'][]> =
   inactive: ['draft', 'archived'],
   archived: ['draft'],
 };
+
+export type MetricsPeriod = '7d' | '30d' | '90d' | 'all';
+
+export interface MetricsOverview {
+  period: MetricsPeriod;
+  range: { from: string | null; to: string };
+  previousRange: { from: string | null; to: string } | null;
+  rooms: { created: number; createdPrev: number | null; started: number; startedPrev: number | null; completed: number };
+  matches: {
+    completed: number;
+    completedPrev: number | null;
+    startedAll: number;
+    completedAll: number;
+    abandoned: number;
+    expired: number;
+    expiredWithAttempt: number;
+    inProgress: number;
+  };
+  completionRate: number | null;
+  cohortCompletionRate: number | null;
+  avgRoundsPlayed: number | null;
+  avgPlayers: number | null;
+  roundsConfigDist: Array<{ rounds: number; count: number }>;
+  votesCast: number;
+  answersSubmitted: number;
+  evolution: Array<{ day: string; rooms: number; completed: number }>;
+  topQuestions: Array<{ id: string; text: string; times: number }>;
+  notes: string[];
+}
+
+export async function adminMetricsOverview(period: MetricsPeriod = '30d'): Promise<MetricsOverview> {
+  return adminFetch<MetricsOverview>(`/admin/metrics/overview?period=${period}`);
+}
