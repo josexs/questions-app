@@ -42,7 +42,7 @@ function isTrustedOrigin(origin: string | undefined, allowedOrigins: string[]): 
 async function checkAuth(
   deps: AdminDeps,
   req: FastifyRequest,
-): Promise<'session' | 'legacy-token'> {
+): Promise<{ via: 'session' | 'legacy-token'; role: 'owner' | 'editor'; userId: string | null }> {
   // 1) Sesión admin por cookie (nuevo sistema).
   const cookies = (req as FastifyRequest & { cookies?: Record<string, string | undefined> }).cookies;
   const cookieToken = cookies?.[deps.adminAuthConfig.cookieName];
@@ -58,19 +58,19 @@ async function checkAuth(
           throw err;
         }
       }
-      return 'session';
+      return { via: 'session', role: session.user.role === 'editor' ? 'editor' : 'owner', userId: session.user.id };
     }
     // Cookie presente pero inválida: seguimos para permitir token legado en transición.
   }
 
-  // 2) Token legado (transición). Se mantiene hasta validación explícita en producción.
+  // 2) Token legado (transición). Equivale a owner hasta su retirada explícita.
   const presented = getLegacyToken(req.headers as Record<string, string | string[] | undefined>);
   if (presented) {
     if (!deps.adminToken) {
       // Token presentado pero no configurado en servidor: no revelar estado.
       unauthorized();
     }
-    if (tokenMatches(deps.adminToken, presented)) return 'legacy-token';
+    if (tokenMatches(deps.adminToken, presented)) return { via: 'legacy-token', role: 'owner', userId: null };
     unauthorized();
   }
 
@@ -83,11 +83,20 @@ async function checkAuth(
   unauthorized();
 }
 
+function requireOwner(auth: { role: 'owner' | 'editor' }): void {
+  if (auth.role !== 'owner') {
+    const err = new StudioServiceError('FORBIDDEN', 'Solo el propietario puede hacer esto.');
+    (err as Error & { statusCode?: number }).statusCode = 403;
+    throw err;
+  }
+}
+
 function statusCode(err: unknown): number {
   if (err instanceof ZodError) return 400;
   if (err instanceof StudioServiceError) {
     switch (err.code) {
       case 'UNAUTHORIZED': return 401;
+      case 'FORBIDDEN': return 403;
       case 'INVALID_ORIGIN': return 403;
       case 'ADMIN_NOT_CONFIGURED': return 503;
       case 'NOT_FOUND': return 404;
@@ -138,7 +147,8 @@ const AssistPromptBodySchema = z.object({
 export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) => {
   app.addHook('preHandler', async (req) => {
     try {
-      await checkAuth(deps, req);
+      const auth = await checkAuth(deps, req);
+      (req as { adminAuth?: typeof auth }).adminAuth = auth;
     } catch (err) {
       const status = statusCode(err);
       const e = Object.assign(new Error((err as Error).message), {
@@ -245,6 +255,11 @@ export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) 
   app.post('/admin/cards/:id/status', async (req) => {
     const { id } = (req as { params: { id: string } }).params;
     const body = z.object({ status: z.enum(['draft', 'pending', 'approved', 'published', 'rejected', 'inactive', 'archived']) }).parse((req as { body: unknown }).body);
+    // Solo el propietario publica. El resto del flujo (proponer, aprobar,
+    // archivar) lo puede mover cualquier editor autenticado.
+    if (body.status === 'published') {
+      requireOwner((req as unknown as { adminAuth: { role: 'owner' | 'editor' } }).adminAuth);
+    }
     const card = await deps.studio.setStatus(id, body.status);
     // El conjunto publicado puede haber cambiado: resincronizar mazos.
     await reloadDecksFromStudio(deps);

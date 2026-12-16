@@ -14,6 +14,28 @@
 
 export type BootPhase = 'connecting' | 'waking' | 'ready' | 'failed';
 
+/** Qué lecturas resincronizar al recuperar transporte (idempotentes). */
+export interface ReconnectResync {
+  deckInfo: boolean;
+  matchState: boolean;
+}
+
+/**
+ * La resincronización tras reconectar solo relee datos públicos (deck_info en
+ * create, match.get_state en partida). Nunca reenvía operaciones no
+ * idempotentes (room.create / room.join / match.start / submit / vote).
+ */
+export function reconnectResync(
+  view: string,
+  online: boolean,
+  hasSession: boolean,
+): ReconnectResync {
+  return {
+    deckInfo: online && view === 'create',
+    matchState: online && hasSession && view === 'game',
+  };
+}
+
 /** Per-attempt WebSocket handshake budget (matches RoomSocket default). */
 export const CONNECT_TIMEOUT_MS = 8_000;
 /** HTTP /health probe budget: long enough for a waking backend, bounded. */
@@ -29,6 +51,24 @@ export const OFFLINE_ACTION_MESSAGE =
   'Aún estamos conectando con el servidor. Espera a que desaparezca este aviso e inténtalo de nuevo.';
 export const FAILED_MESSAGE =
   'No se pudo contactar con el servidor tras varios intentos. Comprueba tu conexión y pulsa Reintentar.';
+
+/** Error de UI que solo significa "no había transporte al pulsar una acción".
+ * Se limpia automáticamente al recuperar conexión; nunca se aplica a errores
+ * de dominio ni a fallos de una operación ya enviada. */
+export function isRecoverableOfflineError(message: string | null | undefined): boolean {
+  return message === OFFLINE_ACTION_MESSAGE;
+}
+
+/** Promueve el boot a ready cuando el socket confirma conexión; conserva
+ * 'ready' ante desconexiones posteriores (el banner de reconexión lo lleva
+ * `connected`). */
+export function reconcileBootPhaseOnStatus(
+  current: BootPhase,
+  online: boolean,
+): BootPhase {
+  if (online) return current === 'ready' ? 'ready' : 'ready';
+  return current;
+}
 
 export class BackendUnreachableError extends Error {
   constructor() {

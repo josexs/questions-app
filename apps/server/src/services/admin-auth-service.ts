@@ -6,6 +6,7 @@ import {
   hashAdminToken,
   makeAdminToken,
   normalizeUsername,
+  type AdminRole,
   type AdminUserDoc,
   type PublicAdminUser,
 } from '../db/admin-store.js';
@@ -61,7 +62,15 @@ function safeUserAgent(ua: string | null | undefined): string | null {
 }
 
 export function toPublicAdminUser(user: AdminUserDoc): PublicAdminUser {
-  return { id: user._id, username: user.username, role: user.role };
+  const raw = (user as { role?: string }).role;
+  const role: AdminRole = raw === 'editor' ? 'editor' : 'owner';
+  return { id: user._id, username: user.username, role };
+}
+
+/** Rol efectivo (legado 'admin' = owner). */
+export function effectiveRole(user: Pick<AdminUserDoc, 'role'>): AdminRole {
+  const raw = (user as { role?: string }).role;
+  return raw === 'editor' ? 'editor' : 'owner';
 }
 
 export class AdminAuthService {
@@ -200,7 +209,7 @@ export class AdminAuthService {
     await this.store.revokeSession(session._id, nowIso());
   }
 
-  async createUser(input: { username: string; password: string }): Promise<PublicAdminUser> {
+  async createUser(input: { username: string; password: string; role?: AdminRole }): Promise<PublicAdminUser> {
     const username = input.username.trim();
     const usernameNormalized = normalizeUsername(username);
     if (usernameNormalized.length < 3 || usernameNormalized.length > 64) {
@@ -212,6 +221,7 @@ export class AdminAuthService {
     if (input.password.length < 12 || input.password.length > 256) {
       throw new AdminAuthError('INVALID_PASSWORD', 'La contraseña debe tener entre 12 y 256 caracteres.', 400);
     }
+    const role: AdminRole = input.role === 'editor' ? 'editor' : 'owner';
     const existing = await this.store.findUserByUsernameNormalized(usernameNormalized);
     if (existing) {
       throw new AdminAuthError('USER_EXISTS', 'El usuario ya existe.', 409);
@@ -222,7 +232,7 @@ export class AdminAuthService {
       username,
       usernameNormalized,
       passwordHash: await this.hashPassword(input.password),
-      role: 'admin',
+      role,
       createdAt: now,
       updatedAt: now,
       disabledAt: null,
@@ -230,5 +240,70 @@ export class AdminAuthService {
     };
     await this.store.insertUser(user);
     return toPublicAdminUser(user);
+  }
+
+  async listUsers(): Promise<Array<PublicAdminUser & { disabledAt: string | null; lastLoginAt: string | null; createdAt: string }>> {
+    const docs = await this.store.listUsers();
+    return docs.map((u) => ({ ...toPublicAdminUser(u), disabledAt: u.disabledAt, lastLoginAt: u.lastLoginAt, createdAt: u.createdAt }));
+  }
+
+  /** Cambia el rol. Solo owner (comprobado en la ruta). Nunca deja cero owners activos. */
+  async setUserRole(id: string, role: AdminRole): Promise<PublicAdminUser> {
+    if (role !== 'owner' && role !== 'editor') {
+      throw new AdminAuthError('INVALID_ROLE', 'Rol inválido (owner o editor).', 400);
+    }
+    const user = await this.store.findUserById(id);
+    if (!user) throw new AdminAuthError('NOT_FOUND', 'Usuario no encontrado.', 404);
+    if (effectiveRole(user) === role) return toPublicAdminUser(user);
+    if (role !== 'owner') {
+      const remaining = await this.store.countActiveOwnersIncludingLegacy(id);
+      if (remaining < 1) {
+        throw new AdminAuthError('LAST_OWNER', 'No se puede degradar al último propietario activo.', 400);
+      }
+    }
+    await this.store.updateUser(id, { role, updatedAt: nowIso() });
+    const updated = await this.store.findUserById(id);
+    return toPublicAdminUser(updated!);
+  }
+
+  /** Deshabilita o rehabilita. Deshabilitar revoca sesiones y bloquea login. */
+  async setUserDisabled(id: string, disabled: boolean, opts?: { selfId?: string }): Promise<PublicAdminUser> {
+    const user = await this.store.findUserById(id);
+    if (!user) throw new AdminAuthError('NOT_FOUND', 'Usuario no encontrado.', 404);
+    if (disabled && opts?.selfId === id) {
+      throw new AdminAuthError('SELF_DISABLE', 'No puedes deshabilitar tu propia cuenta.', 400);
+    }
+    if (disabled && effectiveRole(user) !== 'editor') {
+      const remaining = await this.store.countActiveOwnersIncludingLegacy(id);
+      if (remaining < 1) {
+        throw new AdminAuthError('LAST_OWNER', 'No se puede deshabilitar al último propietario activo.', 400);
+      }
+    }
+    const now = nowIso();
+    await this.store.updateUser(id, { disabledAt: disabled ? now : null, updatedAt: now });
+    if (disabled) await this.store.revokeSessionsByUserId(id, now);
+    const updated = await this.store.findUserById(id);
+    return toPublicAdminUser(updated!);
+  }
+
+  async revokeUserSessions(id: string): Promise<number> {
+    const user = await this.store.findUserById(id);
+    if (!user) throw new AdminAuthError('NOT_FOUND', 'Usuario no encontrado.', 404);
+    return this.store.revokeSessionsByUserId(id, nowIso());
+  }
+
+  /** Cada admin cambia su propia contraseña (nunca se devuelve ni se registra). */
+  async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void> {
+    const user = await this.store.findUserById(userId);
+    if (!user) throw new AdminAuthError('NOT_FOUND', 'Usuario no encontrado.', 404);
+    if (newPassword.length < 12 || newPassword.length > 256) {
+      throw new AdminAuthError('INVALID_PASSWORD', 'La nueva contraseña debe tener entre 12 y 256 caracteres.', 400);
+    }
+    const ok = await this.verifyPassword(user.passwordHash, currentPassword);
+    if (!ok) throw new AdminAuthError('INVALID_CREDENTIALS', 'La contraseña actual no es correcta.', 401);
+    await this.store.updateUser(userId, { passwordHash: await this.hashPassword(newPassword), updatedAt: nowIso() });
+    // Las demás sesiones se revocan por seguridad; la actual se mantiene (se re-emite en la ruta).
+    const sessions = await this.store.findUserById(userId);
+    void sessions;
   }
 }

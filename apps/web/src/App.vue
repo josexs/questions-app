@@ -9,14 +9,27 @@ import {
   OFFLINE_ACTION_MESSAGE,
   WAKING_MESSAGE,
   decideEntryAction,
+  reconnectResync,
+  reconcileBootPhaseOnStatus,
   waitForBackend,
 } from './connection';
 import StudioAdmin from './admin/StudioAdmin.vue';
 import {
   JOIN_TIMEOUT_MESSAGE,
   JOIN_TIMEOUT_MS,
+  RESTORE_TRANSPORT_WAIT_MS,
   STALE_RESTORE_NOTICE,
+  classifyEntrySuccess,
   classifyRoomError,
+  createPendingRestore,
+  isStaleTransportError,
+  markRestoreSent,
+  parseInviteCodeHash,
+  restoreDeadlineMs,
+  shouldAutoRestartRestore,
+  shouldPreserveDraftOnEntry,
+  shouldResendRestore,
+  type PendingRestore,
 } from './entry-flow';
 import { changedFields, draftFromConfig } from './lobby-config';
 import { canConfirmVote, selfVoteAllowed } from './voting';
@@ -116,6 +129,20 @@ const pendingRestoreRequestId = ref<string | null>(null);
 const pendingJoinRequestId = ref<string | null>(null);
 const ignoredEntryRequestIds = new Set<string>();
 let joinTimer: number | null = null;
+let restoreTimer: number | null = null;
+// Restauración de sesión: un único intento lógico con un único requestId.
+// El primer envío puede perderse estando offline (cold start): se reintenta
+// UNA vez al recuperar transporte. Nunca se reenvían acciones de usuario
+// (room.create / room.join no son idempotentes).
+let pendingRestore: PendingRestore | null = null;
+let pendingRestoreSessionData: { roomCode: string; sessionToken: string } | null = null;
+let pendingRestoreResend = false;
+// Re-vinculación del socket tras una caída en mitad de partida (me ya
+// confirmado). Usa su propio requestId y nunca pisa una restauración de boot.
+const pendingRebindRequestId = ref<string | null>(null);
+// Respuestas de éxito ya aplicadas: un duplicado tardío no debe reprocesarse
+// (resucitaría sesiones tras abandonar la sala o duplicaría entradas).
+const consumedEntryResponseIds = new Set<string>();
 // room.create has no blocking view, but without a timeout a lost response
 // would leave "Creando sala…" spinning forever. Mirror the join flow.
 const pendingCreateRequestId = ref<string | null>(null);
@@ -123,6 +150,93 @@ let createTimer: number | null = null;
 
 function clearJoinTimer() {
   if (joinTimer !== null) { window.clearTimeout(joinTimer); joinTimer = null; }
+}
+function clearRestoreTimer() {
+  if (restoreTimer !== null) { window.clearTimeout(restoreTimer); restoreTimer = null; }
+}
+function clearPendingRestore() {
+  restoringSession.value = false;
+  pendingRestoreRequestId.value = null;
+  pendingRestore = null;
+  pendingRestoreSessionData = null;
+  pendingRestoreResend = false;
+  clearRestoreTimer();
+}
+/**
+ * La acción explícita del usuario (join/create) prevalece sobre la
+ * restauración automática de boot: invalida el intento para que su respuesta
+ * tardía no pueda arrebatar la sala recién confirmada.
+ */
+function cancelPendingRestoreForEntry() {
+  if (restoringSession.value && pendingRestoreRequestId.value) {
+    ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
+  }
+  clearPendingRestore();
+}
+function armRestoreTimeout(requestId: string) {
+  clearRestoreTimer();
+  // Ventana según el estado real del intento: corta tras un envío efectivo,
+  // amplia (transporte) si aún no se pudo enviar por cold start.
+  const pr = pendingRestore && pendingRestore.requestId === requestId ? pendingRestore : null;
+  const waitMs = pr
+    ? Math.max(0, restoreDeadlineMs(pr) - Date.now())
+    : RESTORE_TRANSPORT_WAIT_MS;
+  restoreTimer = window.setTimeout(() => {
+    if (restoringSession.value && pendingRestoreRequestId.value === requestId && !me.value) {
+      // Sin veredicto del servidor: el problema es el transporte, no la
+      // sesión. La sesión guardada se CONSERVA para reintentar (recarga,
+      // reintento manual o próxima reconexión); solo se descarta ante
+      // respuesta explícita de sesión inválida. No se fuerza navegación:
+      // el usuario puede estar componiendo otra vista.
+      ignoredEntryRequestIds.add(requestId);
+      clearPendingRestore();
+      loading.value = false; actionLoading.value = false;
+      error.value = JOIN_TIMEOUT_MESSAGE;
+    }
+  }, waitMs);
+}
+function retryPendingRestoreOnce() {
+  if (!shouldResendRestore({
+    resendArmed: pendingRestoreResend,
+    restoring: restoringSession.value,
+    requestId: pendingRestoreRequestId.value,
+    hasSession: pendingRestoreSessionData !== null,
+    connected: socket.connected,
+  })) return;
+  const rid = pendingRestoreRequestId.value as string;
+  const sent = socket.send({
+    v: '1.0',
+    type: 'room.reconnect',
+    requestId: rid,
+    payload: { ...pendingRestoreSessionData as { roomCode: string; sessionToken: string } },
+  });
+  if (sent) {
+    pendingRestoreResend = false;
+    if (pendingRestore && pendingRestore.requestId === rid) markRestoreSent(pendingRestore, Date.now());
+    // Mensaje efectivamente enviado: ventana acotada para no quedar bloqueado.
+    armRestoreTimeout(rid);
+  }
+}
+function rebindSessionAfterReconnect() {
+  // Re-vincula el socket al caer y volver en mitad de partida. No interfiere
+  // con una restauración de boot en curso (esa la lleva retryPendingRestoreOnce).
+  if (restoringSession.value || !me.value || !socket.connected) return;
+  const rid = reqId();
+  if (pendingRebindRequestId.value) ignoredEntryRequestIds.add(pendingRebindRequestId.value);
+  pendingRebindRequestId.value = rid;
+  const sent = socket.send({
+    v: '1.0',
+    type: 'room.reconnect',
+    requestId: rid,
+    payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken },
+  });
+  if (!sent) {
+    // Carrera con la comprobación de conexión: se limpia y el próximo
+    // onStatus(true) lo reintenta con un intento nuevo (el anterior queda
+    // en ignorados para que su respuesta tardía no pise nada).
+    ignoredEntryRequestIds.add(rid);
+    pendingRebindRequestId.value = null;
+  }
 }
 function clearCreateTimer() {
   if (createTimer !== null) { window.clearTimeout(createTimer); createTimer = null; }
@@ -138,7 +252,7 @@ function saveSession() { if (me.value) localStorage.setItem('party.session', JSO
 function loadSession() {
   try { const raw = localStorage.getItem('party.session'); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
-function clearSession() { localStorage.removeItem('party.session'); me.value = null; socket.setSession(null); }
+function clearSession() { localStorage.removeItem('party.session'); me.value = null; }
 function reqId() { return crypto.randomUUID(); }
 function joinNames(names: string[]): string {
   if (names.length <= 1) return names[0] ?? '—';
@@ -146,6 +260,19 @@ function joinNames(names: string[]): string {
   return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
 }
 function flashNotice(msg: string) { notice.value = msg; setTimeout(() => { notice.value = null; }, 4000); }
+
+// Enlace de invitación `#/join/CODIGO`: pre-rellena el código para que el
+// invitado solo tenga que escribir su alias y unirse. Nunca hay auto-join
+// (el alias es obligatorio). Se aplica al arrancar y si el hash cambia con
+// la app ya abierta.
+function applyInviteHash(): boolean {
+  const code = parseInviteCodeHash(window.location.hash);
+  if (!code) return false;
+  form.code = code;
+  if (window.location.hash !== '#/') window.location.hash = '#/';
+  flashNotice(`Código ${code} detectado. Escribe tu alias y únete a la partida.`);
+  return true;
+}
 
 const isHost = computed(() => !!room.value && !!me.value && room.value.hostPlayerId === me.value.playerId);
 const connectedPlayers = computed(() => room.value?.players.filter((p) => p.connectionStatus === 'connected') ?? []);
@@ -264,23 +391,71 @@ function refreshMatch() {
 
 socket.onStatus((online) => {
   connected.value = online;
-  // Re-sync lightweight public data dropped while offline.
-  if (online && view.value === 'create') requestDeckInfo();
-  if (online && me.value && view.value === 'game') refreshMatch();
+  if (online) {
+    // La conexión real (WS OPEN) es la fuente de verdad: reconcilia el boot
+    // incluso si waitForBackend ya agotó su presupuesto.
+    bootPhase.value = reconcileBootPhaseOnStatus(bootPhase.value, true);
+    if (isStaleTransportError(error.value)) error.value = null;
+    // Reintenta una sola vez el restore enviado al vacío durante el cold start,
+    // o re-vincula la sesión en mitad de partida. Nunca ambas a la vez.
+    retryPendingRestoreOnce();
+    rebindSessionAfterReconnect();
+    // Tras un timeout de transporte la sesión se conserva: relanza la
+    // restauración en el siguiente transporte útil (sin recarga).
+    if (shouldAutoRestartRestore({
+      online: true,
+      hasSavedSession: (() => { try { const s = loadSession(); return !!(s?.roomCode && s?.sessionToken); } catch { return false; } })(),
+      hasSession: me.value !== null,
+      restoring: restoringSession.value,
+      joinPending: pendingJoinRequestId.value !== null,
+      createPending: pendingCreateRequestId.value !== null,
+    })) startRestoreFromSaved();
+  }
+  // Re-sync de lecturas idempotentes según la vista. Nunca reenvía acciones.
+  const resync = reconnectResync(view.value, online, me.value !== null);
+  if (resync.deckInfo) requestDeckInfo();
+  if (resync.matchState) refreshMatch();
 });
 
 socket.on((msg) => {
   if (msg.type === 'room.created' || msg.type === 'room.joined') {
-    // Late answer to a cancelled/timed-out entry: ignore, never yank the user.
     const incomingRequestId = (msg as { requestId?: unknown }).requestId;
-    if (typeof incomingRequestId === 'string' && ignoredEntryRequestIds.has(incomingRequestId)) return;
+    // Clasifica por requestId: ignorados/consumidos, entrada en curso,
+    // restauración vigente o respuesta tardía de un intento anterior.
+    const successKind = classifyEntrySuccess({
+      incomingRequestId,
+      ignored: ignoredEntryRequestIds,
+      consumed: consumedEntryResponseIds,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      pendingCreateRequestId: pendingCreateRequestId.value,
+      restoring: restoringSession.value,
+      restoreRequestId: pendingRestoreRequestId.value,
+      pendingRebindRequestId: pendingRebindRequestId.value,
+    });
+    if (successKind === 'ignored' || successKind === 'late') return;
+    if (successKind === 'restore' && (pendingJoinRequestId.value || pendingCreateRequestId.value)) {
+      // La entrada explícita en curso prevalece: no liquidarla ni usurparla.
+      // Se completará con su propia respuesta; el restore sigue pendiente.
+      return;
+    }
+    // Re-vinculación de mitad de partida (sesión ya confirmada, sin restore
+    // de boot): el éxito actualiza datos sin borrar el borrador local.
+    const preserveDraft =
+      successKind === 'restore' && shouldPreserveDraftOnEntry(me.value !== null, restoringSession.value);
     // Entry confirmed by the server: it owns `me`. Drop any pending entry state.
     clearJoinTimer();
     pendingJoinRequestId.value = null;
     clearCreateTimer();
     pendingCreateRequestId.value = null;
-    pendingRestoreRequestId.value = null;
-    restoringSession.value = false;
+    if (successKind === 'entry' && restoringSession.value && pendingRestoreRequestId.value) {
+      // La entrada explícita invalida la restauración automática en vuelo.
+      ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
+    }
+    clearPendingRestore();
+    if (typeof incomingRequestId === 'string' && incomingRequestId === pendingRebindRequestId.value) {
+      pendingRebindRequestId.value = null;
+    }
+    if (typeof incomingRequestId === 'string') consumedEntryResponseIds.add(incomingRequestId);
     const s = msg.payload.session;
     const incomingRoom = msg.payload.room as Room;
     // A stored session may point to a room whose match already finished (or
@@ -295,10 +470,16 @@ socket.on((msg) => {
     }
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
     room.value = msg.payload.room;
-    match.value = null; selectedAnswer.value = null; votedId.value = null;
-    socket.setSession({ roomCode: s.roomCode, sessionToken: s.sessionToken });
     saveSession();
     loading.value = false; error.value = null;
+    if (preserveDraft) {
+      // Re-vinculación de mitad de partida: actualiza datos y resincroniza
+      // sin borrar el borrador local ni forzar la vista.
+      if (msg.payload.room.status === 'in_progress' && view.value === 'lobby') enterGameView();
+      refreshMatch();
+      return;
+    }
+    match.value = null; selectedAnswer.value = null; votedId.value = null;
     if (msg.payload.room.status === 'in_progress') { enterGameView(); refreshMatch(); }
     else view.value = 'lobby';
     return;
@@ -368,18 +549,21 @@ socket.on((msg) => {
       requestId: errRequestId,
     });
     if (outcome.kind === 'ignore-late') return;
+    // Un error dirigido a la re-vinculación de mitad de partida no toca la
+    // sesión: se limpia el intento y se muestra el error genérico.
+    if (typeof errRequestId === 'string' && errRequestId === pendingRebindRequestId.value) {
+      pendingRebindRequestId.value = null;
+    }
     if (outcome.kind === 'restore-stale') {
       // Dead saved session on boot: quiet cleanup, neutral notice, no red banner.
-      restoringSession.value = false;
-      pendingRestoreRequestId.value = null;
+      clearPendingRestore();
       clearSession(); room.value = null; match.value = null;
       loading.value = false; error.value = null; view.value = 'home';
       notice.value = STALE_RESTORE_NOTICE;
       return;
     }
     if (outcome.kind === 'restore-failed') {
-      restoringSession.value = false;
-      pendingRestoreRequestId.value = null;
+      clearPendingRestore();
       loading.value = false; actionLoading.value = false;
       error.value = msg.payload?.message ?? 'Error inesperado.';
       view.value = 'home';
@@ -405,6 +589,8 @@ socket.on((msg) => {
     }
     error.value = msg.payload?.message ?? 'Error inesperado.';
     if (msg.payload?.code === 'SESSION_EXPIRED' || msg.payload?.code === 'INVALID_SESSION') {
+      clearPendingRestore();
+      pendingRebindRequestId.value = null;
       clearSession(); room.value = null; match.value = null; view.value = 'home';
     }
   }
@@ -433,7 +619,34 @@ async function ensureSocket() {
 function retryConnection() {
   if (bootPhase.value === 'connecting' || bootPhase.value === 'waking') return;
   error.value = null;
-  void ensureSocket();
+  void ensureSocket().then(() => {
+    // Reintento manual: si hay sesión guardada y aún no hay sesión viva,
+    // relanza la restauración (no se pierde por un timeout de transporte).
+    if (socket.connected) startRestoreFromSaved();
+  });
+}
+
+function startRestoreFromSaved(): boolean {
+  const saved = loadSession();
+  if (!saved?.roomCode || !saved?.sessionToken) return false;
+  // Candidate only: `me` stays null until the server confirms the session.
+  // Una entrada explícita en curso (join/create) prevalece: no interferir.
+  if (me.value || restoringSession.value) return false;
+  if (pendingJoinRequestId.value || pendingCreateRequestId.value) return false;
+  restoringSession.value = true;
+  const rid = reqId();
+  pendingRestoreRequestId.value = rid;
+  pendingRestoreSessionData = { roomCode: saved.roomCode, sessionToken: saved.sessionToken };
+  pendingRestore = createPendingRestore(rid, Date.now());
+  const sent = socket.send({ v: '1.0', type: 'room.reconnect', requestId: rid, payload: { ...pendingRestoreSessionData } });
+  // Si el primer envío se pierde por estar offline, se reintenta una sola vez
+  // al recuperar transporte con el MISMO requestId (sin duplicar acciones).
+  if (sent && pendingRestore) markRestoreSent(pendingRestore, Date.now());
+  pendingRestoreResend = !sent;
+  // El intento sigue vivo (o rearmado): el aviso de timeout previo queda obsoleto.
+  if (error.value === JOIN_TIMEOUT_MESSAGE) error.value = null;
+  armRestoreTimeout(rid);
+  return true;
 }
 
 onMounted(async () => {
@@ -446,19 +659,13 @@ onMounted(async () => {
     view.value = 'admin';
     return;
   }
+  applyInviteHash();
   await ensureSocket();
   clockTimer = window.setInterval(() => { now.value = Date.now(); }, 500);
-  const saved = loadSession();
-  if (saved?.roomCode && saved?.sessionToken) {
-    // Candidate only: `me` stays null until the server confirms the session.
-    restoringSession.value = true;
-    const rid = reqId();
-    pendingRestoreRequestId.value = rid;
-    socket.setSession({ roomCode: saved.roomCode, sessionToken: saved.sessionToken });
-    socket.send({ v: '1.0', type: 'room.reconnect', requestId: rid, payload: { roomCode: saved.roomCode, sessionToken: saved.sessionToken } });
-  }
+  window.addEventListener('hashchange', applyInviteHash);
+  startRestoreFromSaved();
 });
-onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); clearJoinTimer(); });
+onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); window.removeEventListener('hashchange', applyInviteHash); clearJoinTimer(); clearRestoreTimer(); clearCreateTimer(); });
 
 // Keep the create form within what the units can actually offer. The server
 // re-validates at start with a clear error, but the UI must not offer
@@ -499,6 +706,7 @@ function createRoom() {
       error.value = JOIN_TIMEOUT_MESSAGE;
     }
   }, JOIN_TIMEOUT_MS);
+  cancelPendingRestoreForEntry();
   const sent = socket.send({
     v: '1.0', type: 'room.create', requestId: rid,
     payload: {
@@ -543,6 +751,7 @@ function joinRoom() {
       view.value = 'home';
     }
   }, JOIN_TIMEOUT_MS);
+  cancelPendingRestoreForEntry();
   const sent = socket.send({
     v: '1.0', type: 'room.join', requestId: rid,
     payload: { code: form.code.trim().toUpperCase(), alias: form.alias, adultAccepted: joinAdultAccepted.value },
@@ -575,6 +784,14 @@ function leaveRoom() {
   }
   // Detach this client from the current match completely. Any subsequent
   // match broadcasts are data-only and cannot restore the previous screen.
+  // Los intentos pendientes (restore/rebind) quedan invalidados para que una
+  // respuesta tardía no pueda devolver al usuario a la sala.
+  if (pendingRebindRequestId.value) {
+    ignoredEntryRequestIds.add(pendingRebindRequestId.value);
+    pendingRebindRequestId.value = null;
+  }
+  if (pendingRestoreRequestId.value) ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
+  clearPendingRestore();
   clearSession();
   error.value = null;
   dropPendingCreate();

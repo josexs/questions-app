@@ -76,6 +76,9 @@ async function main() {
     process.exit(2);
   }
 
+  const roleRaw = (parseArg('role') || 'owner').toLowerCase();
+  const role = roleRaw === 'editor' ? 'editor' : 'owner';
+
   const uri = process.env.MONGODB_URI;
   const dbName = process.env.MONGODB_DB || 'party';
   if (!uri) {
@@ -112,13 +115,13 @@ async function main() {
       username: username.trim(),
       usernameNormalized,
       passwordHash,
-      role: 'admin',
+      role,
       createdAt: now,
       updatedAt: now,
       disabledAt: null,
       lastLoginAt: null,
     });
-    console.log(`Usuario admin creado: ${usernameNormalized}`);
+    console.log(`Usuario admin creado: ${usernameNormalized} (rol: ${role})`);
   } finally {
     await client.close();
   }

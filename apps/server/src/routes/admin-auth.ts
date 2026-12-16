@@ -88,6 +88,24 @@ export const adminAuthRoutes = (deps: AdminAuthRoutesDeps): FastifyPluginAsync =
     return { user: session.user, expiresAt: session.expiresAt };
   });
 
+  app.post('/admin/auth/change-password', async (req, reply) => {
+    assertTrustedOrigin(req, deps.allowedOrigins);
+    const token = getTokenFromRequest(req, deps.config);
+    const session = await deps.authService.validateSessionToken(token);
+    if (!session) {
+      clearAdminSessionCookie(reply, deps.config);
+      reply.code(401);
+      return { error: 'No autenticado.', code: 'UNAUTHENTICATED' };
+    }
+    const body = z.object({
+      currentPassword: z.string().min(1).max(256),
+      newPassword: z.string().min(12).max(256),
+    }).parse((req as { body: unknown }).body);
+    await deps.authService.changePassword(session.user.id, body.currentPassword, body.newPassword);
+    reply.code(200);
+    return { ok: true };
+  });
+
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof z.ZodError) {
       reply.code(400).send({ error: 'Datos inválidos.', code: 'INVALID_INPUT' });

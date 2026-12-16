@@ -40,17 +40,27 @@ export async function adminFetch<T>(path: string, opts: { method?: string; body?
   return parseResponse<T>(res);
 }
 
+export type AdminRole = 'owner' | 'editor';
+
 export interface AdminUser {
   id: string;
   username: string;
-  role: 'admin';
+  role: AdminRole;
+}
+
+export interface ManagedAdminUser extends AdminUser {
+  disabledAt: string | null;
+  lastLoginAt: string | null;
+  createdAt: string;
 }
 
 export async function adminLogin(username: string, password: string): Promise<{ user: AdminUser }> {
-  return adminFetch<{ ok: true; user: AdminUser }>('/admin/auth/login', {
+  const res = await adminFetch<{ ok: true; user: { id: string; username: string; role: string } }>('/admin/auth/login', {
     method: 'POST',
     body: { username, password },
   });
+  const role: AdminRole = res.user.role === 'editor' ? 'editor' : 'owner';
+  return { user: { ...res.user, role } };
 }
 
 export async function adminLogout(): Promise<void> {
@@ -58,7 +68,32 @@ export async function adminLogout(): Promise<void> {
 }
 
 export async function adminMe(): Promise<{ user: AdminUser }> {
-  return adminFetch<{ user: AdminUser }>('/admin/auth/me');
+  const res = await adminFetch<{ user: { id: string; username: string; role: string } }>('/admin/auth/me');
+  const role: AdminRole = res.user.role === 'editor' ? 'editor' : 'owner';
+  return { user: { ...res.user, role } };
+}
+
+export async function adminChangePassword(currentPassword: string, newPassword: string): Promise<void> {
+  await adminFetch<{ ok: true }>('/admin/auth/change-password', {
+    method: 'POST',
+    body: { currentPassword, newPassword },
+  });
+}
+
+export async function adminListUsers(): Promise<{ users: ManagedAdminUser[] }> {
+  return adminFetch<{ users: ManagedAdminUser[] }>('/admin/users');
+}
+
+export async function adminCreateUser(input: { username: string; password: string; role: AdminRole }): Promise<{ user: AdminUser }> {
+  return adminFetch<{ user: AdminUser }>('/admin/users', { method: 'POST', body: input });
+}
+
+export async function adminUpdateUser(id: string, patch: { role?: AdminRole; disabled?: boolean }): Promise<{ user: AdminUser }> {
+  return adminFetch<{ user: AdminUser }>(`/admin/users/${id}`, { method: 'PATCH', body: patch });
+}
+
+export async function adminRevokeUserSessions(id: string): Promise<{ ok: true; revoked: number }> {
+  return adminFetch<{ ok: true; revoked: number }>(`/admin/users/${id}/revoke-sessions`, { method: 'POST' });
 }
 
 export interface StudioUnitAnswer {

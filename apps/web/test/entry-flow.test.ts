@@ -3,9 +3,21 @@ import assert from 'node:assert/strict';
 import {
   JOIN_TIMEOUT_MESSAGE,
   JOIN_TIMEOUT_MS,
+  RESTORE_TRANSPORT_WAIT_MS,
   STALE_RESTORE_NOTICE,
+  classifyEntrySuccess,
   classifyRoomError,
+  createPendingRestore,
+  isLateRestoreResponse,
+  isRestoreExpired,
   isStaleRestoreCode,
+  isStaleTransportError,
+  markRestoreSent,
+  restoreDeadlineMs,
+  parseInviteCodeHash,
+  shouldAutoRestartRestore,
+  shouldPreserveDraftOnEntry,
+  shouldResendRestore,
 } from '../src/entry-flow.js';
 
 const STALE_CODES = ['INVALID_SESSION', 'SESSION_EXPIRED', 'ROOM_NOT_FOUND'];
@@ -163,4 +175,187 @@ test('protección de sesiones válidas: errores ajenos a la entrada no disparan 
     requestId: 'otra-operacion',
   });
   assert.equal(out.kind, 'generic');
+});
+
+test('A3.1 restore sin envío: la ventana es amplia de transporte, no de respuesta', () => {
+  const r = createPendingRestore('r-1', 1_000);
+  assert.equal(r.sentAtMs, null);
+  assert.equal(restoreDeadlineMs(r), 1_000 + RESTORE_TRANSPORT_WAIT_MS);
+  assert.ok(RESTORE_TRANSPORT_WAIT_MS > JOIN_TIMEOUT_MS);
+  // A los 10 s (ventana de respuesta) aún NO ha expirado: el transporte manda.
+  assert.equal(isRestoreExpired(r, 1_000 + JOIN_TIMEOUT_MS), false);
+});
+
+test('A3.2 restore con envío efectivo: la ventana es corta de respuesta', () => {
+  const r = createPendingRestore('r-1', 1_000);
+  markRestoreSent(r, 2_000);
+  assert.equal(restoreDeadlineMs(r), 2_000 + JOIN_TIMEOUT_MS);
+  assert.equal(isRestoreExpired(r, 2_000 + JOIN_TIMEOUT_MS - 1), false);
+  assert.equal(isRestoreExpired(r, 2_000 + JOIN_TIMEOUT_MS), true);
+});
+
+test('A2.1 reenvío de restore: solo si nunca se envió, con el mismo requestId', () => {
+  const base = {
+    resendArmed: true,
+    restoring: true,
+    requestId: 'r-1' as string | null,
+    hasSession: true,
+    connected: true,
+  };
+  assert.equal(shouldResendRestore(base), true);
+  // Ya enviado: no reenviar (un solo envío por intento lógico).
+  assert.equal(shouldResendRestore({ ...base, resendArmed: false }), false);
+  // Sin transporte: no reenviar (se espera al onStatus(true)).
+  assert.equal(shouldResendRestore({ ...base, connected: false }), false);
+  // Sin restauración en curso o sin sesión: no reenviar.
+  assert.equal(shouldResendRestore({ ...base, restoring: false }), false);
+  assert.equal(shouldResendRestore({ ...base, requestId: null }), false);
+  assert.equal(shouldResendRestore({ ...base, hasSession: false }), false);
+});
+
+test('A2.2 respuesta tardía de un intento anterior no vale como vigente', () => {
+  assert.equal(isLateRestoreResponse('r-2', 'r-1'), true);
+  assert.equal(isLateRestoreResponse('r-2', 'r-2'), false);
+  assert.equal(isLateRestoreResponse('r-2', undefined), false);
+  assert.equal(isLateRestoreResponse(null, 'r-1'), false);
+});
+
+test('A3.3 sesión válida + timeout de transporte: el intento expira sin veredicto, la decisión de conservar es de la app', () => {
+  // El helper expone la expiración; App.vue la gestiona SIN limpiar la sesión
+  // guardada (conserva localStorage) y con error reintentable, no con aviso
+  // de sesión inválida. Solo restore-stale descarta la sesión.
+  const r = createPendingRestore('r-1', 0);
+  assert.equal(isRestoreExpired(r, RESTORE_TRANSPORT_WAIT_MS), true);
+  const stale = classifyRoomError({
+    restoring: true,
+    restoreRequestId: 'r-1',
+    pendingJoinRequestId: null,
+    ignored: new Set(),
+    view: 'home',
+    code: 'SESSION_EXPIRED',
+    requestId: 'r-1',
+  });
+  assert.equal(stale.kind, 'restore-stale');
+});
+
+test('H1.1 éxito de join/create prevalece: se clasifica como entry aunque haya restore pendiente', () => {
+  const base = {
+    ignored: new Set<string>(),
+    consumed: new Set<string>(),
+    restoring: true,
+    restoreRequestId: 'r-1' as string | null,
+    pendingRebindRequestId: null as string | null,
+  };
+  assert.equal(
+    classifyEntrySuccess({ ...base, incomingRequestId: 'j-1', pendingJoinRequestId: 'j-1', pendingCreateRequestId: null }),
+    'entry',
+  );
+  assert.equal(
+    classifyEntrySuccess({ ...base, incomingRequestId: 'c-1', pendingJoinRequestId: null, pendingCreateRequestId: 'c-1' }),
+    'entry',
+  );
+});
+
+test('H1.2 restore en vuelo no usurpa una entrada: respuesta de restore con join pendiente no es aplicable directa', () => {
+  // Con join pendiente, la respuesta del restore debe ceder (la app la descarta).
+  // El clasificador la marca como restore (rid vigente), y la guarda de la app
+  // (join pendiente) la descarta: aquí se verifica la parte clasificable.
+  const out = classifyEntrySuccess({
+    incomingRequestId: 'r-1',
+    ignored: new Set<string>(),
+    consumed: new Set<string>(),
+    pendingJoinRequestId: 'j-1',
+    pendingCreateRequestId: null,
+    restoring: true,
+    restoreRequestId: 'r-1',
+    pendingRebindRequestId: null,
+  });
+  assert.equal(out, 'restore');
+  // Pero un restore de OTRO intento sí es tardío.
+  assert.equal(
+    classifyEntrySuccess({
+      incomingRequestId: 'r-viejo',
+      ignored: new Set<string>(),
+      consumed: new Set<string>(),
+      pendingJoinRequestId: null,
+      pendingCreateRequestId: null,
+      restoring: true,
+      restoreRequestId: 'r-nuevo',
+      pendingRebindRequestId: null,
+    }),
+    'late',
+  );
+});
+
+test('H6 respuestas de éxito consumadas o ignoradas no se reprocesan', () => {
+  const base = {
+    ignored: new Set<string>(),
+    consumed: new Set<string>(),
+    pendingJoinRequestId: null as string | null,
+    pendingCreateRequestId: null as string | null,
+    restoring: false,
+    restoreRequestId: null as string | null,
+    pendingRebindRequestId: null as string | null,
+  };
+  assert.equal(
+    classifyEntrySuccess({ ...base, incomingRequestId: 'r-1', ignored: new Set(['r-1']), consumed: new Set<string>() }),
+    'ignored',
+  );
+  assert.equal(
+    classifyEntrySuccess({ ...base, incomingRequestId: 'j-1', ignored: new Set<string>(), consumed: new Set(['j-1']) }),
+    'ignored',
+  );
+  // Rebind vigente sí se acepta; otro rid con rebind pendiente es tardío.
+  assert.equal(
+    classifyEntrySuccess({ ...base, incomingRequestId: 'rb-1', pendingRebindRequestId: 'rb-1' }),
+    'restore',
+  );
+  assert.equal(
+    classifyEntrySuccess({ ...base, incomingRequestId: 'rb-viejo', pendingRebindRequestId: 'rb-nuevo' }),
+    'late',
+  );
+  // Sin requestId y sin entrada pendiente: compatibilidad (restore).
+  assert.equal(classifyEntrySuccess({ ...base, incomingRequestId: undefined }), 'restore');
+});
+
+test('H2 auto-restart de restore solo cuando hay sesión guardada sin sesión viva ni intentos', () => {
+  const base = { online: true, hasSavedSession: true, hasSession: false, restoring: false, joinPending: false, createPending: false };
+  assert.equal(shouldAutoRestartRestore(base), true);
+  assert.equal(shouldAutoRestartRestore({ ...base, online: false }), false);
+  assert.equal(shouldAutoRestartRestore({ ...base, hasSavedSession: false }), false);
+  assert.equal(shouldAutoRestartRestore({ ...base, hasSession: true }), false);
+  assert.equal(shouldAutoRestartRestore({ ...base, restoring: true }), false);
+  assert.equal(shouldAutoRestartRestore({ ...base, joinPending: true }), false);
+  assert.equal(shouldAutoRestartRestore({ ...base, createPending: true }), false);
+});
+
+test('H3 rebind conserva borrador; restore inicial no', () => {
+  assert.equal(shouldPreserveDraftOnEntry(true, false), true);
+  assert.equal(shouldPreserveDraftOnEntry(false, true), false);
+  assert.equal(shouldPreserveDraftOnEntry(false, false), false);
+  assert.equal(shouldPreserveDraftOnEntry(true, true), false);
+});
+
+test('H4 errores de transporte obsoletos se limpian; los de dominio no', () => {
+  assert.equal(isStaleTransportError('Aún estamos conectando con el servidor. Espera a que desaparezca este aviso e inténtalo de nuevo.'), true);
+  assert.equal(isStaleTransportError(JOIN_TIMEOUT_MESSAGE), true);
+  assert.equal(isStaleTransportError('Error de dominio: sala llena'), false);
+  assert.equal(isStaleTransportError(null), false);
+});
+
+test('invitación: el hash #/join/CODIGO pre-rellena el código normalizado', () => {
+  assert.equal(parseInviteCodeHash('#/join/AB12'), 'AB12');
+  assert.equal(parseInviteCodeHash('#/join/ab12'), 'AB12');
+  assert.equal(parseInviteCodeHash('#/join/CAOS-42'), 'CAOS-42');
+  assert.equal(parseInviteCodeHash('#/join/AB12/'), 'AB12');
+});
+
+test('invitación: hashes no válidos no pre-rellenan nada', () => {
+  assert.equal(parseInviteCodeHash('#/'), null);
+  assert.equal(parseInviteCodeHash('#/admin'), null);
+  assert.equal(parseInviteCodeHash('#/join/'), null);
+  assert.equal(parseInviteCodeHash('#/join/ABC!@#'), null);
+  assert.equal(parseInviteCodeHash('#/join/' + 'A'.repeat(17)), null);
+  assert.equal(parseInviteCodeHash(''), null);
+  assert.equal(parseInviteCodeHash(null), null);
 });

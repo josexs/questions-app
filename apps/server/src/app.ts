@@ -10,6 +10,7 @@ import { AdminAuthStore } from './db/admin-store.js';
 import { healthRoutes } from './routes/health.js';
 import { adminRoutes } from './routes/admin.js';
 import { adminAuthRoutes } from './routes/admin-auth.js';
+import { adminUsersRoutes } from './routes/admin-users.js';
 import { StudioService } from './services/studio-service.js';
 import { wsPlugin } from './ws/ws-plugin.js';
 import { RoomService } from './services/room-service.js';
@@ -122,6 +123,11 @@ export async function buildApp(config: ServerConfig) {
     authService: adminAuthService,
     allowedOrigins: config.allowedOrigins,
     config: config.adminAuth,
+  }));
+  await app.register(adminUsersRoutes({
+    authService: adminAuthService,
+    cookieName: config.adminAuth.cookieName,
+    allowedOrigins: config.allowedOrigins,
   }));
   await app.register(adminRoutes({
     studio: studioService,

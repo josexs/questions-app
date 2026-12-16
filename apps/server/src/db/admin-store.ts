@@ -1,12 +1,14 @@
 import crypto from 'node:crypto';
 import type { Db } from 'mongodb';
 
+export type AdminRole = 'owner' | 'editor';
+
 export interface AdminUserDoc {
   _id: string;
   username: string;
   usernameNormalized: string;
   passwordHash: string;
-  role: 'admin';
+  role: AdminRole;
   createdAt: string;
   updatedAt: string;
   disabledAt: string | null;
@@ -28,7 +30,7 @@ export interface AdminSessionDoc {
 export interface PublicAdminUser {
   id: string;
   username: string;
-  role: 'admin';
+  role: AdminRole;
 }
 
 export function normalizeUsername(username: string): string {
@@ -67,6 +69,23 @@ export class AdminAuthStore {
 
   async insertUser(doc: AdminUserDoc): Promise<void> {
     await this.users().insertOne(doc);
+  }
+
+  async listUsers(): Promise<AdminUserDoc[]> {
+    return this.users().find().sort({ createdAt: 1 }).toArray();
+  }
+
+  async countActiveOwners(excludeId?: string): Promise<number> {
+    const q: Record<string, unknown> = { role: 'owner', disabledAt: null };
+    if (excludeId) q._id = { $ne: excludeId };
+    return this.users().countDocuments(q);
+  }
+
+  /** Compatibilidad: documentos antiguos con role 'admin' cuentan como owner. */
+  async countActiveOwnersIncludingLegacy(excludeId?: string): Promise<number> {
+    const q: Record<string, unknown> = { role: { $in: ['owner', 'admin'] }, disabledAt: null };
+    if (excludeId) q._id = { $ne: excludeId };
+    return this.users().countDocuments(q);
   }
 
   async updateUser(id: string, patch: Partial<AdminUserDoc>): Promise<void> {
