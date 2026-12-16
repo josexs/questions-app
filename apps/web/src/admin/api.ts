@@ -136,30 +136,53 @@ export const NEXT_STATUS: Record<StudioCard['status'], StudioCard['status'][]> =
 
 export type MetricsPeriod = '7d' | '30d' | '90d' | 'all';
 
+export interface TopQuestion {
+  id: string;
+  text: string;
+  times: number;
+  responseFormat: string | null;
+}
+
 export interface MetricsOverview {
   period: MetricsPeriod;
   range: { from: string | null; to: string };
   previousRange: { from: string | null; to: string } | null;
-  rooms: { created: number; createdPrev: number | null; started: number; startedPrev: number | null; completed: number };
-  matches: {
+  rooms: {
+    created: number;
+    createdPrev: number | null;
+    started: number;
+    startedPrev: number | null;
     completed: number;
     completedPrev: number | null;
-    startedAll: number;
-    completedAll: number;
-    abandoned: number;
     expired: number;
+    expiredNeverStarted: number;
+    expiredCompleted: number;
+    expiredAbandoned: number;
     expiredWithAttempt: number;
+  };
+  matches: {
+    startedTotal: number;
+    completedTotal: number;
+    completedInPeriod: number;
+    completedInPeriodPrev: number | null;
+    abandoned: number;
     inProgress: number;
   };
-  completionRate: number | null;
-  cohortCompletionRate: number | null;
+  rates: {
+    roomToStarted: number | null;
+    roomToCompleted: number | null;
+    matchCompletion: number | null;
+  };
+  stats: { matches: number };
   avgRoundsPlayed: number | null;
   avgPlayers: number | null;
   roundsConfigDist: Array<{ rounds: number; count: number }>;
   votesCast: number;
   answersSubmitted: number;
   evolution: Array<{ day: string; rooms: number; completed: number }>;
-  topQuestions: Array<{ id: string; text: string; times: number }>;
+  topQuestions: TopQuestion[];
+  templateQuestions: TopQuestion[];
+  incompleteQuestions: TopQuestion[];
   notes: string[];
 }
 

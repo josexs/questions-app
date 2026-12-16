@@ -1383,6 +1383,7 @@ function queryMyRating() {
 .ok-banner { background: rgba(215,255,95,.1); border: 1px solid rgba(215,255,95,.35); }
 .link-btn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .screen { position: relative; z-index: 1; padding: 20px 16px 40px; max-width: 1180px; margin: 0 auto; width: 100%; }
+.screen.admin { max-width: none; padding: 0; margin: 0; }
 .eyebrow { color: var(--acid); font-weight: 700; text-transform: uppercase; letter-spacing: .14em; font-size: .74rem; margin: 0 0 10px; }
 .display { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; line-height: .95; letter-spacing: -.03em; font-size: clamp(2.2rem, 9vw, 5.2rem); margin: 0; }
 .display.small { font-size: clamp(1.9rem, 7vw, 3.6rem); }
