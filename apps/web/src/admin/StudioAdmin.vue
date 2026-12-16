@@ -1652,6 +1652,7 @@ onMounted(() => {
                 <span class="m-chip period">Periodo</span>
               </header>
               <p class="muted m-help">Salas creadas y finalizaciones verificables (completedAt) por día (UTC). La fecha de archivo no se cuenta como cierre.</p>
+              <p v-if="mData.period === 'all'" class="m-footnote">En «Todo», la gráfica de evolución diaria muestra como máximo los últimos 120 días disponibles del histórico. Los KPIs y sus totales no cambian: siguen incluyendo todo el histórico.</p>
               <div v-if="mData.evolution.length" class="evo" :class="{ dense: mData.evolution.length > 14, 'very-dense': mData.evolution.length > 45 }" role="img" aria-label="Salas creadas y finalizaciones verificables por día">
                 <div v-for="(d, i) in mData.evolution" :key="d.day" class="evo-day" :title="`${d.day}: ${d.rooms} salas, ${d.completed} finalizaciones verificables`">
                   <div class="evo-bars">
