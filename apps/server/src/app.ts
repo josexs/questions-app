@@ -5,13 +5,14 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import type { ServerConfig } from './config.js';
 import { connectMongo, type MongoConnection } from './db/mongo.js';
-import { MongoGameStore, MongoStudioStore } from './db/store.js';
+import { MongoGameStore, MongoStudioStore, MongoRatingsStore } from './db/store.js';
 import { AdminAuthStore } from './db/admin-store.js';
 import { healthRoutes } from './routes/health.js';
 import { adminRoutes } from './routes/admin.js';
 import { adminAuthRoutes } from './routes/admin-auth.js';
 import { adminUsersRoutes } from './routes/admin-users.js';
 import { StudioService } from './services/studio-service.js';
+import { RatingsService } from './services/ratings-service.js';
 import { wsPlugin } from './ws/ws-plugin.js';
 import { RoomService } from './services/room-service.js';
 import { MatchService } from './services/match-service.js';
@@ -46,6 +47,16 @@ export async function buildApp(config: ServerConfig) {
   }
 
   const roomHub = new RoomHub(roomService, config.reconnectGraceMs);
+
+  // Valoraciones editoriales: índices de las colecciones nuevas (idempotente).
+  const ratingsStore = new MongoRatingsStore(mongo.db);
+  const ratingsService = new RatingsService(gameStore, ratingsStore);
+  try {
+    await ratingsStore.ensureRatingIndexes();
+  } catch (err) {
+    app.log.error({ err }, 'rating indexes could not be ensured');
+  }
+  roomHub.setRatingsService(ratingsService);
 
   // Server-authoritative match loop. Decks come exclusively from MongoDB
   // published cards (Content Studio); no JSON fallback at runtime.
@@ -131,6 +142,8 @@ export async function buildApp(config: ServerConfig) {
   }));
   await app.register(adminRoutes({
     studio: studioService,
+    ratings: ratingsService,
+    studioStore,
     matchService,
     adminToken: config.adminToken,
     authService: adminAuthService,
@@ -145,5 +158,5 @@ export async function buildApp(config: ServerConfig) {
     await mongo.close();
   });
 
-  return { app, mongo, gameStore, studioStore, roomService, roomHub, matchService, studioService, adminAuthStore, adminAuthService };
+  return { app, mongo, gameStore, studioStore, roomService, roomHub, matchService, studioService, ratingsStore, ratingsService, adminAuthStore, adminAuthService };
 }

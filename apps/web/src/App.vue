@@ -33,6 +33,7 @@ import {
 } from './entry-flow';
 import { changedFields, draftFromConfig } from './lobby-config';
 import { canConfirmVote, selfVoteAllowed } from './voting';
+import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 
 type ConnectionStatus = 'connected' | 'disconnected' | 'left';
 type RoomPlayer = { id: string; alias: string; isHost: boolean; connectionStatus: ConnectionStatus; adultAccepted?: boolean };
@@ -108,6 +109,10 @@ const match = ref<PublicMatch | null>(null);
 const lastRoundIndex = ref(-1);
 const selectedAnswer = ref<string | null>(null);
 const votedId = ref<string | null>(null);
+// Valoración editorial de la pregunta (👍/👎): nunca agregados, solo la propia.
+const myRating = ref<RatingValue | null>(null);
+const ratingLoading = ref(false);
+const ratingScope = ref<string | null>(null);
 const freeText = ref('');
 const showAnswerForm = ref(false);
 const joinAdultAccepted = ref(false);
@@ -329,6 +334,11 @@ function saveConfig() {
 }
 const round = computed(() => match.value?.round ?? null);
 const phase = computed(() => round.value?.phase ?? null);
+// El widget de valoración solo existe tras el reveal y en partida en curso.
+const showRating = computed(() => shouldShowRating(
+  round.value ? { roundIndex: round.value.roundIndex, question: round.value.question, revealedAnswers: round.value.revealedAnswers } : null,
+  match.value?.status ?? null,
+));
 const aliasById = computed(() => {
   const map = new Map<string, string>();
   for (const p of match.value?.players ?? []) map.set(p.playerId, p.alias);
@@ -520,6 +530,10 @@ socket.on((msg) => {
     if (match.value?.round && match.value.round.roundIndex !== lastRoundIndex.value) {
       lastRoundIndex.value = match.value.round.roundIndex;
       selectedAnswer.value = null; votedId.value = null; freeText.value = '';
+      // Nueva pregunta: olvida la valoración local y recupera la propia.
+      myRating.value = null;
+      ratingScope.value = ratingScopeKey(match.value.round);
+      queryMyRating();
     }
     return;
   }
@@ -529,6 +543,22 @@ socket.on((msg) => {
   }
   if (msg.type === 'match.deck_info') {
     if (Array.isArray(msg.payload?.decks)) deckInfo.value = msg.payload.decks;
+    return;
+  }
+  if (msg.type === 'match.rating_confirmed') {
+    // Solo aplica a la pregunta visible: respuestas tardías de otra ronda se ignoran.
+    const qid = typeof msg.payload?.questionCardId === 'string' ? msg.payload.questionCardId : null;
+    const val = msg.payload?.value === 'up' || msg.payload?.value === 'down' ? msg.payload.value : null;
+    if (qid && val && round.value && qid === round.value.question.id) myRating.value = val;
+    return;
+  }
+  if (msg.type === 'match.my_rating') {
+    const qid = typeof msg.payload?.questionCardId === 'string' ? msg.payload.questionCardId : null;
+    const val = msg.payload?.value === 'up' || msg.payload?.value === 'down' ? msg.payload.value : null;
+    if (round.value && qid === round.value.question.id) {
+      myRating.value = val;
+      ratingScope.value = ratingScopeKey(round.value);
+    }
     return;
   }
   if (msg.type === 'room.error' || msg.type === 'server.error') {
@@ -848,6 +878,25 @@ function sendVote() {
     payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, anonymousAnswerId: votedId.value },
   });
   setTimeout(() => { voteLoading.value = false; }, 3000);
+}
+// Valoración editorial (👍/👎): no toca votos ni resultados. El servidor
+// deriva la pregunta del estado autoritativo; aquí solo viaja el valor.
+function sendRating(value: RatingValue) {
+  if (!me.value || !showRating.value || ratingLoading.value) return;
+  error.value = null; ratingLoading.value = true;
+  const sent = socket.send({
+    v: '1.0', type: 'match.rate_question', requestId: reqId(),
+    payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, value },
+  });
+  if (!sent) error.value = OFFLINE_ACTION_MESSAGE;
+  setTimeout(() => { ratingLoading.value = false; }, 3000);
+}
+function queryMyRating() {
+  if (!me.value) return;
+  socket.send({
+    v: '1.0', type: 'match.my_rating', requestId: reqId(),
+    payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken },
+  });
 }
 </script>
 
@@ -1255,6 +1304,14 @@ function sendVote() {
           </div>
         </div>
         <div class="results-bottom">
+          <div v-if="showRating" class="panel rate-panel">
+            <div class="panel-head"><h2>¿Te ha gustado esta pregunta?</h2></div>
+            <div class="rate-row">
+              <button class="rate-btn" :class="{ picked: myRating === 'up' }" :disabled="ratingLoading" @click="sendRating('up')">👍 Me ha gustado</button>
+              <button class="rate-btn" :class="{ picked: myRating === 'down' }" :disabled="ratingLoading" @click="sendRating('down')">👎 No me ha gustado</button>
+            </div>
+            <p v-if="myRating" class="muted-note">Tu valoración: {{ myRating === 'up' ? '👍' : '👎' }} — puedes cambiarla mientras la partida siga abierta.</p>
+          </div>
           <div class="panel leaderboard">
             <div class="panel-head"><h2>Clasificación</h2><span class="muted-note">Ronda {{ match.currentRoundIndex + 1 }} de {{ match.config.rounds }}</span></div>
             <div class="score-list">
@@ -1313,6 +1370,12 @@ function sendVote() {
 .top-status { display: flex; gap: 8px; align-items: center; }
 .code-chip { background: rgba(215,255,95,.12); color: var(--acid); border: 1px solid rgba(215,255,95,.35); padding: 8px 12px; border-radius: 999px; font-weight: 800; font-size: .8rem; letter-spacing: .06em; }
 .me-chip { color: var(--muted); font-weight: 700; font-size: .85rem; }
+.rate-panel { margin-bottom: 12px; }
+.rate-q { margin: 0 0 8px; font-weight: 800; }
+.rate-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.rate-btn { flex: 1; min-width: 150px; background: rgba(255,255,255,.05); border: 1px solid var(--line); color: inherit; border-radius: 12px; padding: 10px 14px; font: inherit; font-weight: 700; cursor: pointer; }
+.rate-btn.picked { border-color: var(--acid); background: rgba(215,255,95,.12); }
+.rate-btn:disabled { opacity: .5; cursor: default; }
 .banner { position: relative; z-index: 2; margin: 12px auto 0; max-width: 1180px; padding: 12px 16px; border-radius: 14px; font-weight: 600; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 .error-banner { background: rgba(255,92,168,.12); border: 1px solid rgba(255,92,168,.4); }
 .warn-banner { background: rgba(255,176,32,.1); border: 1px solid rgba(255,176,32,.4); }
@@ -1489,6 +1552,7 @@ function sendVote() {
 .score-bar-wrap { height: 8px; background: rgba(255,255,255,.08); border-radius: 999px; overflow: hidden; }
 .score-bar { height: 100%; border-radius: 999px; min-width: 8px; background: var(--acid); }
 .score-pts { text-align: right; font-weight: 800; color: var(--acid); white-space: nowrap; }
+.action-row { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
 .next-panel h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 2rem; margin: 6px 0 8px; }
 .next-panel .cta { margin-top: 14px; }
 .footer { position: relative; z-index: 1; padding: 24px 16px calc(32px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }

@@ -3,6 +3,8 @@ import { PROTOCOL_VERSION, makeServerEvent, type ServerEvent } from '@party/prot
 import type { RoomService } from '../services/room-service.js';
 import { RoomServiceError } from '../services/room-service.js';
 import { MatchService, MatchServiceError } from '../services/match-service.js';
+import type { RatingsService } from '../services/ratings-service.js';
+import { RatingsServiceError } from '../services/ratings-service.js';
 
 type SocketContext = {
   roomCode?: string;
@@ -21,6 +23,12 @@ export class RoomHub {
 
   setMatchService(svc: MatchService): void {
     this.matchService = svc;
+  }
+
+  private ratingsService: RatingsService | null = null;
+
+  setRatingsService(svc: RatingsService): void {
+    this.ratingsService = svc;
   }
 
   bind(socket: WebSocket, info: { roomCode: string; sessionToken: string; playerId: string }) {
@@ -234,11 +242,13 @@ export class RoomHub {
         case 'match.cast_vote': return await this.onMatchVote(socket, command);
         case 'match.get_state': return await this.onMatchGetState(socket, command);
         case 'match.deck_info': return await this.onMatchDeckInfo(socket, command);
+        case 'match.rate_question': return await this.onRateQuestion(socket, command);
+        case 'match.my_rating': return await this.onMyRating(socket, command);
         default:
           this.sendError(socket, 'INVALID_COMMAND', 'Comando no soportado.', command.requestId);
       }
     } catch (e) {
-      if (e instanceof RoomServiceError || e instanceof MatchServiceError) {
+      if (e instanceof RoomServiceError || e instanceof MatchServiceError || e instanceof RatingsServiceError) {
         this.sendError(socket, e.code, e.message, command.requestId);
         // If session expired, also emit room.error (already sent) and try to publish updated state when possible.
         if (e.code === 'SESSION_EXPIRED') {
@@ -389,6 +399,40 @@ export class RoomHub {
     this.send(socket, makeServerEvent({
       v: PROTOCOL_VERSION, type: 'match.deck_info',
       payload: { decks: svc.getDeckInfo(mode) },
+    }));
+  }
+
+  private requireRatingsService(): RatingsService {
+    if (!this.ratingsService) throw new RatingsServiceError('INTERNAL_ERROR', 'Valoraciones no disponibles.');
+    return this.ratingsService;
+  }
+
+  /**
+   * Valora la pregunta revelada actual (👍/👎). El servidor deriva la
+   * pregunta del estado autoritativo; el cliente solo envía el valor.
+   */
+  private async onRateQuestion(socket: WebSocket, command: any) {
+    const svc = this.requireRatingsService();
+    const payload = command.payload as { roomCode: string; sessionToken: string; value: 'up' | 'down' };
+    const result = await svc.rateQuestion(payload.roomCode, payload.sessionToken, payload.value);
+    this.send(socket, makeServerEvent({
+      v: PROTOCOL_VERSION,
+      type: 'match.rating_confirmed',
+      requestId: command.requestId as string,
+      payload: { questionCardId: result.questionCardId, value: result.value },
+    }));
+  }
+
+  /** Valoración propia de la ronda actual (recuperación tras reconexión). Solo lectura. */
+  private async onMyRating(socket: WebSocket, command: any) {
+    const svc = this.requireRatingsService();
+    const payload = command.payload as { roomCode: string; sessionToken: string };
+    const result = await svc.myRating(payload.roomCode, payload.sessionToken);
+    this.send(socket, makeServerEvent({
+      v: PROTOCOL_VERSION,
+      type: 'match.my_rating',
+      requestId: command.requestId as string,
+      payload: { questionCardId: result.questionCardId, value: result.value },
     }));
   }
 }
