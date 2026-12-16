@@ -143,6 +143,19 @@ export function classifyRoomError(opts: {
 }
 
 /**
+ * Enlace de invitación `#/join/CODIGO` (generado por "Copiar código"): extrae
+ * el código normalizado o null si el hash no es una invitación. El servidor
+ * valida el código al unirse; aquí solo se pre-rellena (el alias lo pone el
+ * usuario, así que nunca hay auto-join).
+ */
+export function parseInviteCodeHash(hash: string | null | undefined): string | null {
+  if (!hash) return null;
+  const m = /^#\/join\/([A-Za-z0-9-]{1,16})\/?$/.exec(hash.trim());
+  if (!m || !m[1]) return null;
+  return m[1].toUpperCase();
+}
+
+/**
  * Errores de transporte ya superados: el aviso de acción bloqueada sin
  * conexión y el timeout de sala/restauración. Se limpian al recuperar
  * transporte; nunca se aplica a errores de dominio ni a fallos de una

@@ -24,6 +24,7 @@ import {
   createPendingRestore,
   isStaleTransportError,
   markRestoreSent,
+  parseInviteCodeHash,
   restoreDeadlineMs,
   shouldAutoRestartRestore,
   shouldPreserveDraftOnEntry,
@@ -259,6 +260,19 @@ function joinNames(names: string[]): string {
   return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
 }
 function flashNotice(msg: string) { notice.value = msg; setTimeout(() => { notice.value = null; }, 4000); }
+
+// Enlace de invitación `#/join/CODIGO`: pre-rellena el código para que el
+// invitado solo tenga que escribir su alias y unirse. Nunca hay auto-join
+// (el alias es obligatorio). Se aplica al arrancar y si el hash cambia con
+// la app ya abierta.
+function applyInviteHash(): boolean {
+  const code = parseInviteCodeHash(window.location.hash);
+  if (!code) return false;
+  form.code = code;
+  if (window.location.hash !== '#/') window.location.hash = '#/';
+  flashNotice(`Código ${code} detectado. Escribe tu alias y únete a la partida.`);
+  return true;
+}
 
 const isHost = computed(() => !!room.value && !!me.value && room.value.hostPlayerId === me.value.playerId);
 const connectedPlayers = computed(() => room.value?.players.filter((p) => p.connectionStatus === 'connected') ?? []);
@@ -645,11 +659,13 @@ onMounted(async () => {
     view.value = 'admin';
     return;
   }
+  applyInviteHash();
   await ensureSocket();
   clockTimer = window.setInterval(() => { now.value = Date.now(); }, 500);
+  window.addEventListener('hashchange', applyInviteHash);
   startRestoreFromSaved();
 });
-onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); clearJoinTimer(); clearRestoreTimer(); clearCreateTimer(); });
+onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); window.removeEventListener('hashchange', applyInviteHash); clearJoinTimer(); clearRestoreTimer(); clearCreateTimer(); });
 
 // Keep the create form within what the units can actually offer. The server
 // re-validates at start with a clear error, but the UI must not offer
