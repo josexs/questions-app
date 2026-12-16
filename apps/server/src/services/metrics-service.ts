@@ -12,10 +12,13 @@ import type { MatchDoc, MatchHistoryDoc, RoomDoc } from '../db/store.js';
  *   puede tener varias partidas por revancha. `startedTotal` es histórico
  *   (no filtrable por periodo: los docs vivos no guardan fecha de inicio).
  * - Partida completada: `state.status === 'finished'` en cualquiera de las
- *   dos colecciones, deduplicando por `state.id`. `completedInPeriod` es el
- *   evento de finalización dentro de la ventana: historial por `finishedAt`
- *   (momento del archivado al pedir revancha) y vivas finalizadas por
- *   `updatedAt` (última escritura; aproximación documentada).
+ *   dos colecciones, deduplicando por `state.id`. La fecha de finalización
+ *   verificable es `completedAt`, registrada por el servidor al pasar a
+ *   `finished` y copiada al historial al archivar. Las partidas antiguas sin
+ *   `completedAt` son completadas conocidas pero sin fecha de cierre: no se
+ *   les asigna ningún día/periodo. En `match_history`, `finishedAt` es el
+ *   momento de archivado al pedir revancha (nombre legado), nunca se usa
+ *   como fecha de finalización.
  * - Partida en curso (stock actual): doc vivo con `state.status ===
  *   'in_progress'` y sala en `in_progress`. Las partidas zombis (vivas en
  *   salas expiradas/finalizadas) no son "en curso".
@@ -28,9 +31,16 @@ import type { MatchDoc, MatchHistoryDoc, RoomDoc } from '../db/store.js';
  *   para que las categorías no parezcan excluyentes.
  *
  * Población de las métricas de juego (rondas, medias, respuestas, votos y
- * top de preguntas): partidas con actividad en la ventana (historial por
- * `finishedAt`; vivas por `updatedAt`), deduplicadas por `state.id`. La
+ * top de preguntas): partidas con actividad registrada en la ventana:
+ * vivas por `updatedAt` (última actividad); históricas por `completedAt`
+ * (finalización real). Las históricas legadas sin `completedAt` no pueden
+ * asignarse a una ventana finita y solo se incluyen en "Todo". La
  * distribución de rondas suma exactamente `stats.matches`.
+ *
+ * Rendimiento: las consultas se resuelven con agregaciones MongoDB sobre
+ * proyecciones mínimas, filtros temporales antes de recuperar datos e
+ * índices aditivos (rooms.createdAt, matches.updatedAt/completedAt,
+ * match_history.completedAt). No se cargan colecciones completas en memoria.
  */
 
 export type MetricsPeriod = '7d' | '30d' | '90d' | 'all';
@@ -75,9 +85,13 @@ export interface MetricsOverview {
     startedTotal: number;
     /** Histórico total de partidas completadas únicas. */
     completedTotal: number;
-    /** Finalizaciones dentro de la ventana (evento). */
+    /** Finalizaciones verificables (`completedAt`) dentro de la ventana. */
     completedInPeriod: number;
     completedInPeriodPrev: number | null;
+    /** Partidas completadas sin `completedAt`: no asignables a un periodo. */
+    completedUndated: number;
+    /** Historial archivado en la ventana sin `completedAt` (fecha solo de archivo). */
+    archivedUndatedInPeriod: number;
     /** Stocks actuales (no dependen de la ventana). */
     abandoned: number;
     inProgress: number;
@@ -99,6 +113,7 @@ export interface MetricsOverview {
   roundsConfigDist: Array<{ rounds: number; count: number }>;
   votesCast: number;
   answersSubmitted: number;
+  /** `completed` = finalizaciones verificables (`completedAt`) por día UTC. */
   evolution: Array<{ day: string; rooms: number; completed: number }>;
   /** Ranking de preguntas completas (sin hueco). */
   topQuestions: TopQuestion[];
@@ -117,13 +132,6 @@ function isoDay(d: Date): string {
 
 function dayStartMs(d: Date): number {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-}
-
-function inRange(iso: string | null | undefined, from: Date | null, to: Date): boolean {
-  if (!iso) return false;
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return false;
-  return (from === null || t >= from.getTime()) && t < to.getTime();
 }
 
 /**
@@ -160,74 +168,204 @@ export function resolveMetricsRanges(period: MetricsPeriod, now: Date = new Date
   };
 }
 
-interface RoomMeta {
+interface DayCountRow {
   _id: string;
-  status: string;
-  createdAt: string;
+  count: number;
 }
 
-interface LiveMeta {
-  matchId: string;
-  roomId: string;
-  status: string;
-  updatedAt: string | null;
+interface RoomCohortRow {
+  created: number;
+  started: number;
+  completed: number;
 }
 
-interface HistoryMeta {
-  matchId: string;
-  roomId: string;
-  status: string;
-  finishedAt: string | null;
+interface ExpiredRow {
+  total: number;
+  neverStarted: number;
+  completed: number;
+  abandoned: number;
 }
 
-interface RoundProjection {
-  qid: string | null;
-  qtext: string | null;
-  qfmt: string | null;
-  nsub: number;
-  nvotes: number;
+interface RoomAggResult {
+  current: RoomCohortRow[];
+  previous: RoomCohortRow[];
+  expired: ExpiredRow[];
+  roomDays: DayCountRow[];
 }
 
-interface MatchSummary {
-  matchId: string;
-  cfgRounds: number;
-  nPlayers: number;
-  nRoundsPlayed: number;
-  rounds: RoundProjection[];
+interface MatchMetaAggResult {
+  totals: Array<{ started: number; completed: number; completedUndated: number }>;
+  inProgressCandidates: Array<{ roomId: string }>;
+  completionDaysCurrent: DayCountRow[];
+  completionDaysPrev: DayCountRow[];
+  archivedUndatedCurrent: Array<{ count: number }>;
 }
 
-function summaryPipeline(filter: Record<string, unknown> | null): Record<string, unknown>[] {
+interface StatsAggResult {
+  summary: Array<{
+    matches: number;
+    players: number;
+    roundsPlayed: number;
+    answers: number;
+    votes: number;
+  }>;
+  dist: Array<{ _id: number | null; count: number }>;
+  questions: Array<{
+    _id: { qid: string; qfmt: string | null; qtext: string | null };
+    times: number;
+  }>;
+}
+
+function isoRangeFilter(fromDate: Date | null, toDate: Date): Record<string, unknown> {
+  const filter: Record<string, unknown> = { $lt: toDate.toISOString() };
+  if (fromDate) filter.$gte = fromDate.toISOString();
+  return filter;
+}
+
+function eventRangeFilter(fromDate: Date | null, toDate: Date): Record<string, unknown> {
+  const filter: Record<string, unknown> = { $lt: toDate.toISOString(), $ne: null };
+  if (fromDate) filter.$gte = fromDate.toISOString();
+  return filter;
+}
+
+function windowFilter(field: string, fromDate: Date | null, toDate: Date): Record<string, unknown> {
+  return {
+    [field]: fromDate
+      ? { $gte: fromDate.toISOString(), $lt: toDate.toISOString() }
+      : { $lt: toDate.toISOString() },
+  };
+}
+
+/** Etapas que añaden flags `hasStarted`/`hasCompleted` a cada sala. */
+function roomMatchFlagsStages(): Record<string, unknown>[] {
   return [
-    ...(filter ? [{ $match: filter }] : []),
+    {
+      $lookup: {
+        from: 'matches',
+        localField: '_id',
+        foreignField: '_id',
+        as: 'liveM',
+        pipeline: [{ $project: { _id: 0, status: { $ifNull: ['$state.status', 'unknown'] } } }],
+      },
+    },
+    {
+      $lookup: {
+        from: 'match_history',
+        localField: '_id',
+        foreignField: 'roomId',
+        as: 'histM',
+        pipeline: [{ $project: { _id: 0, status: { $ifNull: ['$state.status', 'finished'] } } }],
+      },
+    },
     {
       $project: {
-        _id: 0,
-        matchId: { $ifNull: ['$state.id', '$_id'] },
-        cfgRounds: '$state.config.rounds',
-        nPlayers: { $size: { $ifNull: ['$state.players', []] } },
-        nRoundsPlayed: { $size: { $ifNull: ['$state.rounds', []] } },
-        rounds: {
-          $map: {
-            input: { $ifNull: ['$state.rounds', []] },
-            as: 'r',
-            in: {
-              qid: '$$r.question.id',
-              qtext: '$$r.question.text',
-              qfmt: '$$r.question.responseFormat',
-              nsub: { $size: { $objectToArray: { $ifNull: ['$$r.submissionsByPlayerId', {}] } } },
-              nvotes: { $size: { $objectToArray: { $ifNull: ['$$r.votesByVoterPlayerId', {}] } } },
+        hasStarted: { $gt: [{ $add: [{ $size: '$liveM' }, { $size: '$histM' }] }, 0] },
+        hasCompleted: {
+          $gt: [
+            {
+              $size: {
+                $filter: {
+                  input: { $concatArrays: ['$liveM', '$histM'] },
+                  as: 'm',
+                  cond: { $eq: ['$$m.status', 'finished'] },
+                },
+              },
             },
-          },
+            0,
+          ],
         },
       },
     },
   ];
 }
 
-function windowFilter(field: string, from: Date | null, to: Date): Record<string, unknown> {
-  return from
-    ? { [field]: { $gte: from.toISOString(), $lt: to.toISOString() } }
-    : { [field]: { $lt: to.toISOString() } };
+function cohortRoomBranch(range: { from: Date | null; to: Date }): Record<string, unknown>[] {
+  return [
+    { $match: { createdAt: isoRangeFilter(range.from, range.to) } },
+    ...roomMatchFlagsStages(),
+    {
+      $group: {
+        _id: null,
+        created: { $sum: 1 },
+        started: { $sum: { $cond: ['$hasStarted', 1, 0] } },
+        completed: { $sum: { $cond: ['$hasCompleted', 1, 0] } },
+      },
+    },
+  ];
+}
+
+function summaryFields(): Record<string, unknown> {
+  return {
+    _id: 0,
+    matchId: { $ifNull: ['$state.id', '$_id'] },
+    cfgRounds: '$state.config.rounds',
+    nPlayers: { $size: { $ifNull: ['$state.players', []] } },
+    nRoundsPlayed: { $size: { $ifNull: ['$state.rounds', []] } },
+    nAnswers: {
+      $sum: {
+        $map: {
+          input: { $ifNull: ['$state.rounds', []] },
+          as: 'r',
+          in: {
+            $size: {
+              $objectToArray: { $ifNull: ['$$r.submissionsByPlayerId', {}] },
+            },
+          },
+        },
+      },
+    },
+    nVotes: {
+      $sum: {
+        $map: {
+          input: { $ifNull: ['$state.rounds', []] },
+          as: 'r',
+          in: {
+            $size: {
+              $objectToArray: { $ifNull: ['$$r.votesByVoterPlayerId', {}] },
+            },
+          },
+        },
+      },
+    },
+    rounds: {
+      $map: {
+        input: { $ifNull: ['$state.rounds', []] },
+        as: 'r',
+        in: {
+          qid: '$$r.question.id',
+          qtext: '$$r.question.text',
+          qfmt: '$$r.question.responseFormat',
+        },
+      },
+    },
+  };
+}
+
+function buildEvolutionDays(
+  from: Date | null,
+  to: Date,
+  roomDays: DayCountRow[],
+  completionDays: DayCountRow[],
+): string[] {
+  if (from) {
+    const days: string[] = [];
+    const start = dayStartMs(from);
+    const endDate = new Date(to.getTime() - 1);
+    const end = dayStartMs(endDate);
+    for (let t = start; t <= end && days.length < 370; t += DAY_MS) days.push(isoDay(new Date(t)));
+    return days;
+  }
+  const values = [...roomDays, ...completionDays]
+    .map((d) => d._id)
+    .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (values.length === 0) return [];
+  const days: string[] = [];
+  const first = Date.parse(values[0]! + 'T00:00:00.000Z');
+  const last = Date.parse(values[values.length - 1]! + 'T00:00:00.000Z');
+  const earliest = Math.max(first, last - 119 * DAY_MS);
+  for (let t = earliest; t <= last; t += DAY_MS) days.push(isoDay(new Date(t)));
+  return days;
 }
 
 export async function getMetricsOverview(
@@ -241,163 +379,183 @@ export async function getMetricsOverview(
   const historyCol = db.collection<MatchHistoryDoc>('match_history');
   const { from, to } = range;
 
-  // --- metadatos mínimos (sin cargar documentos completos) -----------------
-  const roomRows = (await roomsCol
-    .find({}, { projection: { _id: 1, status: 1, createdAt: 1 } })
-    .toArray()) as unknown as RoomMeta[];
-  const liveRowsRaw = (await matchesCol
-    .find({}, { projection: { _id: 1, 'state.id': 1, 'state.status': 1, updatedAt: 1 } })
-    .toArray()) as unknown as Array<{
-      _id: string;
-      updatedAt?: string;
-      state?: { id?: string; status?: string };
-    }>;
-  const histRowsRaw = (await historyCol
-    .find({}, { projection: { _id: 1, roomId: 1, finishedAt: 1, 'state.id': 1, 'state.status': 1 } })
-    .toArray()) as unknown as Array<{
-      _id: string;
-      roomId: string;
-      finishedAt?: string;
-      state?: { id?: string; status?: string };
-    }>;
-
-  const roomById = new Map(roomRows.map((r) => [r._id, r]));
-  const live: LiveMeta[] = liveRowsRaw.map((d) => ({
-    matchId: String(d.state?.id ?? d._id),
-    roomId: d._id,
-    status: d.state?.status ?? 'unknown',
-    updatedAt: d.updatedAt ?? null,
-  }));
-  const history: HistoryMeta[] = histRowsRaw.map((d) => ({
-    matchId: String(d.state?.id ?? d._id),
-    roomId: d.roomId,
-    status: d.state?.status ?? 'finished',
-    finishedAt: d.finishedAt ?? null,
-  }));
-
-  // --- identidad de partida (dedupe matches + match_history) ----------------
-  const matchStatus = new Map<string, string>();
-  const allMatchRoom = new Map<string, string>();
-  for (const m of history) {
-    allMatchRoom.set(m.matchId, m.roomId);
-    matchStatus.set(m.matchId, m.status === 'finished' ? 'finished' : m.status);
-  }
-  for (const m of live) {
-    if (!allMatchRoom.has(m.matchId)) allMatchRoom.set(m.matchId, m.roomId);
-    const prev = matchStatus.get(m.matchId);
-    if (m.status === 'finished' || prev === 'finished') matchStatus.set(m.matchId, 'finished');
-    else matchStatus.set(m.matchId, m.status);
-  }
-  const startedMatchIds = new Set(matchStatus.keys());
-  const completedMatchIds = new Set(
-    [...matchStatus.entries()].filter(([, status]) => status === 'finished').map(([id]) => id),
-  );
-  const activeInProgressIds = new Set(
-    live
-      .filter((m) => m.status === 'in_progress' && roomById.get(m.roomId)?.status === 'in_progress')
-      .map((m) => m.matchId)
-      .filter((id) => !completedMatchIds.has(id) && startedMatchIds.has(id)),
-  );
-  const inProgress = activeInProgressIds.size;
-  const abandoned = [...startedMatchIds].filter(
-    (id) => !completedMatchIds.has(id) && !activeInProgressIds.has(id),
-  ).length;
-  const startedTotal = startedMatchIds.size;
-  const completedTotal = completedMatchIds.size;
-
-  // --- salas con alguna partida / completada (por roomId) -------------------
-  const startedRooms = new Set<string>([...live.map((m) => m.roomId), ...history.map((m) => m.roomId)]);
-  const completedRooms = new Set<string>();
-  for (const m of [...history, ...live]) {
-    if (completedMatchIds.has(m.matchId)) completedRooms.add(m.roomId);
-  }
-
-  // --- stock actual: salas expiradas (desglose excluyente) ------------------
-  const expiredRooms = roomRows.filter((r) => r.status === 'expired');
-  const expiredNeverStarted = expiredRooms.filter((r) => !startedRooms.has(r._id)).length;
-  const expiredCompleted = expiredRooms.filter((r) => completedRooms.has(r._id)).length;
-  const expiredAbandoned = expiredRooms.filter(
-    (r) => startedRooms.has(r._id) && !completedRooms.has(r._id),
-  ).length;
-  const expiredWithAttempt = expiredCompleted + expiredAbandoned;
-
-  // --- cohortes de salas creadas en la ventana (actual y anterior) ----------
-  const cohort = roomRows.filter((r) => inRange(r.createdAt, from, to));
-  const cohortStarted = cohort.filter((r) => startedRooms.has(r._id)).length;
-  const cohortCompleted = cohort.filter((r) => completedRooms.has(r._id)).length;
-  let createdPrev: number | null = null;
-  let startedPrev: number | null = null;
-  let completedPrev: number | null = null;
-  if (previousRange?.from) {
-    const prevCohort = roomRows.filter((r) => inRange(r.createdAt, previousRange.from, previousRange.to));
-    createdPrev = prevCohort.length;
-    startedPrev = prevCohort.filter((r) => startedRooms.has(r._id)).length;
-    completedPrev = prevCohort.filter((r) => completedRooms.has(r._id)).length;
-  }
-
-  // --- eventos de finalización (dedupe por match id) ------------------------
-  // Para cada partida completada se elige una sola marca temporal: finishedAt
-  // del historial si existe; si no, updatedAt del doc vivo finalizado.
-  const completionTime = new Map<string, string>();
-  for (const m of history) {
-    if (completedMatchIds.has(m.matchId) && m.finishedAt) completionTime.set(m.matchId, m.finishedAt);
-  }
-  for (const m of live) {
-    if (completedMatchIds.has(m.matchId) && m.updatedAt && !completionTime.has(m.matchId)) {
-      completionTime.set(m.matchId, m.updatedAt);
-    }
-  }
-  const countCompletedEvents = (fromDate: Date | null, toDate: Date): number => {
-    let n = 0;
-    for (const ts of completionTime.values()) if (inRange(ts, fromDate, toDate)) n += 1;
-    return n;
+  // --- salas: cohortes, stock expirado y serie diaria (agregado en MongoDB) ---
+  const roomFacet: Record<string, unknown[]> = {
+    current: cohortRoomBranch(range),
+    previous: previousRange?.from ? cohortRoomBranch(previousRange) : [],
+    expired: [
+      { $match: { status: 'expired' } },
+      ...roomMatchFlagsStages(),
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          neverStarted: { $sum: { $cond: ['$hasStarted', 0, 1] } },
+          completed: { $sum: { $cond: ['$hasCompleted', 1, 0] } },
+          abandoned: { $sum: { $cond: [{ $and: ['$hasStarted', { $eq: ['$hasCompleted', false] }] }, 1, 0] } },
+        },
+      },
+    ],
+    roomDays: [
+      { $match: { createdAt: isoRangeFilter(from, to) } },
+      { $project: { _id: 0, day: { $substrBytes: ['$createdAt', 0, 10] } } },
+      { $group: { _id: '$day', count: { $sum: 1 } } },
+    ],
   };
-  const completedInPeriod = countCompletedEvents(from, to);
-  const completedInPeriodPrev = previousRange?.from
-    ? countCompletedEvents(previousRange.from, previousRange.to)
+  const roomAggRow = (await roomsCol.aggregate<RoomAggResult>([{ $facet: roomFacet }]).toArray())[0];
+  const roomAgg: RoomAggResult = {
+    current: roomAggRow?.current ?? [],
+    previous: roomAggRow?.previous ?? [],
+    expired: roomAggRow?.expired ?? [],
+    roomDays: roomAggRow?.roomDays ?? [],
+  };
+  const currentCohort = roomAgg.current[0] ?? { created: 0, started: 0, completed: 0 };
+  const previousCohort = previousRange?.from ? (roomAgg.previous[0] ?? { created: 0, started: 0, completed: 0 }) : null;
+  const expiredRow = roomAgg.expired[0] ?? { total: 0, neverStarted: 0, completed: 0, abandoned: 0 };
+
+  // --- identidad de partida (dedupe matches + match_history) y finalizaciones ---
+  const liveMetaProject = {
+    _id: 0,
+    roomId: '$_id',
+    matchId: { $ifNull: ['$state.id', '$_id'] },
+    status: { $ifNull: ['$state.status', 'unknown'] },
+    completedAt: { $ifNull: ['$completedAt', null] },
+    finishedAt: null,
+    source: { $literal: 'live' },
+  };
+  const historyMetaProject = {
+    _id: 0,
+    roomId: { $ifNull: ['$roomId', null] },
+    matchId: { $ifNull: ['$state.id', '$_id'] },
+    status: { $ifNull: ['$state.status', 'finished'] },
+    completedAt: { $ifNull: ['$completedAt', null] },
+    finishedAt: { $ifNull: ['$finishedAt', null] },
+    source: { $literal: 'history' },
+  };
+  const currentEventFilter = eventRangeFilter(from, to);
+  const prevEventFilter = previousRange?.from
+    ? eventRangeFilter(previousRange.from, previousRange.to)
     : null;
+  const matchMetaFacet: Record<string, unknown[]> = {
+    totals: [
+      {
+        $group: {
+          _id: null,
+          started: { $sum: 1 },
+          completed: { $sum: '$finished' },
+          completedUndated: {
+            $sum: {
+              $cond: [{ $and: [{ $eq: ['$finished', 1] }, { $eq: ['$completedAt', null] }] }, 1, 0],
+            },
+          },
+        },
+      },
+    ],
+    inProgressCandidates: [
+      { $match: { finished: 0, liveInProgress: 1 } },
+      { $project: { _id: 0, roomId: 1 } },
+    ],
+    completionDaysCurrent: [
+      { $match: { finished: 1, completedAt: currentEventFilter } },
+      { $group: { _id: { $substrBytes: ['$completedAt', 0, 10] }, count: { $sum: 1 } } },
+    ],
+    completionDaysPrev: prevEventFilter
+      ? [
+          { $match: { finished: 1, completedAt: prevEventFilter } },
+          { $group: { _id: { $substrBytes: ['$completedAt', 0, 10] }, count: { $sum: 1 } } },
+        ]
+      : [],
+    archivedUndatedCurrent: [
+      { $match: { finished: 1, completedAt: null, archivedUndatedAt: currentEventFilter } },
+      { $count: 'count' },
+    ],
+  };
+  const matchMetaRow = (await matchesCol
+    .aggregate<MatchMetaAggResult>([
+      { $project: liveMetaProject },
+      {
+        $unionWith: {
+          coll: 'match_history',
+          pipeline: [{ $project: historyMetaProject }],
+        },
+      },
+      {
+        $group: {
+          _id: '$matchId',
+          roomId: { $first: '$roomId' },
+          finished: { $max: { $cond: [{ $eq: ['$status', 'finished'] }, 1, 0] } },
+          completedAt: {
+            $max: {
+              $cond: [
+                { $and: [{ $eq: ['$status', 'finished'] }, { $ne: ['$completedAt', null] }] },
+                '$completedAt',
+                null,
+              ],
+            },
+          },
+          liveInProgress: {
+            $max: {
+              $cond: [
+                { $and: [{ $eq: ['$source', 'live'] }, { $eq: ['$status', 'in_progress'] }] },
+                1,
+                0,
+              ],
+            },
+          },
+          archivedUndatedAt: {
+            $max: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ['$source', 'history'] },
+                    { $eq: ['$status', 'finished'] },
+                    { $eq: ['$completedAt', null] },
+                  ],
+                },
+                '$finishedAt',
+                null,
+              ],
+            },
+          },
+        },
+      },
+      { $facet: matchMetaFacet },
+    ])
+    .toArray())[0];
+  const matchMeta: MatchMetaAggResult = {
+    totals: matchMetaRow?.totals ?? [],
+    inProgressCandidates: matchMetaRow?.inProgressCandidates ?? [],
+    completionDaysCurrent: matchMetaRow?.completionDaysCurrent ?? [],
+    completionDaysPrev: matchMetaRow?.completionDaysPrev ?? [],
+    archivedUndatedCurrent: matchMetaRow?.archivedUndatedCurrent ?? [],
+  };
+  const totals = matchMeta.totals[0] ?? { started: 0, completed: 0, completedUndated: 0 };
+  const startedTotal = totals.started;
+  const completedTotal = totals.completed;
+  const completedUndated = totals.completedUndated;
 
-  // --- evolución diaria (incluye el día de `to`) ----------------------------
-  const roomEventDates = (fromDate: Date | null, toDate: Date): string[] =>
-    roomRows
-      .filter((r) => inRange(r.createdAt, fromDate, toDate))
-      .map((r) => r.createdAt)
-      .filter((v): v is string => typeof v === 'string');
+  const candidateRoomIds = [...new Set(matchMeta.inProgressCandidates.map((r) => r.roomId).filter(Boolean))];
+  const inProgress = candidateRoomIds.length
+    ? await roomsCol.countDocuments({ _id: { $in: candidateRoomIds }, status: 'in_progress' })
+    : 0;
+  const abandoned = Math.max(0, startedTotal - completedTotal - inProgress);
 
-  const completionDatesIn = (fromDate: Date | null, toDate: Date): string[] =>
-    [...completionTime.values()].filter((ts) => inRange(ts, fromDate, toDate));
+  const completedInPeriod = matchMeta.completionDaysCurrent.reduce((sum, d) => sum + (d.count ?? 0), 0);
+  const completedInPeriodPrev = previousRange?.from
+    ? matchMeta.completionDaysPrev.reduce((sum, d) => sum + (d.count ?? 0), 0)
+    : null;
+  const archivedUndatedInPeriod = matchMeta.archivedUndatedCurrent[0]?.count ?? 0;
 
-  let days: string[] = [];
-  if (from) {
-    const start = dayStartMs(from);
-    const endDate = new Date(to.getTime() - 1);
-    const end = dayStartMs(endDate);
-    for (let t = start; t <= end && days.length < 370; t += DAY_MS) days.push(isoDay(new Date(t)));
-  } else {
-    const allDates = [...roomEventDates(null, to), ...completionDatesIn(null, to)];
-    if (allDates.length) {
-      const dayValues = allDates.map((d) => {
-        const t = Date.parse(d);
-        return Number.isFinite(t) ? isoDay(new Date(t)) : null;
-      }).filter((d): d is string => d !== null).sort();
-      if (dayValues.length) {
-        const first = Date.parse(dayValues[0]! + 'T00:00:00.000Z');
-        const last = Date.parse(dayValues[dayValues.length - 1]! + 'T00:00:00.000Z');
-        const earliest = Math.max(first, last - 119 * DAY_MS);
-        for (let t = earliest; t <= last; t += DAY_MS) days.push(isoDay(new Date(t)));
-      }
-    }
-  }
+  // --- evolución diaria: salas por createdAt y cierres verificables por completedAt ---
+  const days = buildEvolutionDays(from, to, roomAgg.roomDays, matchMeta.completionDaysCurrent);
   const daySet = new Set(days);
   const roomsByDay = new Map<string, number>();
-  for (const ts of roomEventDates(from, to)) {
-    const day = isoDay(new Date(Date.parse(ts)));
-    if (daySet.has(day)) roomsByDay.set(day, (roomsByDay.get(day) ?? 0) + 1);
+  for (const row of roomAgg.roomDays) {
+    if (typeof row._id === 'string' && daySet.has(row._id)) roomsByDay.set(row._id, row.count);
   }
   const completedByDay = new Map<string, number>();
-  for (const ts of completionDatesIn(from, to)) {
-    const day = isoDay(new Date(Date.parse(ts)));
-    if (daySet.has(day)) completedByDay.set(day, (completedByDay.get(day) ?? 0) + 1);
+  for (const row of matchMeta.completionDaysCurrent) {
+    if (typeof row._id === 'string' && daySet.has(row._id)) completedByDay.set(row._id, row.count);
   }
   const evolution = days.map((day) => ({
     day,
@@ -406,53 +564,88 @@ export async function getMetricsOverview(
   }));
 
   // --- población de estadísticas: partidas con actividad en la ventana ------
-  const liveSummaries = (await matchesCol
-    .aggregate(summaryPipeline(windowFilter('updatedAt', from, to)))
-    .toArray()) as unknown as MatchSummary[];
-  const histSummaries = (await historyCol
-    .aggregate(summaryPipeline(windowFilter('finishedAt', from, to)))
-    .toArray()) as unknown as MatchSummary[];
-  const summaries = new Map<string, MatchSummary>();
-  // Historial primero; si el mismo match id existe en vivo (duplicado de
-  // archivado), no se cuenta dos veces.
-  for (const s of [...histSummaries, ...liveSummaries]) {
-    const id = String(s.matchId);
-    if (!summaries.has(id)) summaries.set(id, { ...s, matchId: id });
-  }
+  // Vivas: updatedAt (última actividad registrada). Históricas: completedAt
+  // (finalización real); las históricas sin completedAt no se asignan a una
+  // ventana finita y solo entran cuando el periodo es "Todo".
+  const statsLiveFilter = windowFilter('updatedAt', from, to);
+  const statsHistoryFilter = from
+    ? { completedAt: { $gte: from.toISOString(), $lt: to.toISOString() } }
+    : {};
+  const statsPipeline: Record<string, unknown>[] = [
+    { $match: statsLiveFilter },
+    { $project: { ...summaryFields(), sourcePriority: { $literal: 1 } } },
+    {
+      $unionWith: {
+        coll: 'match_history',
+        pipeline: [
+          ...(Object.keys(statsHistoryFilter).length ? [{ $match: statsHistoryFilter }] : []),
+          { $project: { ...summaryFields(), sourcePriority: { $literal: 0 } } },
+        ],
+      },
+    },
+    // Historial primero (priority 0) y dedupe por id de partida entre colecciones.
+    { $sort: { matchId: 1, sourcePriority: 1 } },
+    { $group: { _id: '$matchId', doc: { $first: '$$ROOT' } } },
+    { $replaceRoot: { newRoot: '$doc' } },
+    {
+      $facet: {
+        summary: [
+          {
+            $group: {
+              _id: null,
+              matches: { $sum: 1 },
+              players: { $sum: { $ifNull: ['$nPlayers', 0] } },
+              roundsPlayed: { $sum: { $ifNull: ['$nRoundsPlayed', 0] } },
+              answers: { $sum: { $ifNull: ['$nAnswers', 0] } },
+              votes: { $sum: { $ifNull: ['$nVotes', 0] } },
+            },
+          },
+        ],
+        dist: [{ $group: { _id: '$cfgRounds', count: { $sum: 1 } } }],
+        questions: [
+          { $unwind: '$rounds' },
+          { $match: { 'rounds.qid': { $type: 'string', $ne: '' } } },
+          {
+            $group: {
+              _id: { qid: '$rounds.qid', qfmt: '$rounds.qfmt', qtext: '$rounds.qtext' },
+              times: { $sum: 1 },
+            },
+          },
+        ],
+      },
+    },
+  ];
+  const statsAggRow = (await matchesCol
+    .aggregate<StatsAggResult>(statsPipeline, { allowDiskUse: true })
+    .toArray())[0];
+  const statsAgg: StatsAggResult = {
+    summary: statsAggRow?.summary ?? [],
+    dist: statsAggRow?.dist ?? [],
+    questions: statsAggRow?.questions ?? [],
+  };
+  const summaryRow = statsAgg.summary[0] ?? { matches: 0, players: 0, roundsPlayed: 0, answers: 0, votes: 0 };
+  const statsMatches = summaryRow.matches ?? 0;
+  const roundsConfigDist = statsAgg.dist
+    .map((row) => ({
+      rounds: typeof row._id === 'number' && Number.isFinite(row._id) ? row._id : 0,
+      count: row.count ?? 0,
+    }))
+    .sort((a, b) => a.rounds - b.rounds);
 
-  let players = 0;
-  let roundsPlayed = 0;
-  let answersSubmitted = 0;
-  let votesCast = 0;
-  const distMap = new Map<number, number>();
   const topMap = new Map<
     string,
     { id: string; times: number; text: string; responseFormat: string | null }
   >();
-  for (const s of summaries.values()) {
-    players += s.nPlayers ?? 0;
-    roundsPlayed += s.nRoundsPlayed ?? 0;
-    const cfg = Number.isFinite(s.cfgRounds) ? Number(s.cfgRounds) : 0;
-    distMap.set(cfg, (distMap.get(cfg) ?? 0) + 1);
-    for (const r of s.rounds ?? []) {
-      answersSubmitted += r.nsub ?? 0;
-      votesCast += r.nvotes ?? 0;
-      if (typeof r.qid === 'string' && r.qid.length > 0) {
-        // Clave id + texto + formato: una pregunta editada conserva el id pero
-        // puede tener variantes en distintos snapshots; se clasifican por separado.
-        const text = r.qtext ?? r.qid;
-        const fmt = r.qfmt ?? null;
-        const key = `${r.qid}\u0000${fmt ?? ''}\u0000${text}`;
-        const prev = topMap.get(key);
-        if (prev) prev.times += 1;
-        else topMap.set(key, { id: r.qid, times: 1, text, responseFormat: fmt });
-      }
-    }
+  for (const row of statsAgg.questions) {
+    const qid = row._id?.qid;
+    if (typeof qid !== 'string' || qid.length === 0) continue;
+    const fmt = typeof row._id?.qfmt === 'string' ? row._id.qfmt : null;
+    const text = typeof row._id?.qtext === 'string' ? row._id.qtext : qid;
+    const key = `${qid}\u0000${fmt ?? ''}\u0000${text}`;
+    const prev = topMap.get(key);
+    if (prev) prev.times += row.times ?? 0;
+    else topMap.set(key, { id: qid, times: row.times ?? 0, text, responseFormat: fmt });
   }
-  const statsMatches = summaries.size;
-  const roundsConfigDist = [...distMap.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([rounds, count]) => ({ rounds, count }));
 
   const allTop: Array<TopQuestion & { kind: QuestionClassification }> = [...topMap.values()].map((v) => ({
     id: v.id,
@@ -470,8 +663,8 @@ export async function getMetricsOverview(
       .slice(0, 10)
       .map(({ id, text, times, responseFormat }) => ({ id, text, times, responseFormat }));
 
-  const roomToStarted = cohort.length > 0 ? cohortStarted / cohort.length : null;
-  const roomToCompleted = cohort.length > 0 ? cohortCompleted / cohort.length : null;
+  const roomToStarted = currentCohort.created > 0 ? currentCohort.started / currentCohort.created : null;
+  const roomToCompleted = currentCohort.created > 0 ? currentCohort.completed / currentCohort.created : null;
   const matchCompletion = startedTotal > 0 ? completedTotal / startedTotal : null;
 
   return {
@@ -481,23 +674,25 @@ export async function getMetricsOverview(
       ? { from: previousRange.from.toISOString(), to: previousRange.to.toISOString() }
       : null,
     rooms: {
-      created: cohort.length,
-      createdPrev,
-      started: cohortStarted,
-      startedPrev,
-      completed: cohortCompleted,
-      completedPrev,
-      expired: expiredRooms.length,
-      expiredNeverStarted,
-      expiredCompleted,
-      expiredAbandoned,
-      expiredWithAttempt,
+      created: currentCohort.created,
+      createdPrev: previousCohort ? previousCohort.created : null,
+      started: currentCohort.started,
+      startedPrev: previousCohort ? previousCohort.started : null,
+      completed: currentCohort.completed,
+      completedPrev: previousCohort ? previousCohort.completed : null,
+      expired: expiredRow.total,
+      expiredNeverStarted: expiredRow.neverStarted,
+      expiredCompleted: expiredRow.completed,
+      expiredAbandoned: expiredRow.abandoned,
+      expiredWithAttempt: expiredRow.completed + expiredRow.abandoned,
     },
     matches: {
       startedTotal,
       completedTotal,
       completedInPeriod,
       completedInPeriodPrev,
+      completedUndated,
+      archivedUndatedInPeriod,
       abandoned,
       inProgress,
     },
@@ -507,20 +702,20 @@ export async function getMetricsOverview(
       matchCompletion,
     },
     stats: { matches: statsMatches },
-    avgRoundsPlayed: statsMatches > 0 ? roundsPlayed / statsMatches : null,
-    avgPlayers: statsMatches > 0 ? players / statsMatches : null,
+    avgRoundsPlayed: statsMatches > 0 ? (summaryRow.roundsPlayed ?? 0) / statsMatches : null,
+    avgPlayers: statsMatches > 0 ? (summaryRow.players ?? 0) / statsMatches : null,
     roundsConfigDist,
-    votesCast,
-    answersSubmitted,
+    votesCast: summaryRow.votes ?? 0,
+    answersSubmitted: summaryRow.answers ?? 0,
     evolution,
     topQuestions: pickTop('question'),
     templateQuestions: pickTop('template'),
     incompleteQuestions: pickTop('incomplete'),
     notes: [
-      'las partidas vivas no guardan fecha de inicio: el periodo usa updatedAt como última actividad (en finalizadas aproxima el fin)',
-      'el historial archiva al pedir revancha: finishedAt es el momento del archivado',
+      'una partida completada solo se fecha con completedAt, registrado por el servidor al cerrar la partida; las partidas antiguas sin completedAt se cuentan como completadas pero no se asignan a ningún día o periodo',
+      'el historial guarda finishedAt como momento de archivado al pedir revancha, no como fecha de finalización; las archivadas sin completedAt solo se reportan como archivadas sin fecha de cierre',
       'abandonadas, salas expiradas y en curso son estados actuales, no series del periodo; una sala expirada puede estar completada o abandonada y se desglosa',
-      'rondas, medias, respuestas, votos y top se calculan sobre partidas con actividad en el periodo; la distribución suma esa misma población',
+      'rondas, medias, respuestas, votos y top se calculan sobre partidas con actividad en el periodo (vivas por updatedAt; históricas por completedAt; las históricas sin completedAt solo entran en Todo); la distribución suma esa misma población',
       'las plantillas con hueco ____ de formato cartas/híbrido se separan del ranking de preguntas completas; las mal formadas se listan como incompletas',
     ],
   };

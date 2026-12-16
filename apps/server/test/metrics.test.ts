@@ -112,8 +112,14 @@ async function seedScenario() {
   // Sala R1: creada hace 1d, partida completada hace 1d (2 rondas, 3 jug).
   await gameStore.insertRoom(roomDoc('R1', 'finished', iso(T0 - DAY)));
   const m1 = playFullMatch('match-1', 'room-R1', [qA1, qA2], T0 - DAY);
-  await gameStore.upsertMatch('room-R1', m1, iso(T0 - DAY));
-  await gameStore.insertMatchHistory({ _id: m1.id, roomId: 'room-R1', finishedAt: iso(T0 - DAY), state: m1 });
+  await gameStore.upsertMatch('room-R1', m1, iso(T0 - DAY), iso(T0 - DAY));
+  await gameStore.insertMatchHistory({
+    _id: m1.id,
+    roomId: 'room-R1',
+    finishedAt: iso(T0 - DAY + 3_600_000),
+    completedAt: iso(T0 - DAY),
+    state: m1,
+  });
   // Archivada: el vivo se elimina al archivar (como en rematch).
   await gameStore.deleteMatch('room-R1');
 
@@ -139,7 +145,7 @@ async function seedScenario() {
   // (caso real pre-revancha: solo existe el doc vivo, sin historial).
   await gameStore.insertRoom(roomDoc('R6', 'finished', iso(T0 - 2 * DAY)));
   const m6 = playFullMatch('match-6', 'room-R6', [qA1, qA2], T0 - 2 * DAY);
-  await gameStore.upsertMatch('room-R6', m6, iso(T0 - 2 * DAY));
+  await gameStore.upsertMatch('room-R6', m6, iso(T0 - 2 * DAY), iso(T0 - 2 * DAY));
 
   return { mongo, db, qA1 };
 }
@@ -270,6 +276,8 @@ test('base vacía y periodo sin actividad', async (t) => {
   assert.equal(m.matches.startedTotal, 0);
   assert.equal(m.matches.completedTotal, 0);
   assert.equal(m.matches.completedInPeriod, 0);
+  assert.equal(m.matches.completedUndated, 0);
+  assert.equal(m.matches.archivedUndatedInPeriod, 0);
   assert.equal(m.matches.abandoned, 0);
   assert.equal(m.matches.inProgress, 0);
   assert.equal(m.rates.roomToStarted, null);
@@ -296,19 +304,54 @@ test('no duplica una partida presente en matches y match_history', async (t) => 
   const db = mongo.db;
   await gameStore.insertRoom(roomDoc('DUP', 'finished', iso(T0 - DAY)));
   const m = playFullMatch('match-dup', 'room-DUP', [question('q-1', '¿Uno?'), question('q-2', '¿Dos?')], T0 - DAY);
-  await gameStore.upsertMatch('room-DUP', m, iso(T0 - DAY));
+  await gameStore.upsertMatch('room-DUP', m, iso(T0 - DAY), iso(T0 - DAY));
   // Simula archivado parcial: el mismo match id queda en ambas colecciones.
-  await gameStore.insertMatchHistory({ _id: m.id, roomId: 'room-DUP', finishedAt: iso(T0 - DAY), state: m });
+  await gameStore.insertMatchHistory({
+    _id: m.id,
+    roomId: 'room-DUP',
+    finishedAt: iso(T0 - DAY),
+    completedAt: iso(T0 - DAY),
+    state: m,
+  });
 
   const res = await getMetricsOverview(db, window7, '7d', null);
   assert.equal(res.matches.startedTotal, 1);
   assert.equal(res.matches.completedTotal, 1);
   assert.equal(res.matches.completedInPeriod, 1);
+  assert.equal(res.matches.completedUndated, 0);
+  assert.equal(res.matches.archivedUndatedInPeriod, 0);
   assert.equal(res.stats.matches, 1);
   assert.equal(res.roundsConfigDist.reduce((a, r) => a + r.count, 0), 1);
   assert.equal(res.answersSubmitted, 6);
   assert.equal(res.votesCast, 6);
   assert.equal(res.topQuestions.find((q) => q.id === 'q-1')!.times, 1);
+  assert.equal(res.evolution.reduce((a, d) => a + d.completed, 0), 1);
+});
+
+test('dedupe por state.id conserva el estado si una copia no tiene completedAt', async (t) => {
+  const { uri, dbName } = await makeTestDb();
+  const { mongo, gameStore } = await openTestStores(uri, dbName);
+  t.after(async () => { await mongo.close(); });
+  const db = mongo.db;
+  await gameStore.insertRoom(roomDoc('DUP2', 'finished', iso(T0 - DAY)));
+  const m = playFullMatch('match-dup2', 'room-DUP2', [question('q-1', '¿Uno?'), question('q-2', '¿Dos?')], T0 - DAY);
+  // Viva con fecha real; copia histórica legada sin completedAt (solo archivo).
+  await gameStore.upsertMatch('room-DUP2', m, iso(T0 - DAY), iso(T0 - DAY));
+  await gameStore.insertMatchHistory({
+    _id: m.id,
+    roomId: 'room-DUP2',
+    finishedAt: iso(T0 - DAY + 5_000),
+    state: m,
+  });
+
+  const res = await getMetricsOverview(db, window7, '7d', null);
+  assert.equal(res.matches.startedTotal, 1);
+  assert.equal(res.matches.completedTotal, 1);
+  assert.equal(res.matches.completedInPeriod, 1);
+  assert.equal(res.matches.completedUndated, 0);
+  assert.equal(res.matches.archivedUndatedInPeriod, 0);
+  assert.equal(res.stats.matches, 1);
+  assert.equal(res.roundsConfigDist.reduce((a, r) => a + r.count, 0), 1);
   assert.equal(res.evolution.reduce((a, d) => a + d.completed, 0), 1);
 });
 
@@ -365,20 +408,32 @@ test('límites temporales: from inclusivo, to exclusivo', async (t) => {
   const fromIso = iso(T0 - 7 * DAY);
   const toIso = iso(T0);
 
-  // Incluida: sala creada exactamente en `from`; historial finalizado en `from`.
+  // Incluida: sala creada exactamente en `from`; finalización verificable en `from`.
   await gameStore.insertRoom(roomDoc('IN', 'finished', fromIso));
   const mIn = playFullMatch('match-in', 'room-IN', [question('in-q1', '¿In?'), question('in-q2', '¿In bis?')], T0 - 7 * DAY);
-  await gameStore.insertMatchHistory({ _id: mIn.id, roomId: 'room-IN', finishedAt: fromIso, state: mIn });
+  await gameStore.insertMatchHistory({
+    _id: mIn.id,
+    roomId: 'room-IN',
+    finishedAt: iso(T0 - 2 * DAY),
+    completedAt: fromIso,
+    state: mIn,
+  });
 
   // Excluida: sala creada exactamente en `to`; viva finalizada en `to`.
   await gameStore.insertRoom(roomDoc('OUT', 'finished', toIso));
   const mOut = playFullMatch('match-out', 'room-OUT', [question('out-q1', '¿Out?'), question('out-q2', '¿Out bis?')], T0);
-  await gameStore.upsertMatch('room-OUT', mOut, toIso);
+  await gameStore.upsertMatch('room-OUT', mOut, toIso, toIso);
 
   // Partida archivada fuera de la ventana (antes de `from`).
   await gameStore.insertRoom(roomDoc('OLD', 'finished', iso(T0 - 20 * DAY)));
   const mOld = playFullMatch('match-old', 'room-OLD', [question('old-q1', '¿Old?'), question('old-q2', '¿Old bis?')], T0 - 20 * DAY);
-  await gameStore.insertMatchHistory({ _id: mOld.id, roomId: 'room-OLD', finishedAt: iso(T0 - 20 * DAY), state: mOld });
+  await gameStore.insertMatchHistory({
+    _id: mOld.id,
+    roomId: 'room-OLD',
+    finishedAt: iso(T0 - 5 * DAY),
+    completedAt: iso(T0 - 20 * DAY),
+    state: mOld,
+  });
 
   const res = await getMetricsOverview(db, window7, '7d', null);
   // Cohorte: solo IN (from inclusivo); OUT en `to` queda fuera.
@@ -390,10 +445,82 @@ test('límites temporales: from inclusivo, to exclusivo', async (t) => {
   // Histórico total sí incluye las tres partidas y las tres completadas.
   assert.equal(res.matches.startedTotal, 3);
   assert.equal(res.matches.completedTotal, 3);
-  // Población de stats: solo IN (historial con finishedAt en ventana; vivas fuera de ventana no entran).
+  // Población de stats: solo IN (historial con completedAt en ventana; vivas fuera de ventana no entran).
   assert.equal(res.stats.matches, 1);
   assert.equal(res.roundsConfigDist.reduce((a, r) => a + r.count, 0), 1);
   assert.deepEqual(res.topQuestions.map((q) => q.id).sort(), ['in-q1', 'in-q2']);
+});
+
+test('semántica temporal: finishedAt (archivo) no se atribuye como fecha de finalización', async (t) => {
+  const { uri, dbName } = await makeTestDb();
+  const { mongo, gameStore } = await openTestStores(uri, dbName);
+  t.after(async () => { await mongo.close(); });
+  const db = mongo.db;
+
+  const completedMs = T0 - 3 * DAY;
+  const archivedMs = T0 - 2 * 3_600_000; // mismo día que T0, distinto del cierre
+  const completedDay = iso(completedMs).slice(0, 10);
+  const archivedDay = iso(archivedMs).slice(0, 10);
+  const legacyArchiveDay = iso(T0 - DAY).slice(0, 10);
+
+  // ARC: cierre real hace 3d, archivada por revancha hace 2h (fechas distintas).
+  await gameStore.insertRoom(roomDoc('ARC', 'finished', iso(T0 - 3 * DAY)));
+  const mArc = playFullMatch('match-arc', 'room-ARC', [question('arc-q1', '¿Arc?'), question('arc-q2', '¿Arc bis?')], completedMs);
+  await gameStore.insertMatchHistory({
+    _id: mArc.id,
+    roomId: 'room-ARC',
+    finishedAt: iso(archivedMs),
+    completedAt: iso(completedMs),
+    state: mArc,
+  });
+
+  // LEG: historial legado completado sin completedAt (solo fecha de archivo en el periodo).
+  await gameStore.insertRoom(roomDoc('LEG', 'finished', iso(T0 - 4 * DAY)));
+  const mLeg = playFullMatch('match-leg', 'room-LEG', [question('leg-q1', '¿Leg?'), question('leg-q2', '¿Leg bis?')], T0 - 4 * DAY);
+  await gameStore.insertMatchHistory({
+    _id: mLeg.id,
+    roomId: 'room-LEG',
+    finishedAt: iso(T0 - DAY),
+    state: mLeg,
+  });
+
+  // OLD: cierre real fuera de la ventana, archivada dentro de la ventana.
+  await gameStore.insertRoom(roomDoc('OLD2', 'finished', iso(T0 - 20 * DAY)));
+  const mOld = playFullMatch('match-old2', 'room-OLD2', [question('old2-q1', '¿Old?'), question('old2-q2', '¿Old bis?')], T0 - 20 * DAY);
+  await gameStore.insertMatchHistory({
+    _id: mOld.id,
+    roomId: 'room-OLD2',
+    finishedAt: iso(T0 - DAY),
+    completedAt: iso(T0 - 20 * DAY),
+    state: mOld,
+  });
+
+  const res = await getMetricsOverview(db, window7, '7d', null);
+  assert.equal(res.matches.startedTotal, 3);
+  assert.equal(res.matches.completedTotal, 3);
+  // Solo ARC tiene completedAt dentro de la ventana.
+  assert.equal(res.matches.completedInPeriod, 1);
+  assert.equal(res.matches.completedUndated, 1);
+  assert.equal(res.matches.archivedUndatedInPeriod, 1);
+  // Evolución diaria: el cierre de ARC cae en su completedAt, no en el día de archivo.
+  assert.equal(res.evolution.reduce((a, d) => a + d.completed, 0), 1);
+  assert.equal(res.evolution.find((d) => d.day === completedDay)?.completed, 1);
+  assert.equal(res.evolution.find((d) => d.day === archivedDay)?.completed, 0);
+  assert.equal(res.evolution.find((d) => d.day === legacyArchiveDay)?.completed, 0);
+  // Consistencia de evolución con salas y totales.
+  assert.equal(res.evolution.reduce((a, d) => a + d.rooms, 0), res.rooms.created);
+  assert.equal(res.evolution.reduce((a, d) => a + d.completed, 0), res.matches.completedInPeriod);
+  // Población de stats finita: solo ARC (histórica con completedAt en ventana);
+  // LEG sin completedAt no se asigna a la ventana.
+  assert.equal(res.stats.matches, 1);
+  assert.deepEqual(res.roundsConfigDist, [{ rounds: 2, count: 1 }]);
+  // Todo el histórico: las 3 partidas, sin inventar fechas para LEG.
+  const all = await getMetricsOverview(db, { from: null, to: new Date(T0) }, 'all', null);
+  assert.equal(all.matches.completedTotal, 3);
+  assert.equal(all.matches.completedUndated, 1);
+  assert.equal(all.stats.matches, 3);
+  assert.equal(all.evolution.reduce((a, d) => a + d.completed, 0), all.matches.completedInPeriod);
+  assert.equal(all.matches.completedInPeriod, 2); // ARC + OLD2 tienen completedAt; LEG no
 });
 
 test('clasificación de preguntas con hueco: completas, plantillas válidas e incompletas', async (t) => {

@@ -165,6 +165,8 @@ export interface MetricsOverview {
     completedTotal: number;
     completedInPeriod: number;
     completedInPeriodPrev: number | null;
+    completedUndated: number;
+    archivedUndatedInPeriod: number;
     abandoned: number;
     inProgress: number;
   };

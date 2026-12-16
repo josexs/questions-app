@@ -48,13 +48,21 @@ export interface MatchDoc {
   _id: string;
   state: MatchState;
   updatedAt: string;
+  /** Momento server-side en que la partida pasó a `finished` (solo partidas nuevas). */
+  completedAt?: string | null;
 }
 
 export interface MatchHistoryDoc {
   /** _id = id de la partida archivada (UUID único por partida) */
   _id: string;
   roomId: string;
+  /**
+   * Momento de archivado al pedir revancha (nombre legado). NO es la fecha
+   * de finalización de la partida.
+   */
   finishedAt: string;
+  /** Momento real de finalización, copiado de `matches.completedAt` si existe. */
+  completedAt?: string | null;
   state: MatchState;
 }
 
@@ -318,7 +326,7 @@ export interface GameStore {
   findOrphanedSessions(): Promise<SessionDoc[]>;
   // matches
   findMatch(roomId: string): Promise<MatchDoc | null>;
-  upsertMatch(roomId: string, state: MatchState, updatedAt: string): Promise<void>;
+  upsertMatch(roomId: string, state: MatchState, updatedAt: string, completedAt?: string | null): Promise<void>;
   deleteMatch(roomId: string): Promise<void>;
   listMatchRoomIds(): Promise<string[]>;
   /** Archiva una partida terminada antes de reemplazarla (historial, nunca se muta). */
@@ -451,10 +459,19 @@ export class MongoGameStore implements GameStore {
   async findMatch(roomId: string): Promise<MatchDoc | null> {
     return this.db.collection<MatchDoc>('matches').findOne({ _id: roomId });
   }
-  async upsertMatch(roomId: string, state: MatchState, updatedAt: string): Promise<void> {
+  async upsertMatch(
+    roomId: string,
+    state: MatchState,
+    updatedAt: string,
+    completedAt?: string | null,
+  ): Promise<void> {
+    const set: Record<string, unknown> = { state, updatedAt };
+    if (state.status === 'finished' && completedAt) set.completedAt = completedAt;
+    const update: Record<string, unknown> = { $set: set };
+    if (state.status !== 'finished') update.$unset = { completedAt: '' };
     await this.db.collection<MatchDoc>('matches').updateOne(
       { _id: roomId },
-      { $set: { state, updatedAt } },
+      update,
       { upsert: true },
     );
   }

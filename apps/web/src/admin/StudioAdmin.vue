@@ -1570,7 +1570,7 @@ onMounted(() => {
             <article class="m-kpi">
               <div class="m-kpi-top"><span class="m-kicker">Partidas completadas</span><span class="m-chip period">Periodo</span></div>
               <strong class="m-kpi-value">{{ mData.matches.completedInPeriod }}</strong>
-              <span class="m-kpi-sub">Cierres en el periodo<template v-if="mData.matches.completedInPeriodPrev !== null"> · {{ deltaLabel(mData.matches.completedInPeriod, mData.matches.completedInPeriodPrev) }} vs anterior</template> · {{ mData.matches.completedTotal }} históricos</span>
+              <span class="m-kpi-sub">Cierres verificables (completedAt)<template v-if="mData.matches.completedInPeriodPrev !== null"> · {{ deltaLabel(mData.matches.completedInPeriod, mData.matches.completedInPeriodPrev) }} vs anterior</template> · {{ mData.matches.completedTotal }} históricos<template v-if="mData.matches.completedUndated > 0"> · {{ mData.matches.completedUndated }} sin fecha</template></span>
             </article>
             <article class="m-kpi">
               <div class="m-kpi-top"><span class="m-kicker">Partidas abandonadas</span><span class="m-chip stock">Ahora</span></div>
@@ -1651,9 +1651,9 @@ onMounted(() => {
                 <div><p class="m-eyebrow">Serie del periodo</p><h4>Evolución diaria</h4></div>
                 <span class="m-chip period">Periodo</span>
               </header>
-              <p class="muted m-help">Salas creadas y cierres de partida por día (UTC).</p>
-              <div v-if="mData.evolution.length" class="evo" :class="{ dense: mData.evolution.length > 14, 'very-dense': mData.evolution.length > 45 }" role="img" aria-label="Salas creadas y partidas completadas por día">
-                <div v-for="(d, i) in mData.evolution" :key="d.day" class="evo-day" :title="`${d.day}: ${d.rooms} salas, ${d.completed} completadas`">
+              <p class="muted m-help">Salas creadas y finalizaciones verificables (completedAt) por día (UTC). La fecha de archivo no se cuenta como cierre.</p>
+              <div v-if="mData.evolution.length" class="evo" :class="{ dense: mData.evolution.length > 14, 'very-dense': mData.evolution.length > 45 }" role="img" aria-label="Salas creadas y finalizaciones verificables por día">
+                <div v-for="(d, i) in mData.evolution" :key="d.day" class="evo-day" :title="`${d.day}: ${d.rooms} salas, ${d.completed} finalizaciones verificables`">
                   <div class="evo-bars">
                     <i class="evo-b rooms" :style="{ height: barHeight(d.rooms, mMaxDay) + '%' }"></i>
                     <i class="evo-b done" :style="{ height: barHeight(d.completed, mMaxDay) + '%' }"></i>
@@ -1662,7 +1662,8 @@ onMounted(() => {
                 </div>
               </div>
               <p v-else class="muted">Sin actividad en el periodo.</p>
-              <p class="legend-row"><span><i class="dot rooms"></i>Salas creadas</span><span><i class="dot done"></i>Partidas completadas (cierres)</span></p>
+              <p class="legend-row"><span><i class="dot rooms"></i>Salas creadas</span><span><i class="dot done"></i>Finalizaciones verificables (completedAt)</span></p>
+              <p v-if="mData.matches.archivedUndatedInPeriod > 0" class="m-footnote">Además, {{ mData.matches.archivedUndatedInPeriod }} {{ mData.matches.archivedUndatedInPeriod === 1 ? 'partida archivada en el periodo solo tiene fecha de archivo (finishedAt), no de finalización; no se cuenta' : 'partidas archivadas en el periodo solo tienen fecha de archivo (finishedAt), no de finalización; no se cuentan' }} como cierres.</p>
             </section>
 
             <section class="m-card m-states" aria-label="Estados actuales">
