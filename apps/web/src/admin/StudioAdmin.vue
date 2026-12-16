@@ -106,7 +106,7 @@ async function login() {
     authed.value = true;
     password.value = '';
     await Promise.all([loadCards(), loadStatus(), loadUsers()]);
-    say('ok', `Sesión iniciada como ${res.user.username} (${res.user.role === 'owner' ? 'propietario' : 'editor'}).`);
+    // Sin banner de bienvenida: el usuario y su rol ya se ven en la cabecera.
   } catch (e) {
     authed.value = false;
     adminUser.value = null;
