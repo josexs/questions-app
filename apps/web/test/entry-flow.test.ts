@@ -14,6 +14,7 @@ import {
   isStaleTransportError,
   markRestoreSent,
   restoreDeadlineMs,
+  parseInviteCodeHash,
   shouldAutoRestartRestore,
   shouldPreserveDraftOnEntry,
   shouldResendRestore,
@@ -340,4 +341,21 @@ test('H4 errores de transporte obsoletos se limpian; los de dominio no', () => {
   assert.equal(isStaleTransportError(JOIN_TIMEOUT_MESSAGE), true);
   assert.equal(isStaleTransportError('Error de dominio: sala llena'), false);
   assert.equal(isStaleTransportError(null), false);
+});
+
+test('invitación: el hash #/join/CODIGO pre-rellena el código normalizado', () => {
+  assert.equal(parseInviteCodeHash('#/join/AB12'), 'AB12');
+  assert.equal(parseInviteCodeHash('#/join/ab12'), 'AB12');
+  assert.equal(parseInviteCodeHash('#/join/CAOS-42'), 'CAOS-42');
+  assert.equal(parseInviteCodeHash('#/join/AB12/'), 'AB12');
+});
+
+test('invitación: hashes no válidos no pre-rellenan nada', () => {
+  assert.equal(parseInviteCodeHash('#/'), null);
+  assert.equal(parseInviteCodeHash('#/admin'), null);
+  assert.equal(parseInviteCodeHash('#/join/'), null);
+  assert.equal(parseInviteCodeHash('#/join/ABC!@#'), null);
+  assert.equal(parseInviteCodeHash('#/join/' + 'A'.repeat(17)), null);
+  assert.equal(parseInviteCodeHash(''), null);
+  assert.equal(parseInviteCodeHash(null), null);
 });
