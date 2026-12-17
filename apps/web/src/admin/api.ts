@@ -136,6 +136,18 @@ export const NEXT_STATUS: Record<StudioCard['status'], StudioCard['status'][]> =
 
 export type MetricsPeriod = '7d' | '30d' | '90d' | 'all';
 
+/** Configuración del inicio de medición de actividad (singleton del backend). */
+export interface ActivityBaselineSettings {
+  baselineAt: string | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export type MetricsBaselinePayload =
+  | { action: 'now' }
+  | { action: 'set'; baselineAt: string }
+  | { action: 'clear' };
+
 export interface TopQuestion {
   id: string;
   text: string;
@@ -147,6 +159,8 @@ export interface MetricsOverview {
   period: MetricsPeriod;
   range: { from: string | null; to: string };
   previousRange: { from: string | null; to: string } | null;
+  /** Inicio de la medición aplicado por el backend; `null` = histórico completo. */
+  baselineAt: string | null;
   rooms: {
     created: number;
     createdPrev: number | null;
@@ -190,4 +204,19 @@ export interface MetricsOverview {
 
 export async function adminMetricsOverview(period: MetricsPeriod = '30d'): Promise<MetricsOverview> {
   return adminFetch<MetricsOverview>(`/admin/metrics/overview?period=${period}`);
+}
+
+/** Lectura del baseline de actividad. Disponible para owner y editor. */
+export async function adminMetricsBaseline(): Promise<ActivityBaselineSettings> {
+  return adminFetch<ActivityBaselineSettings>('/admin/metrics/baseline');
+}
+
+/** Mutación del baseline. El backend exige rol owner y CSRF/Origin válidos. */
+export async function adminSetMetricsBaseline(
+  payload: MetricsBaselinePayload,
+): Promise<ActivityBaselineSettings> {
+  return adminFetch<ActivityBaselineSettings>('/admin/metrics/baseline', {
+    method: 'PUT',
+    body: payload,
+  });
 }

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { adminFetch, adminLogin, adminLogout, adminMe, adminListUsers, adminCreateUser, adminUpdateUser, adminRevokeUserSessions, adminChangePassword, adminMetricsOverview, type MetricsOverview, type MetricsPeriod, NEXT_STATUS, type AdminUser, type ManagedAdminUser, type StudioCard } from './api';
-import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, formatRange, sharePct, shortDayLabel } from './metrics';
+import { adminFetch, adminLogin, adminLogout, adminMe, adminListUsers, adminCreateUser, adminUpdateUser, adminRevokeUserSessions, adminChangePassword, adminMetricsOverview, adminMetricsBaseline, adminSetMetricsBaseline, type MetricsOverview, type MetricsPeriod, type ActivityBaselineSettings, NEXT_STATUS, type AdminUser, type ManagedAdminUser, type StudioCard } from './api';
+import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, sharePct, shortDayLabel } from './metrics';
+import { comparisonLabel, executeBaselineMutation, loadActivityData, metricsRangeLabel, type BaselineAction } from './baseline';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, clampPage, pageCount, pageOffset, visibleRange } from './paging';
 import ConfirmButton from './ConfirmButton.vue';
+import ActivityBaselinePanel from './ActivityBaselinePanel.vue';
 
 // ---------------------------------------------------------------- estado base
 const username = ref('');
@@ -852,22 +854,86 @@ async function reconcileRatings() {
 const mPeriod = ref<MetricsPeriod>('30d');
 const mData = ref<MetricsOverview | null>(null);
 const mLoading = ref(false);
+const mLoaded = ref(false);
+const mBaseline = ref<ActivityBaselineSettings | null>(null);
+const mBaselineError = ref<string | null>(null);
+const mBaselineNotice = ref<string | null>(null);
+const mBaselineSaving = ref<BaselineAction | null>(null);
+let metricsRequest = 0;
 
-async function loadMetrics() {
-  if (mLoading.value) return;
+async function fetchActivity(period: MetricsPeriod) {
+  return loadActivityData({
+    getBaseline: adminMetricsBaseline,
+    getOverview: adminMetricsOverview,
+  }, period);
+}
+
+async function refreshActivity(): Promise<void> {
+  const seq = ++metricsRequest;
   mLoading.value = true;
+  mBaselineError.value = null;
   try {
-    mData.value = await adminMetricsOverview(mPeriod.value);
+    const data = await fetchActivity(mPeriod.value);
+    if (seq !== metricsRequest) return;
+    mBaseline.value = data.settings;
+    mData.value = data.overview;
+    mLoaded.value = true;
   } catch (e) {
-    say('err', e instanceof Error ? e.message : 'Error cargando actividad.');
+    if (seq !== metricsRequest) return;
+    // Sin baseline legible no se muestran métricas que parezcan históricas completas.
+    mBaseline.value = null;
+    mData.value = null;
+    mLoaded.value = false;
+    mBaselineError.value = e instanceof Error ? e.message : 'No se pudo cargar el periodo de medición.';
+    say('err', mBaselineError.value);
   } finally {
-    mLoading.value = false;
+    if (seq === metricsRequest) mLoading.value = false;
   }
 }
 
+async function loadMetrics() {
+  mBaselineNotice.value = null;
+  await refreshActivity();
+}
+
 function changeMetricsPeriod(p: MetricsPeriod) {
+  if (p === mPeriod.value) return;
   mPeriod.value = p;
+  mBaselineNotice.value = null;
   void loadMetrics();
+}
+
+async function mutateBaseline(action: BaselineAction, dateValue?: string): Promise<void> {
+  if (!isOwner.value || mBaselineSaving.value) return;
+  mBaselineSaving.value = action;
+  mBaselineError.value = null;
+  mBaselineNotice.value = null;
+  try {
+    const data = await executeBaselineMutation({
+      putBaseline: adminSetMetricsBaseline,
+      reload: () => fetchActivity(mPeriod.value),
+    }, action, dateValue);
+    mBaseline.value = data.settings;
+    mData.value = data.overview;
+    mBaselineNotice.value = action === 'clear'
+      ? 'Baseline limpiado: vuelve a mostrarse el histórico completo. No se ha borrado ningún registro.'
+      : 'Periodo de medición actualizado. Las métricas ya reflejan el nuevo inicio.';
+    say('ok', mBaselineNotice.value);
+  } catch (e) {
+    // Se conserva el estado anterior; solo se informa del error.
+    mBaselineError.value = e instanceof Error ? e.message : 'No se pudo actualizar el periodo de medición.';
+    say('err', mBaselineError.value);
+  } finally {
+    mBaselineSaving.value = null;
+  }
+}
+
+function activateBaselineNow() { void mutateBaseline('now'); }
+function setBaselineDate(iso: string) { void mutateBaseline('set', iso); }
+function clearBaseline() { void mutateBaseline('clear'); }
+function retryBaseline() {
+  mBaselineNotice.value = null;
+  void refreshActivity();
 }
 
 const mMaxDay = computed(() => {
@@ -875,8 +941,12 @@ const mMaxDay = computed(() => {
   return Math.max(1, ...vals);
 });
 const mRangeText = computed(() => {
-  const r = mData.value?.range;
-  return r ? formatRange(r.from, r.to) : '';
+  if (!mData.value) return '';
+  return metricsRangeLabel(mData.value.period, mData.value.range, mData.value.baselineAt);
+});
+const mComparisonText = computed(() => {
+  if (!mData.value) return null;
+  return comparisonLabel(mData.value.previousRange);
 });
 const mDistTotal = computed(() =>
   (mData.value?.roundsConfigDist ?? []).reduce((sum, r) => sum + r.count, 0),
@@ -1547,15 +1617,30 @@ onMounted(() => {
       <section v-if="tab === 'metrics'" class="dashsec metrics-sec" aria-label="Actividad del juego">
         <div class="metrics-toolbar">
           <div class="tabs" role="group" aria-label="Periodo">
-            <button v-for="p in (['7d', '30d', '90d', 'all'] as const)" :key="p" :class="{ active: mPeriod === p }" @click="changeMetricsPeriod(p)">{{ p === 'all' ? 'Todo' : p === '7d' ? '7 días' : p === '30d' ? '30 días' : '90 días' }}</button>
+            <button v-for="p in (['7d', '30d', '90d', 'all'] as const)" :key="p" :class="{ active: mPeriod === p }" :disabled="mBaselineSaving !== null" @click="changeMetricsPeriod(p)">{{ p === 'all' ? 'Todo' : p === '7d' ? '7 días' : p === '30d' ? '30 días' : '90 días' }}</button>
           </div>
           <div class="metrics-toolbar-side">
-            <span v-if="mData && !mLoading" class="range-chip" title="Ventana temporal analizada">{{ mRangeText }}</span>
-            <button class="btn btn-secondary btn-sm" :disabled="mLoading" @click="loadMetrics">Recargar</button>
+            <span v-if="mLoading && mLoaded" class="range-chip" role="status">Actualizando…</span>
+            <span v-if="mData && mLoaded && !mLoading" class="range-chip" title="Ventana temporal analizada">{{ mRangeText }}</span>
+            <span v-if="mComparisonText && mLoaded && !mLoading" class="range-chip" title="Periodo de comparación">{{ mComparisonText }}</span>
+            <button class="btn btn-secondary btn-sm" :disabled="mLoading || mBaselineSaving !== null" @click="loadMetrics">Recargar</button>
           </div>
         </div>
-        <p v-if="mLoading" class="muted" role="status">Cargando actividad…</p>
-        <template v-else-if="mData">
+        <ActivityBaselinePanel
+          :role="adminUser?.role ?? 'editor'"
+          :applied-baseline-at="mData?.baselineAt ?? null"
+          :settings="mBaseline"
+          :loaded="mLoaded"
+          :loading="mLoading"
+          :saving="mBaselineSaving"
+          :error="mBaselineError"
+          :notice="mBaselineNotice"
+          @now="activateBaselineNow"
+          @set="setBaselineDate"
+          @clear="clearBaseline"
+          @retry="retryBaseline"
+        />
+        <template v-if="mData">
           <div class="metrics-kpis" role="group" aria-label="Indicadores">
             <article class="m-kpi">
               <div class="m-kpi-top"><span class="m-kicker">Salas creadas</span><span class="m-chip period">Periodo</span></div>
@@ -1563,14 +1648,14 @@ onMounted(() => {
               <span class="m-kpi-sub">Cohorte del periodo<template v-if="mData.rooms.createdPrev !== null"> · {{ deltaLabel(mData.rooms.created, mData.rooms.createdPrev) }} vs anterior</template></span>
             </article>
             <article class="m-kpi">
-              <div class="m-kpi-top"><span class="m-kicker">Partidas iniciadas</span><span class="m-chip stock">Histórico</span></div>
+              <div class="m-kpi-top"><span class="m-kicker">Partidas iniciadas</span><span class="m-chip stock">{{ mData.baselineAt ? 'Desde baseline' : 'Histórico' }}</span></div>
               <strong class="m-kpi-value">{{ mData.matches.startedTotal }}</strong>
-              <span class="m-kpi-sub">Acumulado · sin fecha de inicio por partida</span>
+              <span class="m-kpi-sub">Acumulado<template v-if="mData.baselineAt"> desde el inicio de la medición</template><template v-else> · nuevas con fecha de inicio; antiguas pueden no tenerla</template></span>
             </article>
             <article class="m-kpi">
               <div class="m-kpi-top"><span class="m-kicker">Finalizadas verificables en el periodo</span><span class="m-chip period">Periodo</span></div>
               <strong class="m-kpi-value">{{ mData.matches.completedInPeriod }}</strong>
-              <span class="m-kpi-sub">Cierres con completedAt<template v-if="mData.matches.completedInPeriodPrev !== null"> · {{ deltaLabel(mData.matches.completedInPeriod, mData.matches.completedInPeriodPrev) }} vs anterior</template> · {{ mData.matches.completedTotal }} históricas<template v-if="mData.matches.completedUndated > 0"> · {{ mData.matches.completedUndated }} sin fecha</template></span>
+              <span class="m-kpi-sub">Cierres con completedAt<template v-if="mData.matches.completedInPeriodPrev !== null"> · {{ deltaLabel(mData.matches.completedInPeriod, mData.matches.completedInPeriodPrev) }} vs anterior</template> · {{ mData.matches.completedTotal }} {{ mData.baselineAt ? 'desde baseline' : 'históricas' }}<template v-if="mData.matches.completedUndated > 0"> · {{ mData.matches.completedUndated }} sin fecha</template></span>
             </article>
             <article class="m-kpi">
               <div class="m-kpi-top"><span class="m-kicker">Partidas abandonadas</span><span class="m-chip stock">Ahora</span></div>
@@ -1652,7 +1737,14 @@ onMounted(() => {
                 <span class="m-chip period">Periodo</span>
               </header>
               <p class="muted m-help">Salas creadas y finalizaciones verificables (completedAt) por día (UTC). La fecha de archivo no se cuenta como cierre.</p>
-              <p v-if="mData.period === 'all'" class="m-footnote">En «Todo», la gráfica de evolución diaria muestra como máximo los últimos 120 días disponibles del histórico. Los KPIs y sus totales no cambian: siguen incluyendo todo el histórico.</p>
+              <p v-if="mData.period === 'all'" class="m-footnote">
+                <template v-if="mData.baselineAt">
+                  En «Todo», la gráfica de evolución diaria muestra como máximo los últimos 120 días disponibles desde el inicio de la medición. Los KPIs y sus totales no cambian: incluyen todo lo posterior al baseline.
+                </template>
+                <template v-else>
+                  En «Todo», la gráfica de evolución diaria muestra como máximo los últimos 120 días disponibles del histórico. Los KPIs y sus totales no cambian: siguen incluyendo todo el histórico.
+                </template>
+              </p>
               <div v-if="mData.evolution.length" class="evo" :class="{ dense: mData.evolution.length > 14, 'very-dense': mData.evolution.length > 45 }" role="img" aria-label="Salas creadas y finalizaciones verificables por día">
                 <div v-for="(d, i) in mData.evolution" :key="d.day" class="evo-day" :title="`${d.day}: ${d.rooms} salas, ${d.completed} finalizaciones verificables`">
                   <div class="evo-bars">
@@ -1751,7 +1843,8 @@ onMounted(() => {
             </section>
           </div>
         </template>
-        <p v-else class="muted">Sin datos todavía.</p>
+        <p v-else-if="mLoading && !mLoaded" class="muted" role="status">Cargando actividad…</p>
+        <p v-else-if="!mLoading && !mBaselineError" class="muted">Sin datos todavía.</p>
       </section>
 
       <section v-if="tab === 'users'" class="dashsec" aria-label="Gestión de administradores">
