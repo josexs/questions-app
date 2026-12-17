@@ -1,96 +1,195 @@
-# Party Card Game (`questions-app`)
+# Caos en la Mesa
 
-Mobile-first multiplayer party card game for friends (private rooms, anonymous voting, server-authoritative matches). Status: **playable MVP, preparing for private beta** (see `docs/PRODUCT_SPEC.md` for the approved baseline). Not a public launch.
+**A party game for friends.** Create a private room, invite everyone with a code, answer ridiculous questions and vote anonymously for the funniest response.
 
-## What is implemented
+Caos en la Mesa is a mobile-first, real-time multiplayer web game. It is designed to be quick to join, easy to play together and fun without requiring player accounts.
 
-- Private rooms with shareable code (2–10 players), guest aliases, no accounts.
-- Room creation + lobby with live updates, host configuration (mode, rounds, timers) and host transfer.
-- Complete match loop: unit questions (each with its own 5–10 answers), card or free-text answers, anonymous reveal, one vote per player, scoring (+3 per winning answer, ties share), rounds without repeats, rematch with history.
-- Reconnection with the same identity, expired-session cleanup, duplicate/concurrency protection.
-- Content Studio (`#/admin`, `ADMIN_TOKEN`): editorial library of question units, proposals with `studio-proposals/2` import, review flow (`draft → pending → approved → published`), assist prompts.
-- QA: isolated in-memory environments, multi-client WebSocket end-to-end (`npm run qa -w @party/server`).
+> **Project status:** playable MVP under active development. This repository is not a public launch announcement; features and product decisions may still evolve.
 
-## How a match works
+## The game
 
-1. The host creates a room and shares the code; guests join with an alias.
-2. The host configures mode/rounds/timers and starts. Rounds = published units; starting without enough units is rejected with a clear error.
-3. Each round offers the unit's own answers (plus free text when the unit allows it). Everyone answers, answers are revealed anonymously in stable order, everyone votes (no self-votes, except with exactly 2 voters).
-4. Winners score, leaderboard updates, next round starts automatically; rematch available at the end.
+1. One player creates a private room and shares its code.
+2. Everyone joins with a nickname — no registration required.
+3. The host chooses the game settings and starts the match.
+4. Each round presents a question and its own set of possible answers. Depending on the question, players can also write their own answer.
+5. Answers are revealed anonymously. Players vote for the funniest response.
+6. The server calculates the score and moves the match to the next round.
 
-## Stack (approved foundation)
+The game handles round progression, timers, scoring and match state on the server so every player sees the same game.
 
-- **Frontend:** Vue 3 + Vite + TypeScript (`apps/web`)
-- **Backend:** Node.js + Fastify + WebSocket + TypeScript (`apps/server`)
-- **Shared packages:** `packages/domain`, `packages/protocol`, `packages/content`
-- **Persistence:** MongoDB Atlas (official `mongodb` driver, no ODM; isolated in-memory MongoDB for tests and QA)
-- **No Redis / no runtime AI / no paid gameplay services** in MVP
+### Game modes
 
-## Requirements
+- **Familiar:** playful, absurd humour for a broad audience.
+- **Adult (+18):** grown-up humour, behind an explicit age notice and consent step.
+- **Chaos:** a space for stranger combinations and special rules as the mode evolves.
 
-- Node.js 22+
-- npm 10+
+The product is designed for private groups, not public matchmaking.
 
-## Local setup
+## What is in the MVP
+
+- Private rooms with shareable room codes.
+- Guest players and room-scoped identities.
+- Real-time lobby and match updates.
+- Configurable match settings and timers.
+- Question-specific answer sets and optional free-text answers.
+- Anonymous answer reveal and voting.
+- Automatic scoring, leaderboard and round progression.
+- Reconnection support after temporary network loss.
+- Rematches and match history.
+- Content Studio for managing the editorial library.
+
+## Content Studio
+
+The game uses an editorial library managed separately from the match engine.
+
+Content Studio is the admin area for creating, reviewing and publishing question units. A unit contains a question and its own answers; those answers belong to that question and are not mixed into a shared deck.
+
+Editorial workflow:
+
+`draft → pending → approved → published`
+
+Only published, valid content is eligible for gameplay. Publishing is a human decision: AI-assisted drafting or review does not publish content automatically.
+
+The legacy editorial library was retired. The current library is built from scratch, and production startup does not seed old or sample questions into the database.
+
+## Technology
+
+| Area | Technology |
+|---|---|
+| Web app | Vue 3, Vite, TypeScript |
+| Server | Node.js, Fastify, TypeScript |
+| Real-time transport | WebSocket |
+| Persistence | MongoDB Atlas |
+| Shared game logic | TypeScript workspace packages |
+| Tests | Node test runner, TypeScript tooling, isolated in-memory MongoDB |
+
+The repository is an npm workspaces monorepo:
+
+- `apps/web` — player experience and Content Studio.
+- `apps/server` — HTTP API, WebSocket gateway, game services and persistence.
+- `packages/domain` — domain rules and game model.
+- `packages/protocol` — client/server message contracts.
+- `packages/content` — editorial content types and validation.
+- `apps/playtest-bots` — tools for automated playtesting.
+
+There is no Redis dependency in the current MVP and gameplay does not require a runtime LLM or paid AI API.
+
+## Run locally
+
+### Requirements
+
+- Node.js 22 or newer.
+- npm 10 or newer.
+- A MongoDB instance accessible from the server.
+
+### Install
 
 ```bash
+git clone https://github.com/josexs/questions-app.git
+cd questions-app
 npm install
 cp .env.example .env
 ```
 
-## Run (development)
+Edit `.env` and set a valid `MONGODB_URI` and `MONGODB_DB`. The example file contains placeholders; do not commit real credentials.
 
-Start backend and frontend in separate terminals:
+### Start the server and web app
+
+Run each command in its own terminal:
 
 ```bash
 npm run dev:server
 npm run dev:web
 ```
 
-- Server: http://localhost:3002
-- Health check: http://localhost:3002/health
+Default local addresses:
+
+- Web app: http://localhost:5173
+- API and health check: http://localhost:3002
+- Health endpoint: http://localhost:3002/health
 - WebSocket: ws://localhost:3002/ws
-- Web (Vite): http://localhost:5173
 
-## Editorial library (new, from scratch)
+The web app reads `VITE_API_URL` and `VITE_WS_URL` from the environment. These values are embedded at build time, so configure them before building the frontend.
 
-- The legacy question/answer/special library was permanently discarded (December 2026). Nothing is kept, archived or restorable.
-- Content is rebuilt from zero in Content Studio by the product owner, with AI as drafting/review assistant only.
-- AI never publishes: proposals enter as drafts; publication always requires human approval.
-- MongoDB is the single source of playable content; only `published` cards deal. QA fixtures are in-memory only.
-- Production boot performs no file-seed: an empty database stays empty; new cards are created exclusively in Content Studio.
+## Development commands
 
-## Session / reconnection policy (Task 03)
-
-- A session token is created on room create/join and is stored client-side (localStorage) for reconnect.
-- **Connected session:** no reconnect deadline while the owning WS connection is active (`expires_at = NULL` in DB).
-- **Disconnected session:** when the owning WS disconnects, the server sets a reconnect deadline (`now + RECONNECT_GRACE_MS`, default 120000ms).
-- **Reconnect before deadline:** restores the same player identity and clears the deadline.
-- **Reconnect after deadline / revoked session:** rejected (`SESSION_EXPIRED` / `INVALID_SESSION`).
-- **Cleanup:** server performs idempotent reconciliation on startup and a periodic sweep (`EXPIRY_SWEEP_MS`) so expired disconnected sessions are revoked, players marked `left`, host transferred, and empty rooms expired even after restart.
-
-## WebSocket hardening
-
-- `WS_MAX_PAYLOAD_BYTES` limits inbound WS message size (default 16384 bytes).
-- `ALLOWED_ORIGINS` is a comma-separated allowlist for browser `Origin` headers.
-- `ALLOW_NO_ORIGIN` controls whether connections without an `Origin` header are accepted (default `true` for local/dev; set `false` in public production).
-- Origin checks are transport hardening only; session tokens remain the authorization mechanism.
-
-## Checks
+Run from the repository root:
 
 ```bash
+# All workspace tests
+npm test
+
+# All workspace type checks
 npm run typecheck
-npm run test
+
+# Build all workspaces
 npm run build
+
+# Lint/type validation where configured
+npm run lint
+
+# Formatting check
+npm run format
 ```
 
-## Beta privada
+Useful focused commands:
 
-- `docs/PRIVATE_BETA_CHECKLIST.md`: configuración y comprobaciones antes de una beta (sin secretos, sin accesos reales).
+```bash
+npm run test -w @party/server
+npm run test -w @party/web
 
-## Repo notes
+npm run typecheck -w @party/server
+npm run typecheck -w @party/web
 
-- `docs/PRODUCT_SPEC.md` is the functional source of truth.
-- `docs/TECHNICAL_AUDIT.md` contains the pre-implementation audit.
-- `docs/adr/0001-architecture.md` records the approved foundation architecture.
-- Legacy Angular/Ionic code remains in the repository root/src as pre-existing code; the new runtime is isolated under `apps/` and `packages/`.
+npm run build -w @party/server
+npm run build -w @party/web
+
+# Isolated backend QA
+npm run qa -w @party/server
+```
+
+Tests and QA should use isolated test databases/fixtures. Do not point test commands at the production database.
+
+## Configuration and security
+
+The root `.env.example` documents the local configuration. Important settings include:
+
+| Variable | Purpose |
+|---|---|
+| `MONGODB_URI` | MongoDB connection string |
+| `MONGODB_DB` | Database name |
+| `PORT` | HTTP server port (default `3002`) |
+| `ALLOWED_ORIGINS` | Comma-separated browser origins allowed by the server |
+| `ALLOW_NO_ORIGIN` | Whether requests without an Origin header are accepted |
+| `WS_MAX_PAYLOAD_BYTES` | Maximum inbound WebSocket payload size |
+| `RECONNECT_GRACE_MS` | Reconnection grace period |
+| `EXPIRY_SWEEP_MS` | Periodic expired-session cleanup interval |
+| `VITE_API_URL` | API URL embedded in the web build |
+| `VITE_WS_URL` | WebSocket URL embedded in the web build |
+
+For a public environment:
+
+- Use HTTPS and WSS.
+- Set `ALLOW_NO_ORIGIN=false`.
+- Configure `ALLOWED_ORIGINS` with the exact frontend origin(s); do not use a wildcard.
+- Use a strong, unique admin credential and the admin session flow.
+- Set secure cookie options when the frontend and API are deployed on separate HTTPS origins.
+- Never commit `.env`, tokens, database credentials or production data.
+
+See [the private beta checklist](docs/PRIVATE_BETA_CHECKLIST.md) before preparing a test deployment.
+
+## Project documentation
+
+- [Product specification](docs/PRODUCT_SPEC.md) — game vision, rules and approved product behaviour.
+- [Editorial guidelines](docs/EDITORIAL_GUIDELINES.md) — standards for questions and answers.
+- [Private beta checklist](docs/PRIVATE_BETA_CHECKLIST.md) — environment and operational checks.
+- [Architecture decision record](docs/adr/0001-architecture.md) — current architecture decisions.
+- [Technical audit](docs/TECHNICAL_AUDIT.md) — technical background and audit notes.
+
+The product specification and architecture records are the source of truth when implementation details or older notes disagree.
+
+## Contributing / working on the project
+
+This is an actively developed personal project. Before changing gameplay, editorial behaviour or infrastructure, read the relevant product and architecture documents first.
+
+A good change should include focused tests for the behaviour it introduces, preserve server-side validation and avoid coupling the game rules to the UI or transport layer.
