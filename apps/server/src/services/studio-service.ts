@@ -667,19 +667,57 @@ export class StudioService {
     };
   }
 
-  async updateProposalItem(itemId: string, patch: { text?: string | undefined; category?: string | undefined }): Promise<Record<string, string | boolean | null>> {
+  async updateProposalItem(itemId: string, patch: { text?: string | undefined; category?: string | undefined; answers?: Array<{ text: string; category: string; note: string }> | undefined; allowFreeText?: boolean | undefined }): Promise<Record<string, unknown>> {
     const item = await this.store.findProposalItem(itemId);
     if (!item) throw new StudioServiceError('NOT_FOUND', 'Ítem no encontrado.');
-    if (item.status !== 'pending') throw new StudioServiceError('INVALID_STATE', 'Solo se editan ítems pendientes.');
+    if (item.status !== 'pending' && item.status !== 'edited') {
+      throw new StudioServiceError('INVALID_STATE', 'Solo se editan ítems pendientes.');
+    }
+    if (patch.answers !== undefined && (!item.answers || item.kind !== 'question')) {
+      throw new StudioServiceError('INVALID_STATE', 'Solo las unidades editoriales (pregunta con respuestas) admiten edición de respuestas.');
+    }
+    if (patch.allowFreeText !== undefined && (!item.answers || item.kind !== 'question')) {
+      throw new StudioServiceError('INVALID_STATE', 'Solo las unidades editoriales admiten allowFreeText.');
+    }
+
     const text = (patch.text ?? item.text).trim();
-    if (text.length < 2 || text.length > 280) throw new StudioServiceError('INVALID_CARD', 'Texto fuera de rango 2-280.');
-    if (item.kind === 'question') {
-      // Unidades v2 (con respuestas propias): sin marcador; ítems v1: según responseFormat.
-      if (item.answers) {
-        if ((text.match(/____/g) ?? []).length !== 0) {
-          throw new StudioServiceError('INVALID_CARD', 'Las preguntas unidad no llevan marcador ____.');
+    const category = (patch.category ?? item.category).slice(0, 40);
+    const allowFreeText = patch.allowFreeText ?? item.allowFreeText ?? true;
+
+    let answers = item.answers;
+    if (item.kind === 'question' && item.answers) {
+      if (patch.answers) {
+        // Reemplazo completo explícito: no se heredan metadatos por índice.
+        const nextAnswers = patch.answers.map((a) => ({
+          text: a.text.trim(),
+          category: a.category.trim().slice(0, 40),
+          note: a.note.slice(0, 280),
+        }));
+        const check = validateQuestionUnit(
+          { text, answers: nextAnswers, allowFreeText },
+          [],
+          {},
+        );
+        if (!check.ok) {
+          throw new StudioServiceError('INVALID_CARD', check.issues.map((i) => `${i.path}: ${i.message}`).join('; '));
         }
+        answers = nextAnswers;
       } else {
+        // Sin `answers`: conservar respuestas existentes exactamente.
+        const check = validateQuestionUnit(
+          { text, answers: item.answers.map((a) => ({ text: a.text, category: a.category, note: a.note ?? '' })), allowFreeText },
+          [],
+          {},
+        );
+        if (!check.ok) {
+          throw new StudioServiceError('INVALID_CARD', check.issues.map((i) => `${i.path}: ${i.message}`).join('; '));
+        }
+        answers = item.answers;
+      }
+    } else {
+      // Ítems v1 (legado): mantener validación previa solo para texto/categoría.
+      if (text.length < 2 || text.length > 280) throw new StudioServiceError('INVALID_CARD', 'Texto fuera de rango 2-280.');
+      if (item.kind === 'question') {
         const blanks = (text.match(/____/g) ?? []).length;
         const fmt = item.responseFormat;
         if (fmt === 'free_text' ? blanks !== 0 : blanks !== 1) {
@@ -687,10 +725,19 @@ export class StudioService {
         }
       }
     }
+
     const ts = nowIso();
-    await this.store.updateProposalItem(itemId, {
-      text, category: (patch.category ?? item.category).slice(0, 40), status: 'edited', updatedAt: ts,
-    });
+    const dbPatch: Partial<StudioProposalItemDoc> = {
+      text,
+      category,
+      status: 'edited',
+      updatedAt: ts,
+    };
+    if (item.kind === 'question' && item.answers) {
+      if (patch.answers) dbPatch.answers = answers;
+      if (patch.allowFreeText !== undefined) dbPatch.allowFreeText = allowFreeText;
+    }
+    await this.store.updateProposalItem(itemId, dbPatch);
     const updated = await this.store.findProposalItem(itemId);
     if (!updated) throw new StudioServiceError('NOT_FOUND', 'Ítem no encontrado.');
     return {

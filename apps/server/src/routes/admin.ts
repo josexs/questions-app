@@ -398,7 +398,18 @@ export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) 
   });
   app.patch('/admin/proposals/items/:itemId', async (req) => {
     const { itemId } = (req as { params: { itemId: string } }).params;
-    const body = z.object({ text: z.string().min(1).max(280).optional(), category: z.string().min(1).max(40).optional() }).parse((req as { body: unknown }).body);
+    // Contrato estricto: solo campos soportados. `answers` es reemplazo completo
+    // de la unidad y cada respuesta debe incluir metadatos explícitos.
+    const body = z.strictObject({
+      text: z.string().min(1).max(280).optional(),
+      category: z.string().min(1).max(40).optional(),
+      allowFreeText: z.boolean().optional(),
+      answers: z.array(z.strictObject({
+        text: z.string().min(1).max(140),
+        category: z.string().min(1).max(40),
+        note: z.string().max(280),
+      })).min(1).max(20).optional(),
+    }).parse((req as { body: unknown }).body);
     return { item: await deps.studio.updateProposalItem(itemId, body) };
   });
   app.post('/admin/proposals/items/:itemId/approve', async (req, reply) => {
