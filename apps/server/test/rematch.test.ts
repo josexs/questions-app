@@ -77,6 +77,9 @@ test('revancha normal: nueva partida limpia con mismos jugadores y sesiones', as
     const { code, sessions } = await createRoomWithPlayers(ctx.roomService, ['Ana', 'Beto', 'Carla']);
     const finished = await playToFinish(ctx, code, sessions);
     const oldId = finished.match!.id;
+    const roomBefore = await ctx.roomService.getRoomStateByCode(code);
+    const finishedDoc = await ctx.gameStore.findMatch(roomBefore.id);
+    assert.ok(finishedDoc?.completedAt, 'la finalización registra completedAt de servidor');
 
     const view = await ctx.matchService.rematch(code, sessions[0]!.sessionToken);
     assert.equal(view.match?.status, 'in_progress');
@@ -92,9 +95,16 @@ test('revancha normal: nueva partida limpia con mismos jugadores y sesiones', as
     const room = await ctx.roomService.getRoomStateByCode(code);
     assert.deepEqual(room.players.map((p) => p.alias).sort(), ['Ana', 'Beto', 'Carla']);
 
-    // Historial: la terminada queda archivada intacta.
+    // Historial: la terminada queda archivada intacta, preservando el cierre real.
     const histIds = await ctx.gameStore.listMatchHistoryIds(room.id);
     assert.deepEqual(histIds, [oldId]);
+    const archived = await ctx.mongo.db.collection('match_history').findOne({ _id: oldId as never });
+    assert.equal(archived?.completedAt, finishedDoc.completedAt);
+    assert.ok(typeof archived?.finishedAt === 'string' && archived.finishedAt >= finishedDoc.completedAt!);
+    // La partida nueva no hereda completedAt de la anterior.
+    const active = await ctx.gameStore.findMatch(room.id);
+    assert.equal(active?.state.id, view.match!.id);
+    assert.equal(active?.completedAt, undefined);
   } finally {
     await cleanup(ctx);
   }

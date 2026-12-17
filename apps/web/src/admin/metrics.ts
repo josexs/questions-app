@@ -36,3 +36,15 @@ export function barHeight(value: number, max: number): number {
   if (max <= 0) return 0;
   return Math.max(value > 0 ? 6 : 0, Math.round((value / max) * 100));
 }
+
+/** Ancho relativo 0..100 para barras de embudo/distribución (mínimo visible). */
+export function sharePct(part: number, total: number): number {
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0 || part <= 0) return 0;
+  return Math.min(100, Math.max(4, Math.round((part / total) * 100)));
+}
+
+/** Etiqueta legible del rango analizado ("3 mar – 10 mar" o "Todo el histórico"). */
+export function formatRange(from: string | null, to: string): string {
+  if (!from) return 'Todo el histórico';
+  return `${shortDayLabel(from.slice(0, 10))} – ${shortDayLabel(to.slice(0, 10))}`;
+}

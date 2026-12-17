@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, shortDayLabel } from '../src/admin/metrics.js';
+import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, formatRange, sharePct, shortDayLabel } from '../src/admin/metrics.js';
 
 test('formatPct: porcentaje o guion', () => {
   assert.equal(formatPct(0.5), '50%');
@@ -34,4 +34,18 @@ test('barHeight: altura relativa con mínimo visible', () => {
   assert.equal(barHeight(10, 10), 100);
   assert.equal(barHeight(1, 10), 10);
   assert.equal(barHeight(5, 0), 0);
+});
+
+test('sharePct: porcentaje de barra con mínimo visible y sin exceder 100', () => {
+  assert.equal(sharePct(0, 10), 0);
+  assert.equal(sharePct(10, 10), 100);
+  assert.equal(sharePct(1, 100), 4);
+  assert.equal(sharePct(5, 10), 50);
+  assert.equal(sharePct(12, 10), 100);
+  assert.equal(sharePct(5, 0), 0);
+});
+
+test('formatRange: rango legible o histórico completo', () => {
+  assert.equal(formatRange(null, '2026-03-10T12:00:00.000Z'), 'Todo el histórico');
+  assert.equal(formatRange('2026-03-03T12:00:00.000Z', '2026-03-10T12:00:00.000Z'), '3 mar – 10 mar');
 });

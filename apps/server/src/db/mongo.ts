@@ -91,6 +91,17 @@ const INDEX_MIGRATIONS: IndexMigration[] = [
       await db.collection('admin_sessions').createIndex({ revokedAt: 1 }, { name: 'admin_sessions_revoked' });
     },
   },
+  {
+    id: '007_metrics_activity_indexes',
+    up: async (db) => {
+      // Índices aditivos para las consultas del dashboard de Actividad.
+      // No transforman ni migran documentos históricos.
+      await db.collection('rooms').createIndex({ createdAt: 1 }, { name: 'rooms_created_at' });
+      await db.collection('matches').createIndex({ updatedAt: 1 }, { name: 'matches_updated_at' });
+      await db.collection('matches').createIndex({ completedAt: 1 }, { name: 'matches_completed_at' });
+      await db.collection('match_history').createIndex({ completedAt: 1 }, { name: 'match_history_completed_at' });
+    },
+  },
 ];
 
 async function runIndexMigrations(db: Db): Promise<string[]> {

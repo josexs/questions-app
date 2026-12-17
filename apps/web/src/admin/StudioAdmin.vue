@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { adminFetch, adminLogin, adminLogout, adminMe, adminListUsers, adminCreateUser, adminUpdateUser, adminRevokeUserSessions, adminChangePassword, adminMetricsOverview, type MetricsOverview, type MetricsPeriod, NEXT_STATUS, type AdminUser, type ManagedAdminUser, type StudioCard } from './api';
-import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, shortDayLabel } from './metrics';
+import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, formatRange, sharePct, shortDayLabel } from './metrics';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, clampPage, pageCount, pageOffset, visibleRange } from './paging';
 import ConfirmButton from './ConfirmButton.vue';
 
@@ -874,14 +874,19 @@ const mMaxDay = computed(() => {
   const vals = (mData.value?.evolution ?? []).flatMap((d) => [d.rooms, d.completed]);
   return Math.max(1, ...vals);
 });
-const mFunnelMax = computed(() => {
-  const r = mData.value?.rooms;
-  return Math.max(1, r?.created ?? 0, r?.started ?? 0, r?.completed ?? 0);
+const mRangeText = computed(() => {
+  const r = mData.value?.range;
+  return r ? formatRange(r.from, r.to) : '';
 });
-function funnelPct(part: number, total: number): number {
-  if (total <= 0) return 0;
-  return Math.max(part > 0 ? 4 : 0, Math.round((part / total) * 100));
-}
+const mDistTotal = computed(() =>
+  (mData.value?.roundsConfigDist ?? []).reduce((sum, r) => sum + r.count, 0),
+);
+const mLabelEvery = computed(() => {
+  const n = mData.value?.evolution.length ?? 0;
+  if (n <= 10) return 1;
+  if (n <= 35) return 5;
+  return 15;
+});
 
 async function loadDetailRatings(id: string) {
   detailRatings.value = null;
@@ -1351,98 +1356,130 @@ onMounted(() => {
 
       <!-- GENERAR -->
       <section v-if="tab === 'generar'" class="dashsec">
-        <div class="form-grid">
-          <label>Modo
-            <select v-model="gMode">
-              <option value="familiar">Familiar</option>
-              <option value="adult">Adult</option>
-              <option value="chaos">Chaos</option>
-            </select>
-          </label>
-          <label>Contenido
-            <select v-model="gType">
-              <option value="questions">Preguntas</option>
-              <option value="answers">Respuestas</option>
-              <option value="both">Ambos</option>
-            </select>
-          </label>
-          <label>Cantidad <input v-model.number="gCount" type="number" min="1" max="50" class="input" /></label>
-          <label>Categoría <input v-model="gCategory" class="input" placeholder="Opcional" /></label>
-          <label>Estilo de humor <input v-model="gStyle" class="input" placeholder="Ej: cotidiano, costumbrista" /></label>
-          <label>Nivel de absurdo <input v-model="gAbsurd" class="input" placeholder="Ej: bajo, medio, alto" /></label>
-        </div>
-        <label>Restricciones adicionales <textarea v-model="gExtra" class="input" rows="2" maxlength="500" /></label>
-        <div class="row">
-          <button class="btn btn-primary btn-sm" :disabled="generating" @click="buildPrompt">{{ generating ? 'Generando…' : 'Construir prompt' }}</button>
-          <button v-if="prompt" class="btn btn-secondary btn-sm" @click="copyPrompt">Copiar prompt</button>
-        </div>
-        <div v-if="prompt">
-          <p class="muted">Mazo real incluido: {{ promptCounts?.questions }} preguntas, {{ promptCounts?.answers }} respuestas.</p>
-          <textarea class="input prompt-box" rows="16" readonly :value="prompt" />
-        </div>
+        <div class="workspace-grid">
+          <section class="ws-card" aria-label="Prompt de mazos">
+            <div class="ws-card-head">
+              <h4>Prompt de mazos</h4>
+              <p class="muted">Construye un prompt con las preguntas y respuestas publicadas de tus mazos.</p>
+            </div>
+            <div class="form-grid">
+              <label>Modo
+                <select v-model="gMode">
+                  <option value="familiar">Familiar</option>
+                  <option value="adult">Adult</option>
+                  <option value="chaos">Chaos</option>
+                </select>
+              </label>
+              <label>Contenido
+                <select v-model="gType">
+                  <option value="questions">Preguntas</option>
+                  <option value="answers">Respuestas</option>
+                  <option value="both">Ambos</option>
+                </select>
+              </label>
+              <label>Cantidad <input v-model.number="gCount" type="number" min="1" max="50" class="input" /></label>
+              <label>Categoría <input v-model="gCategory" class="input" placeholder="Opcional" /></label>
+              <label>Estilo de humor <input v-model="gStyle" class="input" placeholder="Ej: cotidiano, costumbrista" /></label>
+              <label>Nivel de absurdo <input v-model="gAbsurd" class="input" placeholder="Ej: bajo, medio, alto" /></label>
+            </div>
+            <label>Restricciones adicionales <textarea v-model="gExtra" class="input" rows="2" maxlength="500" /></label>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" :disabled="generating" @click="buildPrompt">{{ generating ? 'Generando…' : 'Construir prompt' }}</button>
+              <button v-if="prompt" class="btn btn-secondary btn-sm" @click="copyPrompt">Copiar prompt</button>
+            </div>
+            <div v-if="prompt">
+              <p class="muted">Mazo real incluido: {{ promptCounts?.questions }} preguntas, {{ promptCounts?.answers }} respuestas.</p>
+              <textarea class="input prompt-box" rows="16" readonly :value="prompt" />
+            </div>
+          </section>
 
-        <h3>Unidades editoriales (pregunta + respuestas)</h3>
-        <p class="muted">Genera un prompt de unidad (<code>studio-proposals/2</code>): la IA devuelve cada pregunta con sus 5–10 respuestas propias. Se importa igual en Propuestas.</p>
-        <div class="form-grid">
-          <label>Modo
-            <select v-model="assistUnit.mode">
-              <option value="familiar">Familiar</option>
-              <option value="adult">Adult</option>
-              <option value="chaos">Chaos</option>
-            </select>
-          </label>
-          <label>Tema <input v-model="assistUnit.topic" class="input" maxlength="120" placeholder="Opcional" /></label>
-          <label>Tono <input v-model="assistUnit.tone" class="input" maxlength="200" placeholder="Ej: cotidiano" /></label>
-          <label>N.º respuestas <input v-model.number="assistUnit.answerCount" class="input" type="number" min="5" max="10" /></label>
-        </div>
-        <label>Borrador de pregunta (opcional) <input v-model="assistUnit.questionDraft" class="input" maxlength="280" placeholder="Sin marcador ____" /></label>
-        <label>Contexto <textarea v-model="assistUnit.context" class="input" rows="2" maxlength="500" /></label>
-        <label>Preferencias <textarea v-model="assistUnit.preferences" class="input" rows="2" maxlength="500" /></label>
-        <label class="check"><input v-model="assistUnit.allowFreeText" type="checkbox" /> Admite respuesta libre</label>
-        <div class="row">
-          <button class="btn btn-primary btn-sm" :disabled="assistingUnit" @click="buildAssistUnitPrompt">{{ assistingUnit ? 'Generando…' : 'Construir prompt de unidad' }}</button>
-          <button v-if="assistUnitPrompt" class="btn btn-secondary btn-sm" @click="copyAssistUnitPrompt">Copiar prompt</button>
-        </div>
-        <div v-if="assistUnitPrompt">
-          <textarea class="input prompt-box" rows="16" readonly :value="assistUnitPrompt" />
+          <section class="ws-card" aria-label="Unidades editoriales">
+            <div class="ws-card-head">
+              <h4>Unidades editoriales (pregunta + respuestas)</h4>
+              <p class="muted">Genera un prompt de unidad (<code>studio-proposals/2</code>): la IA devuelve cada pregunta con sus 5–10 respuestas propias. Se importa igual en Propuestas.</p>
+            </div>
+            <div class="form-grid">
+              <label>Modo
+                <select v-model="assistUnit.mode">
+                  <option value="familiar">Familiar</option>
+                  <option value="adult">Adult</option>
+                  <option value="chaos">Chaos</option>
+                </select>
+              </label>
+              <label>Tema <input v-model="assistUnit.topic" class="input" maxlength="120" placeholder="Opcional" /></label>
+              <label>Tono <input v-model="assistUnit.tone" class="input" maxlength="200" placeholder="Ej: cotidiano" /></label>
+              <label>N.º respuestas <input v-model.number="assistUnit.answerCount" class="input" type="number" min="5" max="10" /></label>
+            </div>
+            <label>Borrador de pregunta (opcional) <input v-model="assistUnit.questionDraft" class="input" maxlength="280" placeholder="Sin marcador ____" /></label>
+            <label>Contexto <textarea v-model="assistUnit.context" class="input" rows="2" maxlength="500" /></label>
+            <label>Preferencias <textarea v-model="assistUnit.preferences" class="input" rows="2" maxlength="500" /></label>
+            <label class="check"><input v-model="assistUnit.allowFreeText" type="checkbox" /> Admite respuesta libre</label>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" :disabled="assistingUnit" @click="buildAssistUnitPrompt">{{ assistingUnit ? 'Generando…' : 'Construir prompt de unidad' }}</button>
+              <button v-if="assistUnitPrompt" class="btn btn-secondary btn-sm" @click="copyAssistUnitPrompt">Copiar prompt</button>
+            </div>
+            <div v-if="assistUnitPrompt">
+              <textarea class="input prompt-box" rows="16" readonly :value="assistUnitPrompt" />
+            </div>
+          </section>
         </div>
       </section>
 
       <!-- PROPUESTAS -->
       <section v-if="tab === 'propuestas'" class="dashsec">
-        <label>JSON de la IA <textarea v-model="importText" class="input prompt-box" rows="6" placeholder='{"version":"studio-proposals/2",...}' /></label>
-        <div class="row">
-          <button class="btn btn-primary btn-sm" :disabled="!importText.trim() || busyId === 'import'" @click="importProposal">{{ busyId === 'import' ? 'Importando…' : 'Importar y validar' }}</button>
-          <button class="btn btn-secondary btn-sm" @click="loadProposals">Recargar</button>
-        </div>
-        <ul class="card-list">
-          <li v-for="p in proposals" :key="p.id" class="card-row">
-            <div class="card-main">
-              <p class="card-text">{{ p.title || '(sin título)' }}</p>
-              <p class="card-meta"><code>{{ p.id.slice(0, 8) }}</code> · {{ p.mode }} · {{ p.status }} · {{ p.item_count }} ítems ({{ p.pending_count }} pendientes)</p>
+        <section class="ws-card" aria-label="Importar propuesta">
+          <div class="ws-card-head">
+            <h4>Importar propuesta de la IA</h4>
+            <p class="muted">Pega el JSON validado. Nada se aprueba ni publica solo: cada ítem pasa por revisión manual.</p>
+          </div>
+          <label>JSON de la IA <textarea v-model="importText" class="input prompt-box" rows="6" placeholder='{"version":"studio-proposals/2",...}' /></label>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" :disabled="!importText.trim() || busyId === 'import'" @click="importProposal">{{ busyId === 'import' ? 'Importando…' : 'Importar y validar' }}</button>
+            <button class="btn btn-secondary btn-sm" @click="loadProposals">Recargar</button>
+          </div>
+        </section>
+        <div class="workspace-grid proposals-grid">
+          <section class="ws-card" aria-label="Propuestas importadas">
+            <div class="ws-card-head">
+              <h4>Propuestas importadas</h4>
+              <p class="muted">{{ proposals.length }} propuestas en el flujo editorial.</p>
             </div>
-            <div class="card-actions"><button class="btn-mini accent" @click="openProp(p.id)">Abrir</button><ConfirmButton :disabled="!!busyId" action-label="Eliminar propuesta" @confirm="deleteProposal(p.id)" /></div>
-          </li>
-        </ul>
-        <div v-if="openProposal" class="card-form">
-          <h4>Propuesta <code>{{ (openProposal.proposal.id as string).slice(0, 8) }}</code> ({{ openProposal.proposal.status }}) <button class="btn-mini" @click="openProposal = null">cerrar</button>
-            <ConfirmButton :disabled="!!busyId" action-label="Eliminar propuesta" @confirm="deleteProposal(openProposal.proposal.id as string)" /></h4>
-          <ul class="card-list">
-            <li v-for="it in openProposal.items" :key="it.id as string" class="card-row">
-              <div class="card-main">
-                <p class="card-text">{{ it.text }}</p>
-                <p class="card-meta">{{ it.kind }}<span v-if="it.kind === 'question'"> · {{ it.response_format }}</span> · {{ it.category }} · <strong>{{ it.status }}</strong><span v-if="it.card_id"> → <code>{{ it.card_id }}</code></span><span v-if="it.allow_free_text !== null && it.allow_free_text !== undefined"> · libre: {{ it.allow_free_text ? 'sí' : 'no' }}</span></p>
-                <p v-if="it.note" class="muted">Nota IA: {{ it.note }}</p>
-                <ul v-if="proposalAnswers(it).length" class="muted" style="margin: 4px 0 0 16px; padding: 0;">
-                  <li v-for="(a, i) in proposalAnswers(it)" :key="i">“{{ a.text }}”<span v-if="a.category"> ({{ a.category }})</span></li>
-                </ul>
+            <ul v-if="proposals.length" class="card-list">
+              <li v-for="p in proposals" :key="p.id" class="card-row">
+                <div class="card-main">
+                  <p class="card-text">{{ p.title || '(sin título)' }}</p>
+                  <p class="card-meta"><code>{{ p.id.slice(0, 8) }}</code> · {{ p.mode }} · {{ p.status }} · {{ p.item_count }} ítems ({{ p.pending_count }} pendientes)</p>
+                </div>
+                <div class="card-actions"><button class="btn-mini accent" @click="openProp(p.id)">Abrir</button><ConfirmButton :disabled="!!busyId" action-label="Eliminar propuesta" @confirm="deleteProposal(p.id)" /></div>
+              </li>
+            </ul>
+            <p v-else class="empty-inline">Sin propuestas todavía. Importa un JSON para empezar.</p>
+          </section>
+          <section class="ws-card" aria-label="Detalle de propuesta">
+            <template v-if="openProposal">
+              <div class="ws-card-head">
+                <h4>Propuesta <code>{{ (openProposal.proposal.id as string).slice(0, 8) }}</code> ({{ openProposal.proposal.status }}) <button class="btn-mini" @click="openProposal = null">cerrar</button></h4>
+                <div class="row"><ConfirmButton :disabled="!!busyId" action-label="Eliminar propuesta" @confirm="deleteProposal(openProposal.proposal.id as string)" /></div>
               </div>
-              <div class="card-actions">
-                <button v-if="it.status === 'pending' || it.status === 'edited'" class="btn-mini accent" :disabled="busyId === 'approve-' + (it.id as string)" @click="approveItem(it.id as string)">Aprobar</button>
-                <ConfirmButton v-if="it.status === 'pending' || it.status === 'edited'" :disabled="!!busyId" label="Rechazar" confirm-label="Confirmar rechazo" action-label="Rechazar ítem" @confirm="rejectItem(it.id as string)" />
-              </div>
-            </li>
-          </ul>
+              <ul class="card-list">
+                <li v-for="it in openProposal.items" :key="it.id as string" class="card-row">
+                  <div class="card-main">
+                    <p class="card-text">{{ it.text }}</p>
+                    <p class="card-meta">{{ it.kind }}<span v-if="it.kind === 'question'"> · {{ it.response_format }}</span> · {{ it.category }} · <strong>{{ it.status }}</strong><span v-if="it.card_id"> → <code>{{ it.card_id }}</code></span><span v-if="it.allow_free_text !== null && it.allow_free_text !== undefined"> · libre: {{ it.allow_free_text ? 'sí' : 'no' }}</span></p>
+                    <p v-if="it.note" class="muted">Nota IA: {{ it.note }}</p>
+                    <ul v-if="proposalAnswers(it).length" class="muted" style="margin: 4px 0 0 16px; padding: 0;">
+                      <li v-for="(a, i) in proposalAnswers(it)" :key="i">“{{ a.text }}”<span v-if="a.category"> ({{ a.category }})</span></li>
+                    </ul>
+                  </div>
+                  <div class="card-actions">
+                    <button v-if="it.status === 'pending' || it.status === 'edited'" class="btn-mini accent" :disabled="busyId === 'approve-' + (it.id as string)" @click="approveItem(it.id as string)">Aprobar</button>
+                    <ConfirmButton v-if="it.status === 'pending' || it.status === 'edited'" :disabled="!!busyId" label="Rechazar" confirm-label="Confirmar rechazo" action-label="Rechazar ítem" @confirm="rejectItem(it.id as string)" />
+                  </div>
+                </li>
+              </ul>
+            </template>
+            <div v-else class="ws-placeholder"><p class="muted">Abre una propuesta de la izquierda para revisar y decidir sus ítems.</p></div>
+          </section>
         </div>
       </section>
 
@@ -1452,7 +1489,7 @@ onMounted(() => {
         <div class="tabs">
           <button v-for="p in RATING_PRESETS" :key="p.id" :class="{ active: rPreset === p.id }" @click="rPreset = p.id; applyRatingFilters()">{{ p.label }}</button>
         </div>
-        <div class="filters">
+        <div class="filters toolbar" role="search">
           <label>Modo
             <select v-model="rMode" @change="applyRatingFilters()">
               <option value="">Todos</option>
@@ -1507,91 +1544,211 @@ onMounted(() => {
       </section>
 
       <!-- ACTIVIDAD -->
-      <section v-if="tab === 'metrics'" class="dashsec" aria-label="Actividad del juego">
-        <div class="row">
+      <section v-if="tab === 'metrics'" class="dashsec metrics-sec" aria-label="Actividad del juego">
+        <div class="metrics-toolbar">
           <div class="tabs" role="group" aria-label="Periodo">
             <button v-for="p in (['7d', '30d', '90d', 'all'] as const)" :key="p" :class="{ active: mPeriod === p }" @click="changeMetricsPeriod(p)">{{ p === 'all' ? 'Todo' : p === '7d' ? '7 días' : p === '30d' ? '30 días' : '90 días' }}</button>
           </div>
-          <button class="btn btn-secondary btn-sm" :disabled="mLoading" @click="loadMetrics">Recargar</button>
+          <div class="metrics-toolbar-side">
+            <span v-if="mData && !mLoading" class="range-chip" title="Ventana temporal analizada">{{ mRangeText }}</span>
+            <button class="btn btn-secondary btn-sm" :disabled="mLoading" @click="loadMetrics">Recargar</button>
+          </div>
         </div>
         <p v-if="mLoading" class="muted" role="status">Cargando actividad…</p>
         <template v-else-if="mData">
-          <div class="kpis" role="group" aria-label="Indicadores">
-            <div class="kpi">
-              <span class="kpi-n">{{ mData.rooms.created }}</span>
-              <span class="kpi-l">Salas creadas <template v-if="mData.rooms.createdPrev !== null">({{ deltaLabel(mData.rooms.created, mData.rooms.createdPrev) }})</template></span>
-            </div>
-            <div class="kpi ok">
-              <span class="kpi-n">{{ mData.matches.completed }}</span>
-              <span class="kpi-l">Completadas <template v-if="mData.matches.completedPrev !== null">({{ deltaLabel(mData.matches.completed, mData.matches.completedPrev) }})</template></span>
-            </div>
-            <div class="kpi warn">
-              <span class="kpi-n">{{ mData.matches.abandoned }}</span>
-              <span class="kpi-l">Abandonadas</span>
-            </div>
-            <div class="kpi">
-              <span class="kpi-n">{{ mData.matches.inProgress }}</span>
-              <span class="kpi-l">En curso</span>
-            </div>
+          <div class="metrics-kpis" role="group" aria-label="Indicadores">
+            <article class="m-kpi">
+              <div class="m-kpi-top"><span class="m-kicker">Salas creadas</span><span class="m-chip period">Periodo</span></div>
+              <strong class="m-kpi-value">{{ mData.rooms.created }}</strong>
+              <span class="m-kpi-sub">Cohorte del periodo<template v-if="mData.rooms.createdPrev !== null"> · {{ deltaLabel(mData.rooms.created, mData.rooms.createdPrev) }} vs anterior</template></span>
+            </article>
+            <article class="m-kpi">
+              <div class="m-kpi-top"><span class="m-kicker">Partidas iniciadas</span><span class="m-chip stock">Histórico</span></div>
+              <strong class="m-kpi-value">{{ mData.matches.startedTotal }}</strong>
+              <span class="m-kpi-sub">Acumulado · sin fecha de inicio por partida</span>
+            </article>
+            <article class="m-kpi">
+              <div class="m-kpi-top"><span class="m-kicker">Partidas completadas</span><span class="m-chip period">Periodo</span></div>
+              <strong class="m-kpi-value">{{ mData.matches.completedInPeriod }}</strong>
+              <span class="m-kpi-sub">Cierres verificables (completedAt)<template v-if="mData.matches.completedInPeriodPrev !== null"> · {{ deltaLabel(mData.matches.completedInPeriod, mData.matches.completedInPeriodPrev) }} vs anterior</template> · {{ mData.matches.completedTotal }} históricos<template v-if="mData.matches.completedUndated > 0"> · {{ mData.matches.completedUndated }} sin fecha</template></span>
+            </article>
+            <article class="m-kpi">
+              <div class="m-kpi-top"><span class="m-kicker">Partidas abandonadas</span><span class="m-chip stock">Ahora</span></div>
+              <strong class="m-kpi-value">{{ mData.matches.abandoned }}</strong>
+              <span class="m-kpi-sub">Iniciadas que no se completaron ni siguen en curso</span>
+            </article>
+            <article class="m-kpi">
+              <div class="m-kpi-top"><span class="m-kicker">Salas expiradas</span><span class="m-chip stock">Ahora</span></div>
+              <strong class="m-kpi-value">{{ mData.rooms.expired }}</strong>
+              <span class="m-kpi-sub">{{ mData.rooms.expiredWithAttempt }} con intento · {{ mData.rooms.expiredNeverStarted }} sin partida</span>
+            </article>
+            <article class="m-kpi">
+              <div class="m-kpi-top"><span class="m-kicker">Partidas en curso</span><span class="m-chip stock">Ahora</span></div>
+              <strong class="m-kpi-value">{{ mData.matches.inProgress }}</strong>
+              <span class="m-kpi-sub">Partida activa con la sala en curso</span>
+            </article>
           </div>
 
-          <div class="detail-grid">
-            <div class="detail-main">
-              <section class="detail-section" aria-label="Embudo">
-                <h4>Embudo: salas → partidas</h4>
-                <div class="funnel">
-                  <div class="funnel-row"><span>Salas</span><div class="funnel-bar"><i :style="{ width: funnelPct(mData.rooms.created, mFunnelMax) + '%' }"></i></div><strong>{{ mData.rooms.created }}</strong></div>
-                  <div class="funnel-row"><span>Iniciadas</span><div class="funnel-bar"><i :style="{ width: funnelPct(mData.rooms.started, mFunnelMax) + '%' }"></i></div><strong>{{ mData.rooms.started }}</strong></div>
-                  <div class="funnel-row"><span>Completadas</span><div class="funnel-bar done"><i :style="{ width: funnelPct(mData.matches.completed, mFunnelMax) + '%' }"></i></div><strong>{{ mData.matches.completed }}</strong></div>
+          <div class="metrics-grid">
+            <section class="m-card m-funnel" aria-label="Embudo de salas">
+              <header class="m-card-head">
+                <div><p class="m-eyebrow">Cohorte del periodo</p><h4>Embudo de salas</h4></div>
+                <span class="m-chip">Población: {{ mData.rooms.created }} salas</span>
+              </header>
+              <p class="muted m-help">Porcentajes calculados sobre las <strong>{{ mData.rooms.created }}</strong> salas creadas en el periodo. El estado de cada sala es el acumulado hasta ahora.</p>
+              <div class="funnel">
+                <div class="funnel-row">
+                  <div class="funnel-label"><span>Salas creadas</span><small>100% · base</small></div>
+                  <div class="funnel-bar"><i :style="{ width: sharePct(mData.rooms.created, mData.rooms.created) + '%' }"></i></div>
+                  <strong>{{ mData.rooms.created }}</strong>
                 </div>
-                <p class="muted">Finalización global: {{ formatPct(mData.completionRate) }} · Cohorte del periodo: {{ formatPct(mData.cohortCompletionRate) }}</p>
-              </section>
+                <div class="funnel-row">
+                  <div class="funnel-label"><span>Con partida iniciada</span><small>{{ formatPct(mData.rates.roomToStarted) }} de las salas</small></div>
+                  <div class="funnel-bar"><i :style="{ width: sharePct(mData.rooms.started, mData.rooms.created) + '%' }"></i></div>
+                  <strong>{{ mData.rooms.started }}</strong>
+                </div>
+                <div class="funnel-row">
+                  <div class="funnel-label"><span>Con partida completada</span><small>{{ formatPct(mData.rates.roomToCompleted) }} de las salas</small></div>
+                  <div class="funnel-bar done"><i :style="{ width: sharePct(mData.rooms.completed, mData.rooms.created) + '%' }"></i></div>
+                  <strong>{{ mData.rooms.completed }}</strong>
+                </div>
+              </div>
+              <div class="rate-grid">
+                <div class="rate-box"><span>Salas → inicio</span><strong>{{ formatPct(mData.rates.roomToStarted) }}</strong><small>{{ mData.rooms.started }} / {{ mData.rooms.created }} salas</small></div>
+                <div class="rate-box"><span>Salas → completada</span><strong>{{ formatPct(mData.rates.roomToCompleted) }}</strong><small>{{ mData.rooms.completed }} / {{ mData.rooms.created }} salas</small></div>
+                <div class="rate-box"><span>Partidas → completada</span><strong>{{ formatPct(mData.rates.matchCompletion) }}</strong><small>{{ mData.matches.completedTotal }} / {{ mData.matches.startedTotal }} partidas (histórico)</small></div>
+              </div>
+            </section>
 
-              <section class="detail-section" aria-label="Evolución">
-                <h4>Evolución diaria</h4>
-                <div v-if="mData.evolution.length" class="evo" role="img" aria-label="Salas y partidas por día">
-                  <div v-for="d in mData.evolution" :key="d.day" class="evo-day" :title="`${d.day}: ${d.rooms} salas, ${d.completed} completadas`">
-                    <div class="evo-bars">
-                      <i class="evo-b rooms" :style="{ height: barHeight(d.rooms, mMaxDay) + '%' }"></i>
-                      <i class="evo-b done" :style="{ height: barHeight(d.completed, mMaxDay) + '%' }"></i>
-                    </div>
-                    <span class="evo-d">{{ shortDayLabel(d.day) }}</span>
+            <section class="m-card m-pace" aria-label="Ritmo de juego">
+              <header class="m-card-head">
+                <div><p class="m-eyebrow">Actividad en el periodo</p><h4>Ritmo de juego</h4></div>
+                <span class="m-chip">Población: {{ mData.stats.matches }} partidas</span>
+              </header>
+              <p class="muted m-help">Partidas con actividad en el periodo ({{ mData.stats.matches }}). Medias y distribución usan exactamente esta población.</p>
+              <div class="stat-grid">
+                <div><span>Rondas por partida</span><strong>{{ formatAvg(mData.avgRoundsPlayed) }}</strong></div>
+                <div><span>Jugadores por partida</span><strong>{{ formatAvg(mData.avgPlayers) }}</strong></div>
+                <div><span>Respuestas enviadas</span><strong>{{ mData.answersSubmitted }}</strong></div>
+                <div><span>Votos emitidos</span><strong>{{ mData.votesCast }}</strong></div>
+              </div>
+              <div class="dist-block">
+                <div class="dist-head"><h5>Rondas configuradas por partida</h5><span>{{ mDistTotal }} partidas</span></div>
+                <div v-if="mData.roundsConfigDist.length" class="dist-list">
+                  <div v-for="r in mData.roundsConfigDist" :key="r.rounds" class="dist-row">
+                    <span>{{ r.rounds === 0 ? 'Sin configurar' : r.rounds === 1 ? '1 ronda' : `${r.rounds} rondas` }}</span>
+                    <div class="dist-bar"><i :style="{ width: sharePct(r.count, mData.stats.matches) + '%' }"></i></div>
+                    <strong>{{ r.count }}</strong>
                   </div>
                 </div>
-                <p v-else class="muted">Sin actividad en el periodo.</p>
-                <p class="muted"><span class="legend rooms">■</span> salas · <span class="legend done">■</span> completadas</p>
-              </section>
+                <p v-else class="muted">Sin partidas con actividad en el periodo.</p>
+                <p v-if="mData.stats.matches > 0" class="m-sum">Suma de la distribución: {{ mDistTotal }} / {{ mData.stats.matches }} partidas</p>
+              </div>
+            </section>
 
-              <section v-if="mData.topQuestions.length" class="detail-section" aria-label="Preguntas más servidas">
-                <h4>Más servidas en rondas</h4>
-                <ul class="card-list">
-                  <li v-for="q in mData.topQuestions" :key="q.id" class="card-row topline">
-                    <div class="card-main">
-                      <p class="card-text ans-text">{{ q.text }}</p>
-                      <p class="card-meta"><code>{{ q.id }}</code> · servida {{ q.times }} {{ q.times === 1 ? 'vez' : 'veces' }}</p>
+            <section class="m-card m-evo" aria-label="Evolución diaria">
+              <header class="m-card-head">
+                <div><p class="m-eyebrow">Serie del periodo</p><h4>Evolución diaria</h4></div>
+                <span class="m-chip period">Periodo</span>
+              </header>
+              <p class="muted m-help">Salas creadas y finalizaciones verificables (completedAt) por día (UTC). La fecha de archivo no se cuenta como cierre.</p>
+              <p v-if="mData.period === 'all'" class="m-footnote">En «Todo», la gráfica de evolución diaria muestra como máximo los últimos 120 días disponibles del histórico. Los KPIs y sus totales no cambian: siguen incluyendo todo el histórico.</p>
+              <div v-if="mData.evolution.length" class="evo" :class="{ dense: mData.evolution.length > 14, 'very-dense': mData.evolution.length > 45 }" role="img" aria-label="Salas creadas y finalizaciones verificables por día">
+                <div v-for="(d, i) in mData.evolution" :key="d.day" class="evo-day" :title="`${d.day}: ${d.rooms} salas, ${d.completed} finalizaciones verificables`">
+                  <div class="evo-bars">
+                    <i class="evo-b rooms" :style="{ height: barHeight(d.rooms, mMaxDay) + '%' }"></i>
+                    <i class="evo-b done" :style="{ height: barHeight(d.completed, mMaxDay) + '%' }"></i>
+                  </div>
+                  <span class="evo-d" :class="{ blank: i % mLabelEvery !== 0 && i !== mData.evolution.length - 1 }">{{ i % mLabelEvery === 0 || i === mData.evolution.length - 1 ? shortDayLabel(d.day) : '' }}</span>
+                </div>
+              </div>
+              <p v-else class="muted">Sin actividad en el periodo.</p>
+              <p class="legend-row"><span><i class="dot rooms"></i>Salas creadas</span><span><i class="dot done"></i>Finalizaciones verificables (completedAt)</span></p>
+              <p v-if="mData.matches.archivedUndatedInPeriod > 0" class="m-footnote">Además, {{ mData.matches.archivedUndatedInPeriod }} {{ mData.matches.archivedUndatedInPeriod === 1 ? 'partida archivada en el periodo solo tiene fecha de archivo (finishedAt), no de finalización; no se cuenta' : 'partidas archivadas en el periodo solo tienen fecha de archivo (finishedAt), no de finalización; no se cuentan' }} como cierres.</p>
+            </section>
+
+            <section class="m-card m-states" aria-label="Estados actuales">
+              <header class="m-card-head">
+                <div><p class="m-eyebrow">Stock actual</p><h4>Estados ahora</h4></div>
+                <span class="m-chip stock">No depende del periodo</span>
+              </header>
+              <p class="muted m-help">Estado de partidas y salas en el momento de la consulta.</p>
+              <div class="state-list">
+                <div class="state-row"><span>Partidas en curso</span><strong>{{ mData.matches.inProgress }}</strong></div>
+                <div class="state-row warn"><span>Partidas abandonadas</span><strong>{{ mData.matches.abandoned }}</strong></div>
+                <div class="state-row"><span>Salas expiradas</span><strong>{{ mData.rooms.expired }}</strong></div>
+              </div>
+              <div class="state-break">
+                <p><strong>Salas expiradas por desenlace</strong></p>
+                <ul>
+                  <li>{{ mData.rooms.expiredNeverStarted }} sin partida iniciada</li>
+                  <li>{{ mData.rooms.expiredCompleted }} con partida completada</li>
+                  <li>{{ mData.rooms.expiredAbandoned }} con partida abandonada</li>
+                </ul>
+              </div>
+              <p class="m-footnote">Abandonadas y expiradas no son excluyentes: una sala expirada puede tener una partida completada o abandonada. El desglose suma {{ mData.rooms.expired }} salas.</p>
+            </section>
+
+            <section class="m-card m-rank" aria-label="Ranking de preguntas">
+              <header class="m-card-head">
+                <div><p class="m-eyebrow">Snapshots de ronda</p><h4>Ranking de preguntas</h4></div>
+                <span class="m-chip">Población: {{ mData.stats.matches }} partidas</span>
+              </header>
+              <p class="muted m-help">Apariciones de cada pregunta en rondas de las partidas con actividad en el periodo. Se separan preguntas completas, plantillas legadas con hueco ____ y contenido a revisar.</p>
+              <div class="rank-group">
+                <div class="rank-group-head"><h5>Preguntas completas</h5><span>{{ mData.topQuestions.length }} en el top</span></div>
+                <ul v-if="mData.topQuestions.length" class="rank-list">
+                  <li v-for="(q, i) in mData.topQuestions" :key="q.id + '-' + i" class="rank-row">
+                    <span class="rank-pos">{{ i + 1 }}</span>
+                    <div class="rank-main">
+                      <p class="card-text">{{ q.text }}</p>
+                      <p class="card-meta"><code>{{ q.id }}</code><span v-if="q.responseFormat"> · {{ q.responseFormat }}</span> · servida {{ q.times }} {{ q.times === 1 ? 'vez' : 'veces' }}</p>
                     </div>
+                    <strong class="rank-count">{{ q.times }}×</strong>
                   </li>
                 </ul>
-              </section>
-            </div>
-            <aside class="detail-side">
-              <section class="detail-section" aria-label="Promedios">
-                <h4>Ritmo de juego</h4>
-                <p class="muted">Rondas por partida <strong>{{ formatAvg(mData.avgRoundsPlayed) }}</strong></p>
-                <p class="muted">Jugadores por partida <strong>{{ formatAvg(mData.avgPlayers) }}</strong></p>
-                <p class="muted">Respuestas enviadas <strong>{{ mData.answersSubmitted }}</strong></p>
-                <p class="muted">Votos emitidos <strong>{{ mData.votesCast }}</strong></p>
-                <h4>Rondas por partida</h4>
-                <p v-for="r in mData.roundsConfigDist" :key="r.rounds" class="muted">{{ r.rounds === 1 ? '1 ronda' : `${r.rounds} rondas` }} × {{ r.count }} {{ r.count === 1 ? 'partida' : 'partidas' }}</p>
-                <p v-if="!mData.roundsConfigDist.length" class="muted">Sin datos.</p>
-              </section>
-              <section class="detail-section" aria-label="Estados">
-                <h4>Estados</h4>
-                <p class="muted">Expiradas <strong>{{ mData.matches.expired }}</strong> ({{ mData.matches.expiredWithAttempt }} con intento)</p>
-                <p class="muted">En revisión editorial: usa la pestaña Preguntas.</p>
-                <p v-for="note in mData.notes" :key="note" class="muted">Nota: {{ note }}.</p>
-              </section>
-            </aside>
+                <p v-else class="empty-inline">Sin preguntas completas en el periodo.</p>
+              </div>
+              <div class="rank-subs">
+                <div class="rank-group templates">
+                  <div class="rank-group-head"><h5>Plantillas legadas válidas</h5><span>{{ mData.templateQuestions.length }}</span></div>
+                  <p class="muted small">Formato cartas/híbrido con un único hueco ____. Son válidas, no incompletas; se listan aparte para no mezclarlas con el ranking principal.</p>
+                  <ul v-if="mData.templateQuestions.length" class="rank-list compact">
+                    <li v-for="(q, i) in mData.templateQuestions" :key="'t-' + q.id + '-' + i" class="rank-row">
+                      <div class="rank-main">
+                        <p class="card-text">{{ q.text }}</p>
+                        <p class="card-meta"><code>{{ q.id }}</code><span v-if="q.responseFormat"> · {{ q.responseFormat }}</span> · servida {{ q.times }} {{ q.times === 1 ? 'vez' : 'veces' }}</p>
+                      </div>
+                      <strong class="rank-count">{{ q.times }}×</strong>
+                    </li>
+                  </ul>
+                  <p v-else class="empty-inline">Sin plantillas legadas en el periodo.</p>
+                </div>
+                <div class="rank-group incomplete">
+                  <div class="rank-group-head"><h5>Revisar: incompletas</h5><span>{{ mData.incompleteQuestions.length }}</span></div>
+                  <p class="muted small">Texto vacío o hueco con formato no válido (por ejemplo, free_text o una marca distinta de ____). Se muestran para revisión editorial; no se borran ni se ocultan.</p>
+                  <ul v-if="mData.incompleteQuestions.length" class="rank-list compact">
+                    <li v-for="(q, i) in mData.incompleteQuestions" :key="'x-' + q.id + '-' + i" class="rank-row">
+                      <div class="rank-main">
+                        <p class="card-text">{{ q.text }}</p>
+                        <p class="card-meta"><code>{{ q.id }}</code><span v-if="q.responseFormat"> · {{ q.responseFormat }}</span> · servida {{ q.times }} {{ q.times === 1 ? 'vez' : 'veces' }}</p>
+                      </div>
+                      <strong class="rank-count">{{ q.times }}×</strong>
+                    </li>
+                  </ul>
+                  <p v-else class="empty-inline">Sin contenido incompleto detectado en el periodo.</p>
+                </div>
+              </div>
+            </section>
+
+            <section class="m-card m-notes" aria-label="Definiciones y limitaciones">
+              <details open>
+                <summary>Definiciones y limitaciones de los datos</summary>
+                <ul class="notes-list">
+                  <li v-for="note in mData.notes" :key="note">{{ note }}</li>
+                </ul>
+              </details>
+            </section>
           </div>
         </template>
         <p v-else class="muted">Sin datos todavía.</p>
@@ -1599,68 +1756,80 @@ onMounted(() => {
 
       <section v-if="tab === 'users'" class="dashsec" aria-label="Gestión de administradores">
         <template v-if="isOwner">
-        <p class="muted">Cada colaborador entra con su propio usuario y contraseña. Nunca compartas tu cuenta.</p>
-        <div class="row">
-          <button class="btn btn-primary btn-sm" @click="showNewAdmin = !showNewAdmin">{{ showNewAdmin ? 'Ocultar formulario' : '+ Invitar administrador' }}</button>
-          <button class="btn btn-secondary btn-sm" :disabled="loadingUsers" @click="loadUsers">Recargar</button>
-        </div>
-        <div v-if="showNewAdmin" class="card-form">
-          <h4>Nuevo administrador (alta segura)</h4>
-          <div class="form-grid">
-            <label>Usuario <input v-model="newAdmin.username" class="input" maxlength="64" placeholder="Ej: maria.edita" autocomplete="off" /></label>
-            <label>Rol
-              <select v-model="newAdmin.role">
-                <option value="editor">Editor (recomendado)</option>
-                <option value="owner">Propietario</option>
-              </select>
-            </label>
+          <div class="workspace-grid team-grid">
+            <section class="ws-card" aria-label="Administradores">
+              <div class="ws-card-head">
+                <h4>Administradores</h4>
+                <p class="muted">Cada colaborador entra con su propio usuario y contraseña. Nunca compartas tu cuenta.</p>
+              </div>
+              <div class="row">
+                <button class="btn btn-primary btn-sm" @click="showNewAdmin = !showNewAdmin">{{ showNewAdmin ? 'Ocultar formulario' : '+ Invitar administrador' }}</button>
+                <button class="btn btn-secondary btn-sm" :disabled="loadingUsers" @click="loadUsers">Recargar</button>
+              </div>
+              <div v-if="showNewAdmin" class="card-form">
+                <h4>Nuevo administrador (alta segura)</h4>
+                <div class="form-grid">
+                  <label>Usuario <input v-model="newAdmin.username" class="input" maxlength="64" placeholder="Ej: maria.edita" autocomplete="off" /></label>
+                  <label>Rol
+                    <select v-model="newAdmin.role">
+                      <option value="editor">Editor (recomendado)</option>
+                      <option value="owner">Propietario</option>
+                    </select>
+                  </label>
+                </div>
+                <label>Contraseña temporal (mín. 12 caracteres; compártela por un canal seguro)
+                  <input v-model="newAdmin.password" class="input" type="text" maxlength="256" placeholder="Se pide cambio al entrar" autocomplete="off" />
+                </label>
+                <div class="row">
+                  <button class="btn btn-secondary btn-sm" @click="suggestPassword">Generar contraseña</button>
+                  <button class="btn btn-primary btn-sm" :disabled="!newAdmin.username.trim() || newAdmin.password.length < 12 || busyId === 'new-admin'" @click="createAdminUser">{{ busyId === 'new-admin' ? 'Creando…' : 'Crear acceso' }}</button>
+                </div>
+                <p class="muted">El nuevo administrador debe cambiar su contraseña en «Mi cuenta» al entrar.</p>
+              </div>
+              <p v-if="loadingUsers" class="muted" role="status">Cargando administradores…</p>
+              <ul v-else class="card-list">
+                <li v-for="u in users" :key="u.id" class="card-row">
+                  <div class="card-main">
+                    <p class="card-text">{{ u.username }} <span v-if="u.id === adminUser?.id" class="muted">(tú)</span></p>
+                    <p class="badges">
+                      <span class="badge" :class="u.role === 'owner' ? 'unit' : 'mode'">{{ u.role === 'owner' ? 'propietario' : 'editor' }}</span>
+                      <span v-if="u.disabledAt" class="badge status" data-s="rejected">acceso revocado</span>
+                      <span v-else class="badge status" data-s="published">activo</span>
+                      <span class="badge cat">último acceso: {{ u.lastLoginAt ?? 'nunca' }}</span>
+                    </p>
+                  </div>
+                  <div class="card-actions">
+                    <button v-if="u.role !== 'owner'" class="btn-mini" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserRole(u.id, 'owner')">Hacer propietario</button>
+                    <button v-if="u.role !== 'editor'" class="btn-mini" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserRole(u.id, 'editor')">Pasar a editor</button>
+                    <button v-if="!u.disabledAt" class="btn-mini danger" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserDisabled(u.id, true)">Revocar acceso</button>
+                    <button v-else class="btn-mini accent" :disabled="!!busyId" @click="setUserDisabled(u.id, false)">Rehabilitar</button>
+                    <button class="btn-mini" :disabled="!!busyId" @click="revokeSessions(u.id)">Cerrar sesiones</button>
+                  </div>
+                </li>
+              </ul>
+            </section>
+            <section class="ws-card" aria-label="Mi cuenta">
+              <div class="ws-card-head">
+                <h4>Mi cuenta</h4>
+                <p class="muted">Cambia tu contraseña de acceso al panel.</p>
+              </div>
+              <div class="form-grid">
+                <label>Actual <input v-model="pwForm.current" class="input" type="password" autocomplete="current-password" /></label>
+                <label>Nueva (mín. 12) <input v-model="pwForm.next" class="input" type="password" autocomplete="new-password" /></label>
+                <label>Confirmar <input v-model="pwForm.confirm" class="input" type="password" autocomplete="new-password" @keyup.enter="changeOwnPassword" /></label>
+              </div>
+              <div class="row">
+                <button class="btn btn-primary btn-sm" :disabled="!pwForm.current || pwForm.next.length < 12 || busyId === 'pw-change'" @click="changeOwnPassword">{{ busyId === 'pw-change' ? 'Guardando…' : 'Cambiar mi contraseña' }}</button>
+              </div>
+            </section>
           </div>
-          <label>Contraseña temporal (mín. 12 caracteres; compártela por un canal seguro)
-            <input v-model="newAdmin.password" class="input" type="text" maxlength="256" placeholder="Se pide cambio al entrar" autocomplete="off" />
-          </label>
-          <div class="row">
-            <button class="btn btn-secondary btn-sm" @click="suggestPassword">Generar contraseña</button>
-            <button class="btn btn-primary btn-sm" :disabled="!newAdmin.username.trim() || newAdmin.password.length < 12 || busyId === 'new-admin'" @click="createAdminUser">{{ busyId === 'new-admin' ? 'Creando…' : 'Crear acceso' }}</button>
-          </div>
-          <p class="muted">El nuevo administrador debe cambiar su contraseña en «Mi cuenta» al entrar.</p>
-        </div>
-        <p v-if="loadingUsers" class="muted" role="status">Cargando administradores…</p>
-        <ul v-else class="card-list">
-          <li v-for="u in users" :key="u.id" class="card-row">
-            <div class="card-main">
-              <p class="card-text">{{ u.username }} <span v-if="u.id === adminUser?.id" class="muted">(tú)</span></p>
-              <p class="badges">
-                <span class="badge" :class="u.role === 'owner' ? 'unit' : 'mode'">{{ u.role === 'owner' ? 'propietario' : 'editor' }}</span>
-                <span v-if="u.disabledAt" class="badge status" data-s="rejected">acceso revocado</span>
-                <span v-else class="badge status" data-s="published">activo</span>
-                <span class="badge cat">último acceso: {{ u.lastLoginAt ?? 'nunca' }}</span>
-              </p>
-            </div>
-            <div class="card-actions">
-              <button v-if="u.role !== 'owner'" class="btn-mini" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserRole(u.id, 'owner')">Hacer propietario</button>
-              <button v-if="u.role !== 'editor'" class="btn-mini" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserRole(u.id, 'editor')">Pasar a editor</button>
-              <button v-if="!u.disabledAt" class="btn-mini danger" :disabled="!!busyId || u.id === adminUser?.id" @click="setUserDisabled(u.id, true)">Revocar acceso</button>
-              <button v-else class="btn-mini accent" :disabled="!!busyId" @click="setUserDisabled(u.id, false)">Rehabilitar</button>
-              <button class="btn-mini" :disabled="!!busyId" @click="revokeSessions(u.id)">Cerrar sesiones</button>
-            </div>
-          </li>
-        </ul>
-        <div class="card-form">
-          <h4>Mi cuenta</h4>
-          <div class="form-grid">
-            <label>Actual <input v-model="pwForm.current" class="input" type="password" autocomplete="current-password" /></label>
-            <label>Nueva (mín. 12) <input v-model="pwForm.next" class="input" type="password" autocomplete="new-password" /></label>
-            <label>Confirmar <input v-model="pwForm.confirm" class="input" type="password" autocomplete="new-password" @keyup.enter="changeOwnPassword" /></label>
-          </div>
-          <div class="row">
-            <button class="btn btn-primary btn-sm" :disabled="!pwForm.current || pwForm.next.length < 12 || busyId === 'pw-change'" @click="changeOwnPassword">{{ busyId === 'pw-change' ? 'Guardando…' : 'Cambiar mi contraseña' }}</button>
-          </div>
-        </div>
         </template>
         <template v-else>
-          <p class="muted">Has entrado como <strong>{{ adminUser?.username }}</strong> (editor).</p>
-          <div class="card-form">
-            <h4>Cambiar mi contraseña</h4>
+          <section class="ws-card narrow-card" aria-label="Mi cuenta">
+            <div class="ws-card-head">
+              <h4>Mi cuenta</h4>
+              <p class="muted">Has entrado como <strong>{{ adminUser?.username }}</strong> (editor).</p>
+            </div>
             <div class="form-grid">
               <label>Actual <input v-model="pwForm.current" class="input" type="password" autocomplete="current-password" /></label>
               <label>Nueva (mín. 12) <input v-model="pwForm.next" class="input" type="password" autocomplete="new-password" /></label>
@@ -1669,7 +1838,7 @@ onMounted(() => {
             <div class="row">
               <button class="btn btn-primary btn-sm" :disabled="!pwForm.current || pwForm.next.length < 12 || busyId === 'pw-change'" @click="changeOwnPassword">{{ busyId === 'pw-change' ? 'Guardando…' : 'Cambiar mi contraseña' }}</button>
             </div>
-          </div>
+          </section>
         </template>
       </section>
         </div>
@@ -1691,7 +1860,7 @@ onMounted(() => {
   --violet: #7a5cff;
   --orange: #ffb020;
   --line: rgba(255, 255, 255, 0.1);
-  max-width: 1400px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 18px;
+  max-width: none; width: 100%; margin: 0; padding: 20px 24px 48px; display: grid; gap: 18px; min-width: 0;
   color: var(--ink);
 }
 .banner { display: flex; gap: 10px; align-items: center; justify-content: space-between; background: rgba(31, 27, 43, .9); border: 1px solid var(--line); padding: 12px 16px; border-radius: 14px; font-weight: 600; }
@@ -1700,8 +1869,8 @@ onMounted(() => {
 .link-btn { background: none; border: none; color: inherit; text-decoration: underline; cursor: pointer; font-size: inherit; padding: 2px 4px; }
 
 /* Cabecera del dashboard */
-.dash { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 20px; align-items: start; }
-.side { position: sticky; top: 16px; background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 22px; padding: 18px 14px; display: grid; gap: 16px; align-content: start; max-height: calc(100vh - 32px); overflow: auto; }
+.dash { display: grid; grid-template-columns: 244px minmax(0, 1fr); gap: 20px; align-items: start; min-width: 0; }
+.side { position: sticky; top: 76px; background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 22px; padding: 18px 14px; display: grid; gap: 16px; align-content: start; max-height: calc(100vh - 96px); overflow: auto; }
 .side-brand { display: flex; gap: 10px; align-items: center; padding: 0 6px; }
 .brand-mark { width: 36px; height: 36px; border-radius: 11px; background: var(--acid); color: #121018; display: grid; place-items: center; font-weight: 800; font-size: 22px; transform: rotate(-6deg); box-shadow: 4px 4px 0 rgba(255, 92, 168, .6); font-family: 'Bricolage Grotesque', sans-serif; flex-shrink: 0; }
 .eyebrow { color: var(--acid); font-weight: 700; text-transform: uppercase; letter-spacing: .14em; font-size: .68rem; margin: 0 0 2px; }
@@ -1723,6 +1892,15 @@ onMounted(() => {
 .pagehead .muted { margin-top: 6px; max-width: 640px; }
 .pagehead-side { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .dashsec { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.workspace-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 16px; align-items: start; min-width: 0; }
+.proposals-grid { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
+.team-grid { grid-template-columns: minmax(0, 1.3fr) minmax(0, .7fr); }
+.ws-card { background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 20px; padding: 18px; display: grid; gap: 14px; align-content: start; min-width: 0; }
+.ws-card-head { display: grid; gap: 4px; }
+.ws-card h4 { margin: 0; font-size: 1.05rem; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; letter-spacing: -.01em; }
+.ws-card-head .muted { margin: 0; }
+.ws-placeholder { border: 1px dashed var(--line); border-radius: 16px; padding: 20px; text-align: center; }
+.narrow-card { max-width: 780px; }
 
 /* KPIs editoriales */
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
@@ -1841,23 +2019,98 @@ select:focus, .input:focus { outline: none; border-color: var(--acid); box-shado
 textarea.input { resize: vertical; line-height: 1.5; }
 select:disabled, .input:disabled { opacity: .5; }
 
-/* Actividad: embudo y evolución */
-.funnel { display: grid; gap: 8px; }
-.funnel-row { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px; align-items: center; font-size: .85rem; }
-.funnel-row > span { color: var(--muted); font-weight: 700; }
-.funnel-row > strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.05rem; min-width: 2ch; text-align: right; }
-.funnel-bar { height: 12px; border-radius: 99px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+/* Actividad: métricas y visualizaciones */
+.metrics-toolbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.metrics-toolbar-side { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.range-chip { background: rgba(255, 255, 255, .04); border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; font-size: .78rem; color: var(--muted); font-weight: 700; }
+.metrics-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; min-width: 0; }
+.m-kpi { background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 18px; padding: 14px; display: grid; gap: 8px; align-content: start; min-width: 0; }
+.m-kpi-top { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.m-kicker { color: var(--muted); font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .07em; line-height: 1.25; }
+.m-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 3px 8px; font-size: .66rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; border: 1px solid rgba(255, 255, 255, .16); color: var(--muted); background: rgba(255, 255, 255, .04); white-space: nowrap; }
+.m-chip.period { border-color: rgba(215, 255, 95, .45); color: var(--acid); background: rgba(215, 255, 95, .07); }
+.m-chip.stock { border-color: rgba(125, 211, 252, .4); color: #7dd3fc; background: rgba(125, 211, 252, .06); }
+.m-kpi-value { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: clamp(1.8rem, 2.4vw, 2.2rem); line-height: 1; letter-spacing: -.02em; }
+.m-kpi-sub { color: var(--muted); font-size: .76rem; line-height: 1.35; overflow-wrap: anywhere; }
+.metrics-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; align-items: stretch; min-width: 0; }
+.m-card { grid-column: span 12; background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 20px; padding: 18px; display: grid; gap: 12px; align-content: start; min-width: 0; }
+.m-funnel, .m-evo { grid-column: span 7; }
+.m-pace, .m-states { grid-column: span 5; }
+.m-card-head { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
+.m-card-head h4 { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1.08rem; letter-spacing: -.01em; }
+.m-eyebrow { margin: 0 0 3px; color: var(--acid); font-size: .68rem; font-weight: 800; text-transform: uppercase; letter-spacing: .12em; }
+.m-help { margin: 0; font-size: .8rem; line-height: 1.45; }
+.small { font-size: .78rem; line-height: 1.4; }
+.funnel { display: grid; gap: 10px; }
+.funnel-row { display: grid; grid-template-columns: minmax(140px, 1.1fr) minmax(80px, 2fr) auto; gap: 12px; align-items: center; font-size: .85rem; }
+.funnel-label { display: grid; gap: 2px; min-width: 0; }
+.funnel-label span { font-weight: 700; }
+.funnel-label small { color: var(--muted); font-size: .74rem; }
+.funnel-row > strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.15rem; min-width: 2.5ch; text-align: right; }
+.funnel-bar { height: 14px; border-radius: 99px; background: rgba(255, 255, 255, .07); overflow: hidden; }
 .funnel-bar > i { display: block; height: 100%; border-radius: 99px; background: var(--acid); opacity: .75; }
 .funnel-bar.done > i { background: #34d399; opacity: 1; }
-.evo { display: flex; gap: 6px; align-items: end; min-height: 120px; overflow-x: auto; padding-bottom: 4px; }
-.evo-day { display: grid; gap: 4px; justify-items: center; min-width: 34px; flex: 1; }
-.evo-bars { display: flex; gap: 3px; align-items: flex-end; height: 90px; }
-.evo-b { width: 9px; border-radius: 3px; background: var(--acid); opacity: .8; display: block; }
+.rate-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; border-top: 1px dashed var(--line); padding-top: 12px; }
+.rate-box { display: grid; gap: 3px; background: rgba(255, 255, 255, .03); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; min-width: 0; }
+.rate-box span { color: var(--muted); font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; }
+.rate-box strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.25rem; line-height: 1.1; }
+.rate-box small { color: var(--muted); font-size: .72rem; overflow-wrap: anywhere; }
+.stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.stat-grid > div { background: rgba(255, 255, 255, .03); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; display: grid; gap: 2px; min-width: 0; }
+.stat-grid span { color: var(--muted); font-size: .72rem; font-weight: 700; }
+.stat-grid strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.2rem; line-height: 1.1; }
+.dist-block { border-top: 1px dashed var(--line); padding-top: 12px; display: grid; gap: 8px; }
+.dist-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.dist-head h5 { margin: 0; font-size: .85rem; font-weight: 800; }
+.dist-head span { color: var(--muted); font-size: .74rem; font-weight: 700; }
+.dist-list { display: grid; gap: 6px; }
+.dist-row { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; gap: 8px; align-items: center; font-size: .8rem; }
+.dist-row > span { color: var(--muted); }
+.dist-row > strong { font-family: 'Bricolage Grotesque', sans-serif; }
+.dist-bar { height: 8px; border-radius: 99px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+.dist-bar > i { display: block; height: 100%; border-radius: 99px; background: var(--acid); opacity: .75; }
+.m-sum { margin: 0; font-size: .74rem; color: var(--muted); }
+.evo { display: flex; gap: 4px; align-items: end; min-height: 120px; padding-bottom: 4px; width: 100%; }
+.evo.dense { gap: 2px; }
+.evo.very-dense { gap: 1px; }
+.evo-day { display: grid; gap: 4px; justify-items: center; min-width: 0; flex: 1; }
+.evo-bars { display: flex; gap: 2px; align-items: flex-end; justify-content: center; height: 90px; width: 100%; }
+.evo.very-dense .evo-bars { gap: 1px; }
+.evo-b { flex: 1; min-width: 1px; max-width: 8px; border-radius: 3px; background: var(--acid); opacity: .8; display: block; }
 .evo-b.done { background: #34d399; }
-.evo-d { font-size: .68rem; color: var(--muted); white-space: nowrap; }
-.legend.rooms { color: var(--acid); }
-.legend.done { color: #34d399; }
-li.card-row.topline { grid-template-columns: 1fr; }
+.evo-d { font-size: .68rem; color: var(--muted); white-space: nowrap; min-height: 1em; line-height: 1; }
+.evo-d.blank { overflow: hidden; }
+.legend-row { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: .78rem; margin: 0; }
+.legend-row span { display: inline-flex; gap: 6px; align-items: center; }
+.dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; background: var(--acid); }
+.dot.done { background: #34d399; }
+.state-list { display: grid; gap: 8px; }
+.state-row { display: flex; justify-content: space-between; gap: 10px; align-items: center; background: rgba(255, 255, 255, .03); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
+.state-row span { font-weight: 700; font-size: .85rem; }
+.state-row strong { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; }
+.state-row.warn strong { color: var(--orange); }
+.state-break { background: rgba(255, 176, 32, .05); border: 1px solid rgba(255, 176, 32, .22); border-radius: 14px; padding: 10px 12px; font-size: .8rem; }
+.state-break p { margin: 0 0 4px; }
+.state-break ul { margin: 0; padding-left: 18px; color: var(--muted); display: grid; gap: 2px; }
+.m-footnote { margin: 0; color: var(--muted); font-size: .76rem; line-height: 1.45; }
+.rank-group { display: grid; gap: 8px; min-width: 0; }
+.rank-group-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.rank-group-head h5 { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-size: .95rem; font-weight: 800; }
+.rank-group-head span { color: var(--muted); font-size: .76rem; font-weight: 700; }
+.rank-subs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; border-top: 1px dashed var(--line); padding-top: 14px; align-items: start; }
+.rank-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.rank-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 10px; align-items: center; background: rgba(255, 255, 255, .03); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; min-width: 0; }
+.rank-list.compact .rank-row { grid-template-columns: minmax(0, 1fr) auto; }
+.rank-pos { width: 26px; height: 26px; border-radius: 8px; background: rgba(215, 255, 95, .12); color: var(--acid); display: grid; place-items: center; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: .8rem; }
+.rank-main { min-width: 0; display: grid; gap: 4px; }
+.rank-main .card-text { font-size: .96rem; }
+.rank-count { color: var(--acid); font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1rem; white-space: nowrap; }
+.rank-group.templates { border: 1px solid rgba(122, 92, 255, .28); background: rgba(122, 92, 255, .04); border-radius: 16px; padding: 12px; }
+.rank-group.incomplete { border: 1px solid rgba(255, 176, 32, .32); background: rgba(255, 176, 32, .04); border-radius: 16px; padding: 12px; }
+.empty-inline { margin: 0; border: 1px dashed var(--line); border-radius: 12px; padding: 12px; color: var(--muted); font-size: .82rem; }
+.m-notes details { display: grid; gap: 8px; }
+.m-notes summary { cursor: pointer; font-weight: 800; font-size: .88rem; font-family: 'Bricolage Grotesque', sans-serif; }
+.notes-list { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 6px; color: var(--muted); font-size: .8rem; line-height: 1.45; }
 
 /* Ficha de pregunta: 2 columnas en desktop */
 .detail { display: grid; gap: 14px; align-content: start; }
@@ -1884,25 +2137,34 @@ li.card-row.topline { grid-template-columns: 1fr; }
 .more-filters summary:hover { color: var(--ink); }
 .more-filters .filters { margin-top: 8px; }
 
+@media (max-width: 1200px) {
+  .metrics-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 1180px) {
+  .m-funnel, .m-pace, .m-evo, .m-states { grid-column: span 6; }
+}
 @media (max-width: 1100px) {
   .detail-grid { grid-template-columns: 1fr; }
+  .m-funnel, .m-pace, .m-evo, .m-states { grid-column: span 12; }
+  .workspace-grid, .proposals-grid, .team-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 980px) {
-  .studio { max-width: 100%; }
-  .dash { grid-template-columns: 1fr; }
-  .side { position: sticky; top: 0; z-index: 20; max-height: none; border-radius: 0 0 20px 20px; padding: 10px 12px; gap: 8px; background: rgba(18, 16, 24, .94); backdrop-filter: blur(10px); }
+  .studio { padding: 14px 12px 44px; }
+  .dash { grid-template-columns: 1fr; gap: 12px; }
+  .side { position: static; max-height: none; border-radius: 18px; padding: 8px; gap: 8px; background: rgba(31, 27, 43, .72); }
   .side-brand { display: none; }
-  .sidenav { display: flex; gap: 6px; overflow-x: auto; }
+  .sidenav { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
   .sidenav button { border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; border-left: 0; white-space: nowrap; min-height: 40px; }
   .sidenav button.active { border-color: var(--acid); }
   .nav-count { display: none; }
   .side-foot { border: 0; padding: 0; display: none; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rank-subs { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
-  .studio { padding: 16px 12px 48px; }
+  .studio { padding: 12px 12px 40px; }
   .panel { padding: 14px; border-radius: 20px; }
-  .detail-section { padding: 14px; }
+  .detail-section, .m-card, .ws-card { padding: 14px; border-radius: 18px; }
   .card-actions { justify-content: flex-start; }
   .ans-row .card-actions { justify-content: flex-start; }
   .filters label { min-width: 0; flex: 1 1 45%; }
@@ -1910,5 +2172,22 @@ li.card-row.topline { grid-template-columns: 1fr; }
   .page-nav { justify-content: center; }
   .qedit { font-size: 1.05rem !important; }
   .kpi-n { font-size: 1.4rem; }
+  .metrics-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .m-kpi { padding: 12px; border-radius: 16px; }
+  .m-kpi-value { font-size: 1.55rem; }
+  .metrics-toolbar-side { width: 100%; justify-content: space-between; }
+  .tabs button { padding: 8px 13px; font-size: .8rem; }
+  .funnel-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
+  .funnel-label { grid-column: 1 / -1; }
+  .funnel-bar { grid-column: 1 / 2; }
+  .funnel-row > strong { grid-column: 2 / 3; }
+  .rate-grid { grid-template-columns: 1fr; }
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dist-row { grid-template-columns: 78px minmax(0, 1fr) auto; }
+  .rank-row { grid-template-columns: 24px minmax(0, 1fr) auto; padding: 10px; }
+  .rank-list.compact .rank-row { grid-template-columns: minmax(0, 1fr) auto; }
+}
+@media (max-width: 380px) {
+  .metrics-kpis { grid-template-columns: 1fr; }
 }
 </style>
