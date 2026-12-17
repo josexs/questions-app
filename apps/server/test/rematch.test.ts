@@ -17,11 +17,14 @@ function seededRng(seed = 7) {
   };
 }
 
-async function setupServices() {
+async function setupServices(opts?: { now?: () => number }) {
   const { uri, dbName } = await makeTestDb();
   const direct = await openTestStores(uri, dbName);
   const roomService = new RoomService(direct.gameStore, 120_000);
-  const matchService = new MatchService(direct.gameStore, [], { rng: seededRng(7) });
+  const matchService = new MatchService(direct.gameStore, [], {
+    rng: seededRng(7),
+    ...(opts?.now ? { now: opts.now } : {}),
+  });
   // Todos los tests usan rondas: 1 (+revancha): 2 unidades bastan.
   await publishUnits(direct.studioStore, matchService, { count: 2, prefix: 'rem' });
   return { ...direct, roomService, matchService };
@@ -80,8 +83,12 @@ test('revancha normal: nueva partida limpia con mismos jugadores y sesiones', as
     const roomBefore = await ctx.roomService.getRoomStateByCode(code);
     const finishedDoc = await ctx.gameStore.findMatch(roomBefore.id);
     assert.ok(finishedDoc?.completedAt, 'la finalización registra completedAt de servidor');
+    assert.ok(typeof finishedDoc?.startedAt === 'string' && finishedDoc.startedAt.length > 0, 'la partida registra startedAt');
 
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const beforeArchive = new Date().toISOString();
     const view = await ctx.matchService.rematch(code, sessions[0]!.sessionToken);
+    const afterArchive = new Date().toISOString();
     assert.equal(view.match?.status, 'in_progress');
     assert.notEqual(view.match!.id, oldId);
     assert.equal(view.match!.currentRoundIndex, 0);
@@ -99,12 +106,126 @@ test('revancha normal: nueva partida limpia con mismos jugadores y sesiones', as
     const histIds = await ctx.gameStore.listMatchHistoryIds(room.id);
     assert.deepEqual(histIds, [oldId]);
     const archived = await ctx.mongo.db.collection('match_history').findOne({ _id: oldId as never });
+    assert.equal(archived?.startedAt, finishedDoc.startedAt);
     assert.equal(archived?.completedAt, finishedDoc.completedAt);
-    assert.ok(typeof archived?.finishedAt === 'string' && archived.finishedAt >= finishedDoc.completedAt!);
-    // La partida nueva no hereda completedAt de la anterior.
+    assert.ok(typeof archived?.finishedAt === 'string');
+    assert.ok(
+      archived.finishedAt >= beforeArchive && archived.finishedAt <= afterArchive,
+      'finishedAt es el instante de archivado',
+    );
+    assert.ok(archived.finishedAt > archived.completedAt, 'finishedAt no es la fecha de finalización');
+    // La partida nueva no hereda completedAt de la anterior y recibe su propio startedAt.
     const active = await ctx.gameStore.findMatch(room.id);
     assert.equal(active?.state.id, view.match!.id);
     assert.equal(active?.completedAt, undefined);
+    assert.ok(typeof active?.startedAt === 'string' && active.startedAt.length > 0);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('startedAt usa el reloj del servidor y una actualización normal no lo sobrescribe', async () => {
+  let nowMs = Date.parse('2026-01-15T10:00:00.000Z');
+  const ctx = await setupServices({ now: () => nowMs });
+  try {
+    const { code, sessions } = await createRoomWithPlayers(ctx.roomService, ['Ana', 'Beto', 'Carla']);
+    await ctx.matchService.startMatch(code, sessions[0]!.sessionToken);
+    const room = await ctx.roomService.getRoomStateByCode(code);
+    const created = await ctx.gameStore.findMatch(room.id);
+    const initialStartedAt = new Date(nowMs).toISOString();
+    assert.equal(created?.startedAt, initialStartedAt, 'startedAt usa el reloj inyectado del servidor');
+
+    nowMs += 5_000;
+    const current = await ctx.matchService.forPlayer(code, sessions[0]!.sessionToken, true);
+    const offered = current.match!.round!.offeredAnswers;
+    await ctx.matchService.submitAnswer(code, sessions[0]!.sessionToken, {
+      kind: 'card',
+      cardId: offered[0]!.id,
+    });
+    const updated = await ctx.gameStore.findMatch(room.id);
+    assert.ok(updated);
+    assert.ok(
+      updated.state.rounds[updated.state.currentRoundIndex]?.submissionsByPlayerId[sessions[0]!.playerId],
+      'la actualización persiste el nuevo estado',
+    );
+    assert.equal(updated.startedAt, initialStartedAt, 'la actualización no pisa startedAt');
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('documento legado sin startedAt no recibe fecha al actualizarse', async () => {
+  let nowMs = Date.parse('2026-01-15T10:00:00.000Z');
+  const ctx = await setupServices({ now: () => nowMs });
+  try {
+    const { code, sessions } = await createRoomWithPlayers(ctx.roomService, ['Ana', 'Beto', 'Carla']);
+    await ctx.matchService.startMatch(code, sessions[0]!.sessionToken);
+    const room = await ctx.roomService.getRoomStateByCode(code);
+    await ctx.mongo.db.collection('matches').updateOne(
+      { _id: room.id as never },
+      { $unset: { startedAt: '' } },
+    );
+    const legacyBefore = await ctx.gameStore.findMatch(room.id);
+    assert.equal('startedAt' in (legacyBefore ?? {}), false);
+
+    nowMs += 5_000;
+    const current = await ctx.matchService.forPlayer(code, sessions[0]!.sessionToken, true);
+    const offered = current.match!.round!.offeredAnswers;
+    await ctx.matchService.submitAnswer(code, sessions[0]!.sessionToken, {
+      kind: 'card',
+      cardId: offered[0]!.id,
+    });
+
+    const legacyAfter = await ctx.gameStore.findMatch(room.id);
+    assert.ok(legacyAfter);
+    assert.equal('startedAt' in legacyAfter, false, 'el legado no adquiere startedAt');
+    assert.ok(
+      legacyAfter.state.rounds[legacyAfter.state.currentRoundIndex]?.submissionsByPlayerId[sessions[0]!.playerId],
+      'la actualización persiste el nuevo estado',
+    );
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('revancha: archiva startedAt/completedAt y la nueva partida recibe un startedAt propio', async () => {
+  let nowMs = Date.parse('2026-01-15T10:00:00.000Z');
+  const ctx = await setupServices({ now: () => nowMs });
+  try {
+    const { code, sessions } = await createRoomWithPlayers(ctx.roomService, ['Ana', 'Beto', 'Carla']);
+    const finished = await playToFinish(ctx, code, sessions);
+    const room = await ctx.roomService.getRoomStateByCode(code);
+    const finishedDoc = await ctx.gameStore.findMatch(room.id);
+    const originalStartedAt = new Date(nowMs).toISOString();
+    assert.equal(finishedDoc?.startedAt, originalStartedAt);
+    assert.equal(finishedDoc?.state.id, finished.match!.id);
+    assert.ok(finishedDoc?.completedAt);
+
+    nowMs += 600_000;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const beforeArchive = new Date().toISOString();
+    const next = await ctx.matchService.rematch(code, sessions[0]!.sessionToken);
+    const afterArchive = new Date().toISOString();
+
+    const archived = await ctx.mongo.db.collection('match_history').findOne({ _id: finished.match!.id as never });
+    assert.equal(archived?.roomId, room.id);
+    assert.equal(archived?.state.id, finished.match!.id);
+    assert.equal(archived?.startedAt, originalStartedAt);
+    assert.equal(archived?.completedAt, finishedDoc.completedAt);
+    assert.ok(
+      archived.finishedAt >= beforeArchive && archived.finishedAt <= afterArchive,
+      'finishedAt se genera en el instante de archivar',
+    );
+    assert.ok(archived.finishedAt > archived.completedAt, 'finishedAt es posterior al cierre real');
+
+    const active = await ctx.gameStore.findMatch(room.id);
+    const newStartedAt = new Date(nowMs).toISOString();
+    assert.equal(active?.startedAt, newStartedAt, 'la revancha recibe un startedAt propio');
+    assert.notEqual(active?.startedAt, archived.startedAt);
+    assert.equal(active?.state.id, next.match!.id);
+    assert.notEqual(active?.state.id, archived._id);
+    assert.equal(active?.completedAt, undefined);
+    assert.deepEqual(await ctx.gameStore.listMatchHistoryIds(room.id), [finished.match!.id]);
   } finally {
     await cleanup(ctx);
   }

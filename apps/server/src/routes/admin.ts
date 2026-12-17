@@ -12,6 +12,7 @@ import {
   type MetricsPeriod,
 } from '../services/metrics-service.js';
 import type { MongoStudioStore, RatingPreset, RatingSortField } from '../db/store.js';
+import type { MongoMetricsSettingsStore } from '../db/metrics-settings-store.js';
 import type { AdminAuthConfig } from '../config.js';
 import { AdminAuthService } from '../services/admin-auth-service.js';
 
@@ -21,6 +22,7 @@ interface AdminDeps {
   studioStore: MongoStudioStore;
   matchService: MatchService;
   mongoDb: Db;
+  metricsSettings: MongoMetricsSettingsStore;
   adminToken: string;
   authService: AdminAuthService;
   allowedOrigins: string[];
@@ -154,6 +156,15 @@ const AssistPromptBodySchema = z.object({
   questionDraft: z.string().max(280).optional(),
   answerCount: z.number().int().min(5).max(10).default(6),
 });
+
+const MetricsBaselineBodySchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('now') }).strict(),
+  z.object({
+    action: z.literal('set'),
+    baselineAt: z.string().datetime({ offset: true }),
+  }).strict(),
+  z.object({ action: z.literal('clear') }).strict(),
+]);
 
 export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) => {
   app.addHook('preHandler', async (req) => {
@@ -293,8 +304,43 @@ export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) 
     const period = (['7d', '30d', '90d', 'all'] as const).includes(q.period as never)
       ? (q.period as MetricsPeriod)
       : '30d';
-    const { current, previous } = resolveMetricsRanges(period);
-    return getMetricsOverview(deps.mongoDb, current, period, previous);
+    // Una única lectura de settings: si falla, el error se propaga y nunca se
+    // continúa como si no hubiera baseline.
+    const settings = await deps.metricsSettings.getActivitySettings();
+    const baselineAt = settings.baselineAt;
+    const { current, previous } = resolveMetricsRanges(period, new Date(), baselineAt);
+    return getMetricsOverview(deps.mongoDb, current, period, previous, baselineAt);
+  });
+
+  // ---- baseline de actividad (configuración aplicada a las métricas) ----
+  // Lectura para owner y editor; mutación solo owner.
+  app.get('/admin/metrics/baseline', async () => deps.metricsSettings.getActivitySettings());
+
+  app.put('/admin/metrics/baseline', async (req) => {
+    const auth = (req as unknown as { adminAuth: { role: 'owner' | 'editor'; userId: string | null } }).adminAuth;
+    requireOwner(auth);
+    const body = MetricsBaselineBodySchema.parse((req as { body: unknown }).body);
+
+    const now = new Date();
+    const updatedAt = now.toISOString();
+    let baselineAt: string | null;
+    if (body.action === 'now') {
+      baselineAt = updatedAt;
+    } else if (body.action === 'set') {
+      const parsed = new Date(body.baselineAt);
+      if (parsed.getTime() > now.getTime()) {
+        throw new StudioServiceError('INVALID_INPUT', 'La fecha del baseline no puede ser futura.');
+      }
+      baselineAt = parsed.toISOString();
+    } else {
+      baselineAt = null;
+    }
+
+    return deps.metricsSettings.setActivityBaseline({
+      baselineAt,
+      updatedAt,
+      updatedBy: auth.userId,
+    });
   });
 
   // ---- generador de prompts ----

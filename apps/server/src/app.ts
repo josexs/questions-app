@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { ServerConfig } from './config.js';
 import { connectMongo, type MongoConnection } from './db/mongo.js';
 import { MongoGameStore, MongoStudioStore, MongoRatingsStore } from './db/store.js';
+import { MongoMetricsSettingsStore } from './db/metrics-settings-store.js';
 import { AdminAuthStore } from './db/admin-store.js';
 import { healthRoutes } from './routes/health.js';
 import { adminRoutes } from './routes/admin.js';
@@ -38,6 +39,7 @@ export async function buildApp(config: ServerConfig) {
   const mongo: MongoConnection = await connectMongo(config.mongodbUri, config.mongodbDb);
   const gameStore = new MongoGameStore(mongo.db);
   const studioStore = new MongoStudioStore(mongo.db);
+  const metricsSettingsStore = new MongoMetricsSettingsStore(mongo.db);
   const roomService = new RoomService(gameStore, config.reconnectGraceMs);
 
   // Startup reconciliation: clean up expired/disconnected sessions from previous runs.
@@ -146,6 +148,7 @@ export async function buildApp(config: ServerConfig) {
     studioStore,
     matchService,
     mongoDb: mongo.db,
+    metricsSettings: metricsSettingsStore,
     adminToken: config.adminToken,
     authService: adminAuthService,
     allowedOrigins: config.allowedOrigins,
@@ -159,5 +162,5 @@ export async function buildApp(config: ServerConfig) {
     await mongo.close();
   });
 
-  return { app, mongo, gameStore, studioStore, roomService, roomHub, matchService, studioService, ratingsStore, ratingsService, adminAuthStore, adminAuthService };
+  return { app, mongo, gameStore, studioStore, roomService, roomHub, matchService, studioService, ratingsStore, ratingsService, metricsSettingsStore, adminAuthStore, adminAuthService };
 }

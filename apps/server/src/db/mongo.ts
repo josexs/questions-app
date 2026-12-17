@@ -102,6 +102,25 @@ const INDEX_MIGRATIONS: IndexMigration[] = [
       await db.collection('match_history').createIndex({ completedAt: 1 }, { name: 'match_history_completed_at' });
     },
   },
+  {
+    id: '008_metrics_activity_baseline',
+    up: async (db) => {
+      // Índices aditivos para filtrar la población por `startedAt` cuando hay
+      // baseline de actividad. No modifican documentos ni índices previos.
+      await db.collection('matches').createIndex(
+        { startedAt: 1, updatedAt: 1 },
+        { name: 'matches_started_updated' },
+      );
+      await db.collection('matches').createIndex(
+        { startedAt: 1, completedAt: 1 },
+        { name: 'matches_started_completed' },
+      );
+      await db.collection('match_history').createIndex(
+        { startedAt: 1, completedAt: 1 },
+        { name: 'match_history_started_completed' },
+      );
+    },
+  },
 ];
 
 async function runIndexMigrations(db: Db): Promise<string[]> {

@@ -258,6 +258,7 @@ export class MatchService {
         roomId: auth.room._id,
         // `finishedAt` es el momento de archivado (nombre legado), no el fin real.
         finishedAt: nowIso(),
+        ...(loaded.startedAt ? { startedAt: loaded.startedAt } : {}),
         ...(loaded.completedAt ? { completedAt: loaded.completedAt } : {}),
         state: loaded.state,
       });
@@ -315,6 +316,7 @@ export class MatchService {
   }, code: string): Promise<void> {
     const { activePlayers, config, decks } = startable;
     const nowMs = this.now();
+    const startedAt = new Date(nowMs).toISOString();
     const seats = activePlayers
       .slice()
       .sort((a, b) => a.joinedAt.localeCompare(b.joinedAt) || a._id.localeCompare(b._id));
@@ -334,7 +336,7 @@ export class MatchService {
     state = startMatch(state, { nowMs, question, rng: this.rng });
 
     try {
-      await this.saveMatch(room._id, state);
+      await this.saveMatch(room._id, state, undefined, startedAt);
       await this.setRoomStatus(room._id, 'in_progress');
     } catch (e) {
       // Compensa: sin estado de sala coherente, la partida no debe quedar a medias.
@@ -625,21 +627,34 @@ export class MatchService {
     return [];
   }
 
-  private async loadMatch(roomId: string): Promise<{ state: MatchState; completedAt?: string | null } | null> {
+  private async loadMatch(
+    roomId: string,
+  ): Promise<{ state: MatchState; completedAt?: string | null; startedAt?: string | null } | null> {
     const doc = await this.store.findMatch(roomId);
     if (!doc) return null;
-    return { state: doc.state, completedAt: doc.completedAt ?? null };
+    return {
+      state: doc.state,
+      completedAt: doc.completedAt ?? null,
+      startedAt: doc.startedAt ?? null,
+    };
   }
 
-  private async requireMatch(roomId: string): Promise<{ state: MatchState; completedAt?: string | null }> {
+  private async requireMatch(
+    roomId: string,
+  ): Promise<{ state: MatchState; completedAt?: string | null; startedAt?: string | null }> {
     const loaded = await this.loadMatch(roomId);
     if (!loaded) throw new MatchServiceError('INVALID_COMMAND', 'No hay partida en esta sala.');
     return loaded;
   }
 
-  private async saveMatch(roomId: string, state: MatchState, completedAt?: string): Promise<void> {
+  private async saveMatch(
+    roomId: string,
+    state: MatchState,
+    completedAt?: string,
+    startedAt?: string,
+  ): Promise<void> {
     const updatedAt = completedAt ?? nowIso();
-    await this.store.upsertMatch(roomId, state, updatedAt, completedAt ?? null);
+    await this.store.upsertMatch(roomId, state, updatedAt, completedAt ?? null, startedAt);
   }
 
   private async setRoomStatus(roomId: string, status: string): Promise<void> {

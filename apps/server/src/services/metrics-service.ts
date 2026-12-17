@@ -9,8 +9,10 @@ import type { MatchDoc, MatchHistoryDoc, RoomDoc } from '../db/store.js';
  * - Partida iniciada: cada partida es un doc único en `matches` (viva) o
  *   `match_history` (archivada al pedir revancha). Se identifica por
  *   `state.id` (no por `_id`: en `matches` el `_id` es el roomId). Una sala
- *   puede tener varias partidas por revancha. `startedTotal` es histórico
- *   (no filtrable por periodo: los docs vivos no guardan fecha de inicio).
+ *   puede tener varias partidas por revancha. Las partidas nuevas registran
+ *   `startedAt` (inicio real en servidor). Con baseline activo, solo cuentan
+ *   partidas con `startedAt >= baselineAt`; las legadas sin `startedAt`
+ *   quedan excluidas. Sin baseline se conserva la semántica histórica.
  * - Partida completada: `state.status === 'finished'` en cualquiera de las
  *   dos colecciones, deduplicando por `state.id`. La fecha de finalización
  *   verificable es `completedAt`, registrada por el servidor al pasar a
@@ -61,6 +63,8 @@ export interface TopQuestion {
 
 export interface MetricsOverview {
   period: MetricsPeriod;
+  /** Inicio de la medición de actividad (`null` = histórico completo). */
+  baselineAt: string | null;
   range: MetricsRange;
   previousRange: MetricsRange | null;
   /** Cohort de salas creadas en la ventana (actividad histórica de esa cohorte). */
@@ -154,17 +158,38 @@ export function classifyQuestionText(
   return 'incomplete';
 }
 
-export function resolveMetricsRanges(period: MetricsPeriod, now: Date = new Date()): {
+function normalizeBaseline(baselineAt: string | null): { iso: string; ms: number } | null {
+  if (baselineAt === null) return null;
+  const ms = Date.parse(baselineAt);
+  if (!Number.isFinite(ms)) {
+    throw new Error('El baseline de actividad no es una fecha válida.');
+  }
+  return { iso: new Date(ms).toISOString(), ms };
+}
+
+export function resolveMetricsRanges(
+  period: MetricsPeriod,
+  now: Date = new Date(),
+  baselineAt: string | null = null,
+): {
   current: { from: Date | null; to: Date };
   previous: { from: Date | null; to: Date } | null;
 } {
   const to = new Date(now.getTime());
+  const baseline = normalizeBaseline(baselineAt);
   if (period === 'all') return { current: { from: null, to }, previous: null };
   const days = period === '7d' ? 7 : period === '90d' ? 90 : 30;
-  const from = new Date(to.getTime() - days * DAY_MS);
+  const requestedFrom = new Date(to.getTime() - days * DAY_MS);
+  const from = baseline && baseline.ms > requestedFrom.getTime()
+    ? new Date(baseline.ms)
+    : requestedFrom;
+  const previousFrom = new Date(requestedFrom.getTime() - days * DAY_MS);
   return {
     current: { from, to },
-    previous: { from: new Date(from.getTime() - days * DAY_MS), to: from },
+    // Solo se compara contra una ventana anterior completa y posterior al baseline.
+    previous: baseline === null || previousFrom.getTime() >= baseline.ms
+      ? { from: previousFrom, to: requestedFrom }
+      : null,
   };
 }
 
@@ -237,7 +262,15 @@ function windowFilter(field: string, fromDate: Date | null, toDate: Date): Recor
 }
 
 /** Etapas que añaden flags `hasStarted`/`hasCompleted` a cada sala. */
-function roomMatchFlagsStages(): Record<string, unknown>[] {
+function roomMatchFlagsStages(baselineIso: string | null = null): Record<string, unknown>[] {
+  const livePipeline: Record<string, unknown>[] = [
+    ...(baselineIso ? [{ $match: { startedAt: { $gte: baselineIso } } }] : []),
+    { $project: { _id: 0, status: { $ifNull: ['$state.status', 'unknown'] } } },
+  ];
+  const historyPipeline: Record<string, unknown>[] = [
+    ...(baselineIso ? [{ $match: { startedAt: { $gte: baselineIso } } }] : []),
+    { $project: { _id: 0, status: { $ifNull: ['$state.status', 'finished'] } } },
+  ];
   return [
     {
       $lookup: {
@@ -245,7 +278,7 @@ function roomMatchFlagsStages(): Record<string, unknown>[] {
         localField: '_id',
         foreignField: '_id',
         as: 'liveM',
-        pipeline: [{ $project: { _id: 0, status: { $ifNull: ['$state.status', 'unknown'] } } }],
+        pipeline: livePipeline,
       },
     },
     {
@@ -254,7 +287,7 @@ function roomMatchFlagsStages(): Record<string, unknown>[] {
         localField: '_id',
         foreignField: 'roomId',
         as: 'histM',
-        pipeline: [{ $project: { _id: 0, status: { $ifNull: ['$state.status', 'finished'] } } }],
+        pipeline: historyPipeline,
       },
     },
     {
@@ -279,10 +312,13 @@ function roomMatchFlagsStages(): Record<string, unknown>[] {
   ];
 }
 
-function cohortRoomBranch(range: { from: Date | null; to: Date }): Record<string, unknown>[] {
+function cohortRoomBranch(
+  range: { from: Date | null; to: Date },
+  baselineIso: string | null,
+): Record<string, unknown>[] {
   return [
     { $match: { createdAt: isoRangeFilter(range.from, range.to) } },
-    ...roomMatchFlagsStages(),
+    ...roomMatchFlagsStages(baselineIso),
     {
       $group: {
         _id: null,
@@ -373,19 +409,42 @@ export async function getMetricsOverview(
   range: { from: Date | null; to: Date },
   period: MetricsPeriod,
   previousRange: { from: Date | null; to: Date } | null,
+  baselineAt: string | null = null,
 ): Promise<MetricsOverview> {
   const roomsCol = db.collection<RoomDoc>('rooms');
   const matchesCol = db.collection<MatchDoc>('matches');
   const historyCol = db.collection<MatchHistoryDoc>('match_history');
-  const { from, to } = range;
+  const baseline = normalizeBaseline(baselineAt);
+  const baselineIso = baseline?.iso ?? null;
+  const baselineMs = baseline?.ms ?? null;
+  const baselineDate = baselineMs !== null ? new Date(baselineMs) : null;
+  const requestedFrom = range.from;
+  const from = requestedFrom && baselineMs !== null && requestedFrom.getTime() < baselineMs
+    ? new Date(baselineMs)
+    : requestedFrom;
+  const effectivePreviousRange = previousRange?.from
+    && (baselineMs === null || previousRange.from.getTime() >= baselineMs)
+    ? previousRange
+    : null;
+  const { to } = range;
+  // Para "Todo" la ventana no tiene inicio visible, pero el baseline sí limita
+  // los eventos diarios de la serie de evolución.
+  const windowFrom = from ?? baselineDate;
 
   // --- salas: cohortes, stock expirado y serie diaria (agregado en MongoDB) ---
   const roomFacet: Record<string, unknown[]> = {
-    current: cohortRoomBranch(range),
-    previous: previousRange?.from ? cohortRoomBranch(previousRange) : [],
+    current: cohortRoomBranch({ from: windowFrom, to }, baselineIso),
+    previous: effectivePreviousRange?.from
+      ? cohortRoomBranch(effectivePreviousRange, baselineIso)
+      : [],
     expired: [
-      { $match: { status: 'expired' } },
-      ...roomMatchFlagsStages(),
+      {
+        $match: {
+          status: 'expired',
+          ...(baselineIso ? { createdAt: { $gte: baselineIso } } : {}),
+        },
+      },
+      ...roomMatchFlagsStages(baselineIso),
       {
         $group: {
           _id: null,
@@ -397,7 +456,7 @@ export async function getMetricsOverview(
       },
     ],
     roomDays: [
-      { $match: { createdAt: isoRangeFilter(from, to) } },
+      { $match: { createdAt: isoRangeFilter(windowFrom, to) } },
       { $project: { _id: 0, day: { $substrBytes: ['$createdAt', 0, 10] } } },
       { $group: { _id: '$day', count: { $sum: 1 } } },
     ],
@@ -410,7 +469,9 @@ export async function getMetricsOverview(
     roomDays: roomAggRow?.roomDays ?? [],
   };
   const currentCohort = roomAgg.current[0] ?? { created: 0, started: 0, completed: 0 };
-  const previousCohort = previousRange?.from ? (roomAgg.previous[0] ?? { created: 0, started: 0, completed: 0 }) : null;
+  const previousCohort = effectivePreviousRange?.from
+    ? (roomAgg.previous[0] ?? { created: 0, started: 0, completed: 0 })
+    : null;
   const expiredRow = roomAgg.expired[0] ?? { total: 0, neverStarted: 0, completed: 0, abandoned: 0 };
 
   // --- identidad de partida (dedupe matches + match_history) y finalizaciones ---
@@ -432,9 +493,9 @@ export async function getMetricsOverview(
     finishedAt: { $ifNull: ['$finishedAt', null] },
     source: { $literal: 'history' },
   };
-  const currentEventFilter = eventRangeFilter(from, to);
-  const prevEventFilter = previousRange?.from
-    ? eventRangeFilter(previousRange.from, previousRange.to)
+  const currentEventFilter = eventRangeFilter(windowFrom, to);
+  const prevEventFilter = effectivePreviousRange?.from
+    ? eventRangeFilter(effectivePreviousRange.from, effectivePreviousRange.to)
     : null;
   const matchMetaFacet: Record<string, unknown[]> = {
     totals: [
@@ -472,11 +533,15 @@ export async function getMetricsOverview(
   };
   const matchMetaRow = (await matchesCol
     .aggregate<MatchMetaAggResult>([
+      ...(baselineIso ? [{ $match: { startedAt: { $gte: baselineIso } } }] : []),
       { $project: liveMetaProject },
       {
         $unionWith: {
           coll: 'match_history',
-          pipeline: [{ $project: historyMetaProject }],
+          pipeline: [
+            ...(baselineIso ? [{ $match: { startedAt: { $gte: baselineIso } } }] : []),
+            { $project: historyMetaProject },
+          ],
         },
       },
       {
@@ -541,7 +606,7 @@ export async function getMetricsOverview(
   const abandoned = Math.max(0, startedTotal - completedTotal - inProgress);
 
   const completedInPeriod = matchMeta.completionDaysCurrent.reduce((sum, d) => sum + (d.count ?? 0), 0);
-  const completedInPeriodPrev = previousRange?.from
+  const completedInPeriodPrev = effectivePreviousRange?.from
     ? matchMeta.completionDaysPrev.reduce((sum, d) => sum + (d.count ?? 0), 0)
     : null;
   const archivedUndatedInPeriod = matchMeta.archivedUndatedCurrent[0]?.count ?? 0;
@@ -571,14 +636,20 @@ export async function getMetricsOverview(
   const statsHistoryFilter = from
     ? { completedAt: { $gte: from.toISOString(), $lt: to.toISOString() } }
     : {};
+  const statsLiveMatchFilter = baselineIso
+    ? { ...statsLiveFilter, startedAt: { $gte: baselineIso } }
+    : statsLiveFilter;
+  const statsHistoryMatchFilter = baselineIso
+    ? { ...statsHistoryFilter, startedAt: { $gte: baselineIso } }
+    : statsHistoryFilter;
   const statsPipeline: Record<string, unknown>[] = [
-    { $match: statsLiveFilter },
+    { $match: statsLiveMatchFilter },
     { $project: { ...summaryFields(), sourcePriority: { $literal: 1 } } },
     {
       $unionWith: {
         coll: 'match_history',
         pipeline: [
-          ...(Object.keys(statsHistoryFilter).length ? [{ $match: statsHistoryFilter }] : []),
+          ...(Object.keys(statsHistoryMatchFilter).length ? [{ $match: statsHistoryMatchFilter }] : []),
           { $project: { ...summaryFields(), sourcePriority: { $literal: 0 } } },
         ],
       },
@@ -669,9 +740,10 @@ export async function getMetricsOverview(
 
   return {
     period,
+    baselineAt: baselineIso,
     range: { from: from ? from.toISOString() : null, to: to.toISOString() },
-    previousRange: previousRange?.from
-      ? { from: previousRange.from.toISOString(), to: previousRange.to.toISOString() }
+    previousRange: effectivePreviousRange?.from
+      ? { from: effectivePreviousRange.from.toISOString(), to: effectivePreviousRange.to.toISOString() }
       : null,
     rooms: {
       created: currentCohort.created,
@@ -715,6 +787,7 @@ export async function getMetricsOverview(
       'una partida completada solo se fecha con completedAt, registrado por el servidor al cerrar la partida; las partidas antiguas sin completedAt se cuentan como completadas pero no se asignan a ningún día o periodo',
       'el historial guarda finishedAt como momento de archivado al pedir revancha, no como fecha de finalización; las archivadas sin completedAt solo se reportan como archivadas sin fecha de cierre',
       'abandonadas, salas expiradas y en curso son estados actuales, no series del periodo; una sala expirada puede estar completada o abandonada y se desglosa',
+      'las partidas nuevas registran startedAt (inicio real). Con baseline activo, las métricas solo incluyen partidas con startedAt >= baseline; las partidas legadas sin startedAt quedan excluidas y se recuperan al limpiar el baseline. Sin baseline se conserva la semántica histórica.',
       'rondas, medias, respuestas, votos y top se calculan sobre partidas con actividad en el periodo (vivas por updatedAt; históricas por completedAt; las históricas sin completedAt solo entran en Todo); la distribución suma esa misma población',
       'las plantillas con hueco ____ de formato cartas/híbrido se separan del ranking de preguntas completas; las mal formadas se listan como incompletas',
     ],
