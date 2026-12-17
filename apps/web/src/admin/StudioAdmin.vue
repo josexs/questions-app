@@ -972,6 +972,79 @@ async function loadDetailRatings(id: string) {
 const importText = ref('');
 const proposals = ref<Array<{ id: string; mode: string; title: string; status: string; created_at: string; updated_at: string; item_count: number; pending_count: number }>>([]);
 const openProposal = ref<{ proposal: Record<string, string>; items: Array<Record<string, string | boolean | null>> } | null>(null);
+const editingItemId = ref<string | null>(null);
+const editingUnit = ref<{ text: string; category: string; allowFreeText: boolean; answers: Array<{ text: string; category: string; note: string }> } | null>(null);
+const savingItemId = ref<string | null>(null);
+
+function proposalAnswersRaw(it: Record<string, unknown>): Array<{ text: string; category: string; note: string }> {
+  const raw = it.answers_json;
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const arr = JSON.parse(raw) as Array<{ text?: string; category?: string; note?: string }>;
+    return Array.isArray(arr) ? arr.map((a) => ({ text: String(a.text ?? ''), category: String(a.category ?? ''), note: String(a.note ?? '') })) : [];
+  } catch {
+    return [];
+  }
+}
+
+function clearEditItem() {
+  editingItemId.value = null;
+  editingUnit.value = null;
+}
+
+function startEditItem(it: Record<string, unknown>) {
+  if (savingItemId.value || editingItemId.value) return;
+  editingItemId.value = String(it.id ?? '');
+  editingUnit.value = {
+    text: String(it.text ?? ''),
+    category: String(it.category ?? 'general'),
+    allowFreeText: it.allow_free_text !== false,
+    answers: proposalAnswersRaw(it),
+  };
+}
+
+function cancelEditItem() {
+  if (savingItemId.value) return;
+  clearEditItem();
+}
+
+function addProposalAnswer() {
+  if (!editingUnit.value) return;
+  editingUnit.value.answers.push({ text: '', category: editingUnit.value.category || 'general', note: '' });
+}
+
+function removeProposalAnswer(index: number) {
+  if (!editingUnit.value) return;
+  editingUnit.value.answers.splice(index, 1);
+}
+
+async function saveProposalItem(itemId: string) {
+  if (!editingUnit.value || savingItemId.value) return;
+  if (editingUnit.value.answers.length < 1) {
+    say('err', 'La unidad debe tener al menos 1 respuesta.');
+    return;
+  }
+  savingItemId.value = itemId;
+  try {
+    await adminFetch(`/admin/proposals/items/${itemId}`, {
+      method: 'PATCH',
+      body: {
+        text: editingUnit.value.text,
+        category: editingUnit.value.category,
+        allowFreeText: editingUnit.value.allowFreeText,
+        answers: editingUnit.value.answers.map((a) => ({ text: a.text, category: a.category, note: a.note })),
+      },
+    });
+    clearEditItem();
+    if (openProposal.value) await openProp(openProposal.value.proposal.id as string);
+    await loadProposals();
+    say('ok', 'Unidad guardada. Pregunta y respuestas actualizadas en la propuesta.');
+  } catch (e) {
+    say('err', e instanceof Error ? e.message : 'No se pudo guardar la unidad.');
+  } finally {
+    savingItemId.value = null;
+  }
+}
 
 async function loadProposals() {
   try {
@@ -999,7 +1072,10 @@ async function importProposal() {
 
 async function openProp(id: string) {
   try {
-    openProposal.value = await adminFetch(`/admin/proposals/${id}`);
+    const next = await adminFetch<{ proposal: Record<string, string>; items: Array<Record<string, string | boolean | null>> }>(`/admin/proposals/${id}`);
+    // Si se abre otra propuesta, descartar editor; si es la misma recarga, conservar.
+    if (openProposal.value?.proposal?.id !== next.proposal?.id) clearEditItem();
+    openProposal.value = next;
   } catch (e) {
     say('err', e instanceof Error ? e.message : 'No se pudo abrir la propuesta.');
   }
@@ -1528,22 +1604,63 @@ onMounted(() => {
           <section class="ws-card" aria-label="Detalle de propuesta">
             <template v-if="openProposal">
               <div class="ws-card-head">
-                <h4>Propuesta <code>{{ (openProposal.proposal.id as string).slice(0, 8) }}</code> ({{ openProposal.proposal.status }}) <button class="btn-mini" @click="openProposal = null">cerrar</button></h4>
+                <h4>Propuesta <code>{{ (openProposal.proposal.id as string).slice(0, 8) }}</code> ({{ openProposal.proposal.status }}) <button class="btn-mini" @click="openProposal = null; clearEditItem()">cerrar</button></h4>
                 <div class="row"><ConfirmButton :disabled="!!busyId" action-label="Eliminar propuesta" @confirm="deleteProposal(openProposal.proposal.id as string)" /></div>
               </div>
               <ul class="card-list">
-                <li v-for="it in openProposal.items" :key="it.id as string" class="card-row">
+                <li v-for="it in openProposal.items" :key="it.id as string" class="card-row" :class="{ 'card-row-editing': editingItemId === (it.id as string) }">
                   <div class="card-main">
-                    <p class="card-text">{{ it.text }}</p>
-                    <p class="card-meta">{{ it.kind }}<span v-if="it.kind === 'question'"> · {{ it.response_format }}</span> · {{ it.category }} · <strong>{{ it.status }}</strong><span v-if="it.card_id"> → <code>{{ it.card_id }}</code></span><span v-if="it.allow_free_text !== null && it.allow_free_text !== undefined"> · libre: {{ it.allow_free_text ? 'sí' : 'no' }}</span></p>
-                    <p v-if="it.note" class="muted">Nota IA: {{ it.note }}</p>
-                    <ul v-if="proposalAnswers(it).length" class="muted" style="margin: 4px 0 0 16px; padding: 0;">
-                      <li v-for="(a, i) in proposalAnswers(it)" :key="i">“{{ a.text }}”<span v-if="a.category"> ({{ a.category }})</span></li>
-                    </ul>
+                    <template v-if="editingItemId === (it.id as string) && editingUnit">
+                      <label class="field-label">Pregunta
+                        <textarea v-model="editingUnit.text" class="input" rows="3" maxlength="280" />
+                      </label>
+                      <div class="row" style="gap:8px; margin:8px 0; flex-wrap:wrap;">
+                        <label class="field-label" style="min-width:180px;">Categoría
+                          <input v-model="editingUnit.category" class="input" maxlength="40" />
+                        </label>
+                        <label class="field-label" style="display:flex; align-items:center; gap:8px; margin-top:22px;">
+                          <input v-model="editingUnit.allowFreeText" type="checkbox" /> Permitir respuesta libre
+                        </label>
+                      </div>
+                      <div class="answers-editor">
+                        <div class="answers-editor-head">
+                          <strong>Respuestas de la pregunta</strong>
+                          <span class="muted">{{ editingUnit.answers.length }} / 20</span>
+                        </div>
+                        <p class="muted" style="margin:4px 0 8px;">Se guarda la unidad completa. Cada respuesta pertenece solo a esta pregunta.</p>
+                        <div v-for="(ans, ai) in editingUnit.answers" :key="ai" class="answer-edit-row">
+                          <label class="field-label grow">Respuesta {{ ai + 1 }}
+                            <input v-model="ans.text" class="input" maxlength="140" />
+                          </label>
+                          <label class="field-label" style="min-width:140px;">Categoría
+                            <input v-model="ans.category" class="input" maxlength="40" />
+                          </label>
+                          <label class="field-label" style="min-width:180px;">Nota
+                            <input v-model="ans.note" class="input" maxlength="280" />
+                          </label>
+                          <button type="button" class="btn-mini danger" :disabled="savingItemId === (it.id as string)" @click="removeProposalAnswer(ai)">Quitar</button>
+                        </div>
+                        <div class="row" style="margin-top:8px; gap:8px; flex-wrap:wrap;">
+                          <button type="button" class="btn-mini" :disabled="savingItemId === (it.id as string) || editingUnit.answers.length >= 20" @click="addProposalAnswer">+ Añadir respuesta</button>
+                          <p v-if="editingUnit.answers.length < 1" class="muted" style="margin:8px 0 0;">Añade al menos 1 respuesta para guardar.</p>
+                          <button type="button" class="btn-mini accent" :disabled="savingItemId === (it.id as string) || editingUnit.answers.length < 1" @click="saveProposalItem(it.id as string)">{{ savingItemId === (it.id as string) ? 'Guardando…' : 'Guardar unidad' }}</button>
+                          <button type="button" class="btn-mini" :disabled="savingItemId === (it.id as string)" @click="cancelEditItem">Cancelar</button>
+                        </div>
+                      </div>
+                    </template>
+                    <template v-else>
+                      <p class="card-text">{{ it.text }}</p>
+                      <p class="card-meta">{{ it.kind }}<span v-if="it.kind === 'question'"> · {{ it.response_format }}</span> · {{ it.category }} · <strong>{{ it.status }}</strong><span v-if="it.card_id"> → <code>{{ it.card_id }}</code></span><span v-if="it.allow_free_text !== null && it.allow_free_text !== undefined"> · libre: {{ it.allow_free_text ? 'sí' : 'no' }}</span></p>
+                      <p v-if="it.note" class="muted">Nota IA: {{ it.note }}</p>
+                      <ul v-if="proposalAnswers(it).length" class="muted" style="margin: 4px 0 0 16px; padding: 0;">
+                        <li v-for="(a, i) in proposalAnswers(it)" :key="i">“{{ a.text }}”<span v-if="a.category"> ({{ a.category }})</span><span v-if="a.note" class="muted"> — {{ a.note }}</span></li>
+                      </ul>
+                    </template>
                   </div>
                   <div class="card-actions">
-                    <button v-if="it.status === 'pending' || it.status === 'edited'" class="btn-mini accent" :disabled="busyId === 'approve-' + (it.id as string)" @click="approveItem(it.id as string)">Aprobar</button>
-                    <ConfirmButton v-if="it.status === 'pending' || it.status === 'edited'" :disabled="!!busyId" label="Rechazar" confirm-label="Confirmar rechazo" action-label="Rechazar ítem" @confirm="rejectItem(it.id as string)" />
+                    <button v-if="(it.status === 'pending' || it.status === 'edited') && editingItemId !== (it.id as string) && it.kind === 'question' && it.answers_json" class="btn-mini" :disabled="!!busyId || !!savingItemId || !!editingItemId" @click="startEditItem(it as Record<string, unknown>)">Editar unidad</button>
+                    <button v-if="it.status === 'pending' || it.status === 'edited'" class="btn-mini accent" :disabled="busyId === 'approve-' + (it.id as string) || savingItemId === (it.id as string) || editingItemId === (it.id as string)" @click="approveItem(it.id as string)">Aprobar</button>
+                    <ConfirmButton v-if="it.status === 'pending' || it.status === 'edited'" :disabled="!!busyId || savingItemId === (it.id as string) || editingItemId === (it.id as string)" label="Rechazar" confirm-label="Confirmar rechazo" action-label="Rechazar ítem" @confirm="rejectItem(it.id as string)" />
                   </div>
                 </li>
               </ul>
@@ -2286,4 +2403,12 @@ select:disabled, .input:disabled { opacity: .5; }
 @media (max-width: 380px) {
   .metrics-kpis { grid-template-columns: 1fr; }
 }
+
+.card-row-editing { align-items: flex-start; }
+.answers-editor { margin-top: 10px; padding: 10px; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; background: rgba(255,255,255,.02); }
+.answers-editor-head { display:flex; justify-content:space-between; gap:8px; align-items:center; }
+.answer-edit-row { display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; padding:8px 0; border-bottom:1px solid rgba(255,255,255,.06); }
+.answer-edit-row:last-child { border-bottom:0; }
+.answer-edit-row .grow { flex: 1 1 260px; }
+.field-label { display:flex; flex-direction:column; gap:4px; font-size:12px; }
 </style>
