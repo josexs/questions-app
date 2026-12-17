@@ -1568,9 +1568,9 @@ onMounted(() => {
               <span class="m-kpi-sub">Acumulado · sin fecha de inicio por partida</span>
             </article>
             <article class="m-kpi">
-              <div class="m-kpi-top"><span class="m-kicker">Partidas completadas</span><span class="m-chip period">Periodo</span></div>
+              <div class="m-kpi-top"><span class="m-kicker">Finalizadas verificables en el periodo</span><span class="m-chip period">Periodo</span></div>
               <strong class="m-kpi-value">{{ mData.matches.completedInPeriod }}</strong>
-              <span class="m-kpi-sub">Cierres verificables (completedAt)<template v-if="mData.matches.completedInPeriodPrev !== null"> · {{ deltaLabel(mData.matches.completedInPeriod, mData.matches.completedInPeriodPrev) }} vs anterior</template> · {{ mData.matches.completedTotal }} históricos<template v-if="mData.matches.completedUndated > 0"> · {{ mData.matches.completedUndated }} sin fecha</template></span>
+              <span class="m-kpi-sub">Cierres con completedAt<template v-if="mData.matches.completedInPeriodPrev !== null"> · {{ deltaLabel(mData.matches.completedInPeriod, mData.matches.completedInPeriodPrev) }} vs anterior</template> · {{ mData.matches.completedTotal }} históricas<template v-if="mData.matches.completedUndated > 0"> · {{ mData.matches.completedUndated }} sin fecha</template></span>
             </article>
             <article class="m-kpi">
               <div class="m-kpi-top"><span class="m-kicker">Partidas abandonadas</span><span class="m-chip stock">Ahora</span></div>
@@ -1592,10 +1592,10 @@ onMounted(() => {
           <div class="metrics-grid">
             <section class="m-card m-funnel" aria-label="Embudo de salas">
               <header class="m-card-head">
-                <div><p class="m-eyebrow">Cohorte del periodo</p><h4>Embudo de salas</h4></div>
+                <div><p class="m-eyebrow">Cohorte del periodo · estado acumulado</p><h4>Embudo de salas</h4></div>
                 <span class="m-chip">Población: {{ mData.rooms.created }} salas</span>
               </header>
-              <p class="muted m-help">Porcentajes calculados sobre las <strong>{{ mData.rooms.created }}</strong> salas creadas en el periodo. El estado de cada sala es el acumulado hasta ahora.</p>
+              <p class="muted m-help">Porcentajes sobre las <strong>{{ mData.rooms.created }}</strong> salas creadas en el periodo. El estado de cada sala es el acumulado hasta ahora, no solo lo ocurrido dentro del periodo.</p>
               <div class="funnel">
                 <div class="funnel-row">
                   <div class="funnel-label"><span>Salas creadas</span><small>100% · base</small></div>
@@ -1616,16 +1616,16 @@ onMounted(() => {
               <div class="rate-grid">
                 <div class="rate-box"><span>Salas → inicio</span><strong>{{ formatPct(mData.rates.roomToStarted) }}</strong><small>{{ mData.rooms.started }} / {{ mData.rooms.created }} salas</small></div>
                 <div class="rate-box"><span>Salas → completada</span><strong>{{ formatPct(mData.rates.roomToCompleted) }}</strong><small>{{ mData.rooms.completed }} / {{ mData.rooms.created }} salas</small></div>
-                <div class="rate-box"><span>Partidas → completada</span><strong>{{ formatPct(mData.rates.matchCompletion) }}</strong><small>{{ mData.matches.completedTotal }} / {{ mData.matches.startedTotal }} partidas (histórico)</small></div>
+                <div class="rate-box"><span>Partidas → completada (histórico)</span><strong>{{ formatPct(mData.rates.matchCompletion) }}</strong><small>{{ mData.matches.completedTotal }} / {{ mData.matches.startedTotal }} partidas</small></div>
               </div>
             </section>
 
             <section class="m-card m-pace" aria-label="Ritmo de juego">
               <header class="m-card-head">
                 <div><p class="m-eyebrow">Actividad en el periodo</p><h4>Ritmo de juego</h4></div>
-                <span class="m-chip">Población: {{ mData.stats.matches }} partidas</span>
+                <span class="m-chip">Población: {{ mData.stats.matches }} partidas con actividad</span>
               </header>
-              <p class="muted m-help">Partidas con actividad en el periodo ({{ mData.stats.matches }}). Medias y distribución usan exactamente esta población.</p>
+              <p class="muted m-help">Partidas con actividad durante el periodo ({{ mData.stats.matches }}). Medias y distribución usan exactamente esta población.</p>
               <div class="stat-grid">
                 <div><span>Rondas por partida</span><strong>{{ formatAvg(mData.avgRoundsPlayed) }}</strong></div>
                 <div><span>Jugadores por partida</span><strong>{{ formatAvg(mData.avgPlayers) }}</strong></div>
@@ -1664,7 +1664,7 @@ onMounted(() => {
               </div>
               <p v-else class="muted">Sin actividad en el periodo.</p>
               <p class="legend-row"><span><i class="dot rooms"></i>Salas creadas</span><span><i class="dot done"></i>Finalizaciones verificables (completedAt)</span></p>
-              <p v-if="mData.matches.archivedUndatedInPeriod > 0" class="m-footnote">Además, {{ mData.matches.archivedUndatedInPeriod }} {{ mData.matches.archivedUndatedInPeriod === 1 ? 'partida archivada en el periodo solo tiene fecha de archivo (finishedAt), no de finalización; no se cuenta' : 'partidas archivadas en el periodo solo tienen fecha de archivo (finishedAt), no de finalización; no se cuentan' }} como cierres.</p>
+              <p v-if="mData.matches.archivedUndatedInPeriod > 0" class="m-footnote">Además, {{ mData.matches.archivedUndatedInPeriod }} {{ mData.matches.archivedUndatedInPeriod === 1 ? 'partida archivada en el periodo solo tiene fecha de archivo (finishedAt), no de finalización; no se cuenta como cierre.' : 'partidas archivadas en el periodo solo tienen fecha de archivo (finishedAt), no de finalización; no se cuentan como cierres.' }}</p>
             </section>
 
             <section class="m-card m-states" aria-label="Estados actuales">
@@ -1692,7 +1692,7 @@ onMounted(() => {
             <section class="m-card m-rank" aria-label="Ranking de preguntas">
               <header class="m-card-head">
                 <div><p class="m-eyebrow">Snapshots de ronda</p><h4>Ranking de preguntas</h4></div>
-                <span class="m-chip">Población: {{ mData.stats.matches }} partidas</span>
+                <span class="m-chip">Población: {{ mData.stats.matches }} partidas con actividad</span>
               </header>
               <p class="muted m-help">Apariciones de cada pregunta en rondas de las partidas con actividad en el periodo. Se separan preguntas completas, plantillas legadas con hueco ____ y contenido a revisar.</p>
               <div class="rank-group">
@@ -1787,7 +1787,7 @@ onMounted(() => {
                 <p class="muted">El nuevo administrador debe cambiar su contraseña en «Mi cuenta» al entrar.</p>
               </div>
               <p v-if="loadingUsers" class="muted" role="status">Cargando administradores…</p>
-              <ul v-else class="card-list">
+              <ul v-else class="card-list team-list">
                 <li v-for="u in users" :key="u.id" class="card-row">
                   <div class="card-main">
                     <p class="card-text">{{ u.username }} <span v-if="u.id === adminUser?.id" class="muted">(tú)</span></p>
@@ -2033,7 +2033,7 @@ select:disabled, .input:disabled { opacity: .5; }
 .m-kpi-value { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: clamp(1.8rem, 2.4vw, 2.2rem); line-height: 1; letter-spacing: -.02em; }
 .m-kpi-sub { color: var(--muted); font-size: .76rem; line-height: 1.35; overflow-wrap: anywhere; }
 .metrics-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; align-items: stretch; min-width: 0; }
-.m-card { grid-column: span 12; background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 20px; padding: 18px; display: grid; gap: 12px; align-content: start; min-width: 0; }
+.m-card { grid-column: span 12; background: rgba(31, 27, 43, .72); border: 1px solid var(--line); border-radius: 20px; padding: 18px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; min-width: 0; }
 .m-funnel, .m-evo { grid-column: span 7; }
 .m-pace, .m-states { grid-column: span 5; }
 .m-card-head { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
@@ -2070,15 +2070,16 @@ select:disabled, .input:disabled { opacity: .5; }
 .dist-bar { height: 8px; border-radius: 99px; background: rgba(255, 255, 255, .07); overflow: hidden; }
 .dist-bar > i { display: block; height: 100%; border-radius: 99px; background: var(--acid); opacity: .75; }
 .m-sum { margin: 0; font-size: .74rem; color: var(--muted); }
-.evo { display: flex; gap: 4px; align-items: end; min-height: 120px; padding-bottom: 4px; width: 100%; }
+.evo { display: flex; gap: 4px; align-items: end; min-height: 120px; padding: 0 2px 4px; width: 100%; min-width: 0; box-sizing: border-box; }
 .evo.dense { gap: 2px; }
 .evo.very-dense { gap: 1px; }
-.evo-day { display: grid; gap: 4px; justify-items: center; min-width: 0; flex: 1; }
-.evo-bars { display: flex; gap: 2px; align-items: flex-end; justify-content: center; height: 90px; width: 100%; }
-.evo.very-dense .evo-bars { gap: 1px; }
-.evo-b { flex: 1; min-width: 1px; max-width: 8px; border-radius: 3px; background: var(--acid); opacity: .8; display: block; }
+.evo-day { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; justify-items: center; min-width: 0; flex: 1 1 0; }
+.evo-bars { display: flex; gap: 2px; align-items: flex-end; justify-content: center; height: 90px; width: 100%; min-width: 0; }
+.evo.very-dense .evo-bars { gap: 0; }
+.evo-b { flex: 1 1 0; min-width: 0; max-width: 8px; border-radius: 3px; background: var(--acid); opacity: .8; display: block; }
 .evo-b.done { background: #34d399; }
 .evo-d { font-size: .68rem; color: var(--muted); white-space: nowrap; min-height: 1em; line-height: 1; }
+.evo-day:last-child .evo-d { justify-self: end; }
 .evo-d.blank { overflow: hidden; }
 .legend-row { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: .78rem; margin: 0; }
 .legend-row span { display: inline-flex; gap: 6px; align-items: center; }
@@ -2167,6 +2168,8 @@ select:disabled, .input:disabled { opacity: .5; }
   .detail-section, .m-card, .ws-card { padding: 14px; border-radius: 18px; }
   .card-actions { justify-content: flex-start; }
   .ans-row .card-actions { justify-content: flex-start; }
+  .team-list .card-row { grid-template-columns: minmax(0, 1fr); }
+  .team-list .card-actions { justify-content: flex-start; }
   .filters label { min-width: 0; flex: 1 1 45%; }
   .pager { flex-direction: column; align-items: stretch; }
   .page-nav { justify-content: center; }
