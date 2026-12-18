@@ -904,7 +904,7 @@ function queryMyRating() {
 <template>
   <div class="app" :data-mode="room?.config.mode ?? createMode">
     <div class="bg-noise"></div>
-    <header class="topbar" :class="{ 'topbar-admin': view === 'admin' }">
+    <header class="topbar" :class="{ 'topbar-admin': view === 'admin', 'topbar-home': view === 'home' }">
       <div class="topbar-inner">
         <button class="brand" @click="leaveRoom" aria-label="Ir al inicio">
           <BrandLogo />
@@ -958,6 +958,7 @@ function queryMyRating() {
           <span class="glow glow-b"></span>
           <span class="spark spark-a">✦</span>
           <span class="spark spark-b">✦</span>
+          <BrandLogo class="hero-logo" />
           <div class="float-card question-float">
             <span class="card-label">PREGUNTA</span>
             <p>¿Qué hay en la nevera a las 3 de la mañana?</p>
@@ -967,7 +968,7 @@ function queryMyRating() {
             <p>Un tupper misterioso del fondo de la nevera.</p>
           </div>
           <div class="vote-float">👍 5 votos</div>
-          <div class="sticker">3-10 jugadores</div>
+          <div class="sticker">2-10 jugadores</div>
           <div class="sticker sticker2">en tiempo real</div>
         </div>
       </section>
@@ -1058,7 +1059,7 @@ function queryMyRating() {
           <div class="why-item"><strong>Voto anónimo</strong><p>Nadie sabe quién votó qué. Mejor así.</p></div>
           <div class="why-item"><strong>Sin registro</strong><p>Código de sala y alias. Nada más.</p></div>
           <div class="why-item"><strong>En tiempo real</strong><p>Todo el mundo juega a la vez.</p></div>
-          <div class="why-item"><strong>3–10 jugadores</strong><p>Cuanto más grande la mesa, peor la idea ganadora.</p></div>
+          <div class="why-item"><strong>2–10 jugadores</strong><p>Cuanto más grande la mesa, peor la idea ganadora.</p></div>
           <div class="why-item"><strong>Que gane la peor idea</strong><p>Responder es obligatorio; tener vergüenza, no.</p></div>
           <div class="why-item"><strong>+18 cuando toca</strong><p>Solo en salas Adulto y con aviso aceptado.</p></div>
         </div>
@@ -1151,7 +1152,7 @@ function queryMyRating() {
       <div class="lobby-head">
         <div>
           <p class="eyebrow">Sala lista para el desastre</p>
-          <h1 class="display">El lobby.</h1>
+          <h1 class="display">La mesa.</h1>
           <p class="lede">Comparte el código. Cuando haya al menos 2 personas, {{ isHost ? 'pulsa empezar' : 'el anfitrión puede empezar' }}.</p>
         </div>
         <div class="code-box">
@@ -1464,6 +1465,7 @@ function queryMyRating() {
 }
 .bg-noise { position: fixed; inset: 0; background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size: 18px 18px; pointer-events: none; opacity: .5; }
 .topbar { position: sticky; top: 0; z-index: 30; background: rgba(18,16,24,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.topbar-home { display: none; }
 .topbar-inner { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; max-width: 1240px; margin: 0 auto; padding: 12px 16px; padding-top: calc(12px + env(safe-area-inset-top)); }
 .topbar-admin .topbar-inner { max-width: none; }
 .brand { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: inherit; padding: 0; cursor: pointer; min-height: 44px; }
@@ -1488,7 +1490,7 @@ function queryMyRating() {
 @media (max-width: 980px) {
   .screen.admin > .back { margin: 12px 12px 0; }
 }
-.screen.home { max-width: 1240px; padding-top: 14px; }
+.screen.home { max-width: 1240px; padding-top: 20px; }
 .eyebrow { color: var(--acid); font-weight: 700; text-transform: uppercase; letter-spacing: .14em; font-size: .74rem; margin: 0 0 10px; }
 .display { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; line-height: .95; letter-spacing: -.03em; font-size: clamp(2.2rem, 9vw, 5.2rem); margin: 0; }
 .display.small { font-size: clamp(1.9rem, 7vw, 3.6rem); }
@@ -1514,8 +1516,16 @@ function queryMyRating() {
 .back:hover { color: var(--ink); }
 .navpill { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 10px 14px; border-radius: 999px; font-weight: 700; font-size: .85rem; cursor: pointer; min-height: 44px; }
 .navpill:hover { color: var(--ink); }
-.hero { display: grid; gap: 20px; padding: 8px 0 0; align-items: start; }
+.hero { display: grid; gap: 14px; padding: 8px 0 0; align-items: start; }
 .hero-copy { min-width: 0; }
+@media (max-width: 759px) {
+  .hero-copy { display: contents; }
+  .hero .eyebrow { order: 0; }
+  .hero-title { order: 1; }
+  .hero .lede { order: 2; margin-top: 0; }
+  .hero-cards { order: 3; }
+  .hero-actions { order: 4; margin-top: 0; }
+}
 .hero .eyebrow { font-size: .68rem; line-height: 1.45; letter-spacing: .12em; margin-bottom: 8px; }
 .hero-title { font-size: clamp(2.15rem, 8.8vw, 4.05rem); line-height: .97; letter-spacing: -.035em; }
 .hero .lede { margin-top: 12px; font-size: .96rem; line-height: 1.55; max-width: 44ch; }
@@ -1534,7 +1544,8 @@ function queryMyRating() {
 .join-card .cta.ghost:hover:not(:disabled) { border-color: var(--acid); color: var(--acid); background: rgba(255,210,31,.08); }
 .join-card .cta.ghost:disabled { opacity: 1; color: #938ca7; border-color: rgba(255,255,255,.14); background: rgba(255,255,255,.025); box-shadow: none; cursor: not-allowed; }
 /* Hero: composición de cartas */
-.hero-cards { position: relative; min-height: 280px; margin-top: 8px; }
+.hero-cards { position: relative; min-height: 356px; margin-top: 4px; }
+.hero-cards .hero-logo { position: absolute; display: block; left: 50%; top: 16px; transform: translateX(-50%); height: 150px; width: auto; max-width: 190px; border-radius: 22px; z-index: 1; filter: drop-shadow(0 18px 36px rgba(251,43,129,.3)); }
 .hero-cards .glow { position: absolute; border-radius: 50%; filter: blur(46px); opacity: .5; pointer-events: none; }
 .glow-a { width: 190px; height: 190px; background: var(--pink); left: 6%; top: 12%; }
 .glow-b { width: 170px; height: 170px; background: var(--violet); right: 2%; bottom: 10%; }
@@ -1542,14 +1553,14 @@ function queryMyRating() {
 .spark-a { right: 8%; top: 4%; transform: rotate(12deg); }
 .spark-b { left: 3%; bottom: 14%; color: var(--pink); transform: rotate(-14deg); }
 .float-card { position: absolute; border-radius: 18px; padding: 14px 16px; box-shadow: 0 18px 36px rgba(0,0,0,.4); }
-.question-float { background: var(--acid); color: #121018; width: min(72%, 300px); left: 0; top: 26px; transform: rotate(-4deg); z-index: 2; }
+.question-float { background: var(--acid); color: #121018; width: min(66%, 280px); left: 0; top: 146px; transform: rotate(-4deg); z-index: 2; }
 .question-float p { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.12rem; font-weight: 800; line-height: 1.1; margin: 6px 0 0; }
-.answer-float { background: var(--surface2); border: 1px solid rgba(255,255,255,.16); width: min(62%, 250px); right: 0; top: 138px; transform: rotate(5deg); z-index: 3; }
+.answer-float { background: var(--surface2); border: 1px solid rgba(255,255,255,.16); width: min(60%, 240px); right: 0; top: 244px; transform: rotate(5deg); z-index: 3; }
 .answer-float p { font-size: .9rem; font-weight: 700; line-height: 1.3; margin: 6px 0 0; }
-.vote-float { position: absolute; z-index: 4; left: 6%; bottom: 10px; background: rgba(31,27,43,.95); border: 1px solid rgba(255,210,31,.5); color: var(--acid); border-radius: 999px; padding: 8px 14px; font-weight: 800; font-size: .8rem; transform: rotate(-3deg); box-shadow: 0 10px 24px rgba(0,0,0,.35); }
+.vote-float { position: absolute; z-index: 4; left: 6%; bottom: 6px; background: rgba(31,27,43,.95); border: 1px solid rgba(255,210,31,.5); color: var(--acid); border-radius: 999px; padding: 8px 14px; font-weight: 800; font-size: .8rem; transform: rotate(-3deg); box-shadow: 0 10px 24px rgba(0,0,0,.35); }
 .card-label { font-size: .62rem; font-weight: 800; letter-spacing: .12em; color: #4a5a10; display: block; }
 .card-label.dark { color: var(--pink); }
-.sticker { position: absolute; left: 2%; bottom: 58px; background: var(--pink); color: #121018; padding: 7px 12px; border-radius: 999px; font-weight: 800; font-size: .78rem; transform: rotate(-5deg); z-index: 5; }
+.sticker { position: absolute; left: 2%; bottom: 50px; background: var(--pink); color: #121018; padding: 7px 12px; border-radius: 999px; font-weight: 800; font-size: .78rem; transform: rotate(-5deg); z-index: 5; }
 .sticker2 { left: auto; right: 2%; top: 0; bottom: auto; background: var(--violet); color: white; padding: 7px 12px; font-size: .78rem; transform: rotate(7deg); }
 
 /* Cinta tipográfica de marca */
@@ -1736,7 +1747,7 @@ function queryMyRating() {
 @media (min-width: 760px) {
   .screen { padding: 32px 28px 56px; }
   .topbar-inner { padding-left: 28px; padding-right: 28px; }
-  .screen.home { padding-top: 24px; }
+  .screen.home { padding-top: 36px; }
   .banner { width: calc(100% - 56px); }
   .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(28px, 4vw, 52px); padding: 10px 0 0; align-items: center; }
   .hero-title { font-size: clamp(2.5rem, 5.2vw, 4.05rem); }
@@ -1747,16 +1758,18 @@ function queryMyRating() {
   .join-card .compact-field { gap: 7px; }
   .join-card .field span { font-size: .92rem; }
   .small-check { font-size: .86rem; }
-  .hero-cards { min-height: 470px; margin-top: 0; }
+  .hero-cards { min-height: 480px; margin-top: 0; }
+  .topbar-home { display: none; }
+  .hero-cards .hero-logo { display: block; position: absolute; left: 50%; z-index: 1; height: clamp(180px, 22vw, 320px); max-width: 380px; top: 50%; transform: translate(-50%, -50%); border-radius: 26px; filter: drop-shadow(0 22px 44px rgba(251,43,129,.3)); }
   .float-card { border-radius: 22px; padding: 20px 22px; }
-  .question-float { width: min(74%, 400px); left: 0; top: 44px; }
-  .question-float p { font-size: clamp(1.3rem, 1.9vw, 1.8rem); line-height: 1.08; margin-top: 8px; }
-  .answer-float { width: min(60%, 330px); right: 0; top: 250px; border-width: 2px; }
-  .answer-float p { font-size: clamp(.95rem, 1.2vw, 1.12rem); margin-top: 8px; }
-  .vote-float { left: 4%; bottom: 92px; padding: 10px 16px; font-size: .9rem; }
+  .question-float { width: min(52%, 300px); left: 0; top: 0; }
+  .question-float p { font-size: clamp(1.15rem, 1.6vw, 1.6rem); line-height: 1.08; margin-top: 8px; }
+  .answer-float { width: min(48%, 270px); right: 0; top: auto; bottom: 0; border-width: 2px; }
+  .answer-float p { font-size: clamp(.85rem, 1.05vw, 1.02rem); margin-top: 8px; }
+  .vote-float { left: 2%; bottom: 10px; padding: 9px 14px; font-size: .84rem; }
   .card-label { font-size: .66rem; letter-spacing: .14em; }
-  .sticker { left: 2%; bottom: 30px; padding: 9px 14px; font-size: .88rem; transform: rotate(-6deg); }
-  .sticker2 { left: auto; bottom: auto; right: 1%; top: 0; padding: 9px 14px; font-size: .82rem; transform: rotate(8deg); }
+  .sticker { left: 2%; bottom: 56px; padding: 8px 13px; font-size: .82rem; transform: rotate(-6deg); }
+  .sticker2 { left: auto; bottom: auto; right: 1%; top: 0; padding: 8px 13px; font-size: .8rem; transform: rotate(8deg); }
   .glow-a { width: 300px; height: 300px; }
   .glow-b { width: 260px; height: 260px; }
   .ticker { margin-left: -28px; margin-right: -28px; }
@@ -1769,7 +1782,8 @@ function queryMyRating() {
   .hero-actions .cta.full-mobile { width: auto; align-self: flex-start; }
   .hero-actions > .cta.full-mobile { min-width: 220px; }
   .hero-actions .join-card .cta.full-mobile { width: 100%; }
-  .create-layout { grid-template-columns: 1fr; max-width: 720px; }
+  .create-layout { grid-template-columns: 1fr; max-width: none; }
+  .screen.create { max-width: 760px; }
   .mode-cards { grid-template-columns: repeat(3, 1fr); }
   .lobby-head { grid-template-columns: 1.2fr .8fr; }
   .lobby-layout { grid-template-columns: 1.2fr .8fr; }

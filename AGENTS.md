@@ -15,7 +15,7 @@ This repository is being developed as **Party Card Game**, a mobile-first online
 
 ## Product invariants
 - Guest access: room code + alias; no mandatory account.
-- Private rooms, 3–10 players.
+- Private rooms, 2–10 players.
 - The room creator configures and starts the match; round progression is automatic.
 - All eligible players vote; voting is anonymous; self-voting and duplicate votes are forbidden.
 - Response and voting timers are configurable.
