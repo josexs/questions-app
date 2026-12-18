@@ -238,23 +238,23 @@ watch(
   min-height: 48px;
 }
 .btn-primary {
-  background: var(--acid, #d7ff5f);
+  background: var(--acid, #ffd21f);
   color: #121018;
   font-family: 'Bricolage Grotesque', sans-serif;
-  box-shadow: 4px 4px 0 rgba(255, 92, 168, .55);
+  box-shadow: 5px 5px 0 rgba(251, 43, 129, .55);
 }
-.btn-primary:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 rgba(255, 92, 168, .55); }
-.btn-primary:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 1px 1px 0 rgba(255, 92, 168, .55); }
+.btn-primary:hover:not(:disabled) { transform: translate(-2px, -2px); box-shadow: 7px 7px 0 rgba(251, 43, 129, .55); }
+.btn-primary:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 2px 2px 0 rgba(251, 43, 129, .55); }
 .btn-secondary {
   background: transparent;
   color: var(--ink, #f6f2e8);
-  border: 2px solid rgba(255, 255, 255, .22);
+  border: 2px solid rgba(255, 255, 255, .25);
   box-shadow: none;
 }
-.btn-secondary:hover { border-color: rgba(215, 255, 95, .6); }
+.btn-secondary:hover { border-color: rgba(255, 210, 31, .6); }
 .btn-sm { padding: 9px 16px; font-size: .85rem; min-height: 40px; border-radius: 12px; }
 .btn:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; transform: none; }
-.btn:focus-visible { outline: 2px solid var(--acid, #d7ff5f); outline-offset: 2px; }
+.btn:focus-visible { outline: 2px solid var(--acid, #ffd21f); outline-offset: 2px; }
 .input {
   background: #14121c;
   color: var(--ink, #f6f2e8);
@@ -267,7 +267,7 @@ watch(
   color-scheme: dark;
 }
 .input:hover { border-color: rgba(255, 255, 255, .3); }
-.input:focus { outline: none; border-color: var(--acid, #d7ff5f); box-shadow: 0 0 0 4px rgba(215, 255, 95, .12); }
+.input:focus { outline: none; border-color: var(--acid, #ffd21f); box-shadow: 0 0 0 4px rgba(255, 210, 31, .12); }
 .input:disabled { opacity: .5; }
 
 .baseline-panel {
@@ -289,7 +289,7 @@ watch(
 .baseline-title { min-width: 0; }
 .baseline-eyebrow {
   margin: 0 0 3px;
-  color: var(--acid, #d7ff5f);
+  color: var(--acid, #ffd21f);
   font-size: .68rem;
   font-weight: 800;
   text-transform: uppercase;
@@ -345,8 +345,8 @@ watch(
 .baseline-moment strong { color: var(--ink, #f6f2e8); }
 .baseline-notice {
   margin: 0;
-  border: 1px solid rgba(215, 255, 95, .45);
-  background: rgba(215, 255, 95, .07);
+  border: 1px solid rgba(255, 210, 31, .45);
+  background: rgba(255, 210, 31, .07);
   border-radius: 12px;
   padding: 9px 11px;
   font-size: .8rem;
@@ -355,8 +355,8 @@ watch(
 }
 .baseline-alert {
   margin: 0;
-  border: 1px solid rgba(255, 92, 168, .5);
-  background: rgba(255, 92, 168, .08);
+  border: 1px solid rgba(251, 43, 129, .5);
+  background: rgba(251, 43, 129, .08);
   border-radius: 12px;
   padding: 9px 11px;
   font-size: .8rem;
@@ -371,7 +371,7 @@ watch(
 .baseline-link {
   background: none;
   border: 0;
-  color: var(--acid, #d7ff5f);
+  color: var(--acid, #ffd21f);
   font: inherit;
   font-weight: 700;
   text-decoration: underline;
@@ -405,7 +405,7 @@ watch(
 .baseline-confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .baseline-confirm-actions .btn { min-height: 40px; }
 .baseline-form {
-  border: 1px dashed rgba(215, 255, 95, .45);
+  border: 1px dashed rgba(255, 210, 31, .45);
   border-radius: 14px;
   padding: 12px;
   display: grid;
