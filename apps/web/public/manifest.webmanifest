@@ -1,11 +1,31 @@
 {
-  "name": "Party Card Game",
-  "short_name": "PartyGame",
+  "name": "Caos en la Mesa",
+  "short_name": "Caos",
+  "description": "Caos en la Mesa — el juego de cartas para amigos con cero filtro. Crea una sala, comparte el código, responde, vota en anónimo y que gane la peor idea.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#111827",
-  "theme_color": "#1f2937",
-  "description": "Mobile-first multiplayer party card game (foundation)",
+  "background_color": "#121018",
+  "theme_color": "#121018",
   "lang": "es",
-  "icons": []
+  "icons": [
+    {
+      "src": "/brand/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
 }
