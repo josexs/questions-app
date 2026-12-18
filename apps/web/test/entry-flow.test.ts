@@ -12,6 +12,7 @@ import {
   isRestoreExpired,
   isStaleRestoreCode,
   isStaleTransportError,
+  inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
   restoreDeadlineMs,
   parseInviteCodeHash,
@@ -319,9 +320,11 @@ test('H6 respuestas de éxito consumadas o ignoradas no se reprocesan', () => {
 });
 
 test('H2 auto-restart de restore solo cuando hay sesión guardada sin sesión viva ni intentos', () => {
-  const base = { online: true, hasSavedSession: true, hasSession: false, restoring: false, joinPending: false, createPending: false };
+  const base = { online: true, view: 'game', hasSavedSession: true, hasSession: false, restoring: false, joinPending: false, createPending: false };
   assert.equal(shouldAutoRestartRestore(base), true);
   assert.equal(shouldAutoRestartRestore({ ...base, online: false }), false);
+  // En Content Studio no se restaura: la conexión no debe cambiar la vista.
+  assert.equal(shouldAutoRestartRestore({ ...base, view: 'admin' }), false);
   assert.equal(shouldAutoRestartRestore({ ...base, hasSavedSession: false }), false);
   assert.equal(shouldAutoRestartRestore({ ...base, hasSession: true }), false);
   assert.equal(shouldAutoRestartRestore({ ...base, restoring: true }), false);
@@ -358,4 +361,16 @@ test('invitación: hashes no válidos no pre-rellenan nada', () => {
   assert.equal(parseInviteCodeHash('#/join/' + 'A'.repeat(17)), null);
   assert.equal(parseInviteCodeHash(''), null);
   assert.equal(parseInviteCodeHash(null), null);
+});
+
+test('invitación: al salir de administración se aplica antes de reescribir el hash', () => {
+  // Sin listener hashchange en admin, el código debe recuperarse del hash.
+  assert.equal(inviteCodeBeforeLeavingAdmin(true, '#/join/AB12'), 'AB12');
+  assert.equal(inviteCodeBeforeLeavingAdmin(true, '#/join/caos-42/'), 'CAOS-42');
+  // Sin invitación no hay nada que aplicar: la navegación normal no cambia.
+  assert.equal(inviteCodeBeforeLeavingAdmin(true, '#/'), null);
+  assert.equal(inviteCodeBeforeLeavingAdmin(true, '#/admin'), null);
+  assert.equal(inviteCodeBeforeLeavingAdmin(true, null), null);
+  // Fuera de admin el listener ya lo capturó: no se pisa lo que el usuario escribe.
+  assert.equal(inviteCodeBeforeLeavingAdmin(false, '#/join/AB12'), null);
 });

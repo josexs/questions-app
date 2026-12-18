@@ -8,6 +8,7 @@ import {
   WAKING_AFTER_MS,
   WAKING_MESSAGE,
   decideEntryAction,
+  decideGameResume,
   isRecoverableOfflineError,
   phaseForElapsed,
   reconcileBootPhaseOnStatus,
@@ -181,4 +182,17 @@ test('A4 resincronización: solo lecturas idempotentes, nunca acciones', () => {
   // Home/lobby: ninguna lectura automática.
   assert.deepEqual(reconnectResync('home', true, false), { deckInfo: false, matchState: false });
   assert.deepEqual(reconnectResync('lobby', true, true), { deckInfo: false, matchState: false });
+});
+
+test('11. reanudar el juego: admin no conecta ni restaura; home decide transporte', () => {
+  // En administración el Studio (HTTP) sigue funcionando sin WebSocket y
+  // ninguna restauración puede cambiar la vista.
+  assert.equal(decideGameResume({ view: 'admin', socketConnected: false, resuming: false }), 'skip');
+  assert.equal(decideGameResume({ view: 'admin', socketConnected: true, resuming: false }), 'skip');
+  // Al volver con transporte abierto solo falta re-vincular la sesión.
+  assert.equal(decideGameResume({ view: 'home', socketConnected: true, resuming: false }), 'restore');
+  // Sin transporte se arranca una conexión...
+  assert.equal(decideGameResume({ view: 'home', socketConnected: false, resuming: false }), 'connect');
+  // ...pero nunca dos orquestaciones en paralelo.
+  assert.equal(decideGameResume({ view: 'home', socketConnected: false, resuming: true }), 'wait');
 });

@@ -98,6 +98,31 @@ export function decideEntryAction(connected: boolean, busy: boolean): EntryDecis
   return { ok: true };
 }
 
+export type GameResumeAction = 'skip' | 'wait' | 'restore' | 'connect';
+
+/**
+ * Decide qué debe hacer el juego al reanudar tras volver del Content Studio
+ * (o en la entrada normal).
+ *
+ * - `skip`: se sigue en administración. El Studio es HTTP-only, así que no se
+ *   abre WebSocket ni se restaura sesión que pueda cambiar la vista.
+ * - `wait`: ya hay una orquestación de arranque en curso; no duplicarla.
+ * - `restore`: el transporte ya está abierto; solo falta re-vincular sesión.
+ * - `connect`: no hay transporte; hay que ejecutar ensureSocket().
+ *
+ * Nunca decide reenviar acciones no idempotentes: solo transporte/restauración.
+ */
+export function decideGameResume(opts: {
+  view: string;
+  socketConnected: boolean;
+  resuming: boolean;
+}): GameResumeAction {
+  if (opts.view === 'admin') return 'skip';
+  if (opts.socketConnected) return 'restore';
+  if (opts.resuming) return 'wait';
+  return 'connect';
+}
+
 export interface WaitForBackendDeps {
   connect: () => Promise<void>;
   probeHttp?: () => Promise<unknown>;
