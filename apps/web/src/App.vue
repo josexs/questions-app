@@ -904,13 +904,15 @@ function queryMyRating() {
 <template>
   <div class="app" :data-mode="room?.config.mode ?? createMode">
     <div class="bg-noise"></div>
-    <header class="topbar">
-      <button class="brand" @click="leaveRoom" aria-label="Ir al inicio">
-        <BrandLogo />
-      </button>
-      <div class="top-status">
-        <span v-if="room" class="code-chip" :title="room.code">{{ room.code }}</span>
-        <span v-if="me && room" class="me-chip">{{ me.alias }}</span>
+    <header class="topbar" :class="{ 'topbar-admin': view === 'admin' }">
+      <div class="topbar-inner">
+        <button class="brand" @click="leaveRoom" aria-label="Ir al inicio">
+          <BrandLogo />
+        </button>
+        <div class="top-status">
+          <span v-if="room" class="code-chip" :title="room.code">{{ room.code }}</span>
+          <span v-if="me && room" class="me-chip">{{ me.alias }}</span>
+        </div>
       </div>
     </header>
 
@@ -952,6 +954,10 @@ function queryMyRating() {
           </div>
         </div>
         <div class="hero-cards" aria-hidden="true">
+          <span class="glow glow-a"></span>
+          <span class="glow glow-b"></span>
+          <span class="spark spark-a">✦</span>
+          <span class="spark spark-b">✦</span>
           <div class="float-card question-float">
             <span class="card-label">PREGUNTA</span>
             <p>¿Qué hay en la nevera a las 3 de la mañana?</p>
@@ -960,14 +966,109 @@ function queryMyRating() {
             <span class="card-label dark">RESPUESTA</span>
             <p>Un tupper misterioso del fondo de la nevera.</p>
           </div>
+          <div class="vote-float">👍 5 votos</div>
           <div class="sticker">3-10 jugadores</div>
           <div class="sticker sticker2">en tiempo real</div>
         </div>
       </section>
-      <section class="how">
-        <div class="how-step"><span class="how-n">1</span><h3>Crea o únete</h3><p>Una sala privada con código. Sin registro.</p></div>
-        <div class="how-step"><span class="how-n">2</span><h3>Responde</h3><p>Elige carta o escribe tu barbaridad. El reloj no espera.</p></div>
-        <div class="how-step"><span class="how-n">3</span><h3>Vota y gana</h3><p>Voto anónimo, puntos y drama. +3 a la ganadora.</p></div>
+
+      <div class="ticker" aria-hidden="true">
+        <div class="ticker-track">
+          <span>RESPONDE</span><i>✦</i><span class="t-pink">VOTA</span><i>✦</i><span>GANA</span><i>✦</i><span class="t-violet">PIERDE CON ESTILO</span><i>✦</i>
+          <span>RESPONDE</span><i>✦</i><span class="t-pink">VOTA</span><i>✦</i><span>GANA</span><i>✦</i><span class="t-violet">PIERDE CON ESTILO</span><i>✦</i>
+        </div>
+      </div>
+
+      <section class="demo">
+        <div class="section-title">
+          <p class="eyebrow">Así se juega</p>
+          <h2 class="display small">Una ronda. <span class="acid">Cuatro pasos.</span> Cero vergüenza.</h2>
+          <p class="lede">Esto es lo que pasa entre que alguien lee la pregunta y alguien pierde amigos.</p>
+        </div>
+        <div class="demo-grid">
+          <article class="demo-scene">
+            <span class="scene-tag">01 · Pregunta</span>
+            <div class="scene-card scene-q">
+              <span class="card-label">PREGUNTA</span>
+              <p>¿Qué hay en la nevera a las 3 de la mañana?</p>
+            </div>
+            <p class="scene-cap">Alguien lee la pregunta en alto. El reloj no espera.</p>
+          </article>
+          <article class="demo-scene">
+            <span class="scene-tag">02 · Respuestas</span>
+            <div class="scene-stack">
+              <div class="mini-card mc-a">Un tupper misterioso.</div>
+              <div class="mini-card mc-b">La última cerveza.</div>
+              <div class="mini-card mc-c">Queso con fecha sospechosa.</div>
+            </div>
+            <p class="scene-cap">Cada jugador responde: carta del mazo o su propia barbaridad.</p>
+          </article>
+          <article class="demo-scene">
+            <span class="scene-tag">03 · Votación</span>
+            <div class="scene-votes">
+              <div class="vote-row"><span>Un tupper misterioso.</span><strong>5</strong></div>
+              <div class="vote-row"><span>La última cerveza.</span><strong>2</strong></div>
+              <div class="vote-row"><span>Queso con fecha sospechosa.</span><strong>3</strong></div>
+              <span class="anon-chip">Voto anónimo</span>
+            </div>
+            <p class="scene-cap">Todos votan en anónimo. Nadie puede votarse a sí mismo.</p>
+          </article>
+          <article class="demo-scene">
+            <span class="scene-tag">04 · Ganadora</span>
+            <div class="scene-card scene-win">
+              <span class="win-badge">+3</span>
+              <p>“Un tupper misterioso.”</p>
+              <span class="win-sub">La peor idea gana</span>
+            </div>
+            <p class="scene-cap">La más votada se lleva los puntos y la vergüenza ajena.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="modes">
+        <div class="section-title">
+          <p class="eyebrow">Tres formas de liar</p>
+          <h2 class="display small">Elige tu <span class="pink">nivel de caos.</span></h2>
+        </div>
+        <div class="mode-showcase">
+          <article class="mode-block familiar">
+            <span class="mode-emoji">🧸</span>
+            <h3>Familiar</h3>
+            <p>Absurdo para todos los públicos.</p>
+          </article>
+          <article class="mode-block adult">
+            <span class="mode-emoji">🔞</span>
+            <h3>Adulto +18</h3>
+            <p>Humor picante. Solo mayores.</p>
+          </article>
+          <article class="mode-block chaos">
+            <span class="mode-emoji">🌀</span>
+            <h3>Caos</h3>
+            <p>Reglas raras, risas peores.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="why">
+        <div class="section-title">
+          <p class="eyebrow">Por qué engancha</p>
+          <h2 class="display small">Lo que lo hace <span class="acid">distinto.</span></h2>
+        </div>
+        <div class="why-grid">
+          <div class="why-item"><strong>Voto anónimo</strong><p>Nadie sabe quién votó qué. Mejor así.</p></div>
+          <div class="why-item"><strong>Sin registro</strong><p>Código de sala y alias. Nada más.</p></div>
+          <div class="why-item"><strong>En tiempo real</strong><p>Todo el mundo juega a la vez.</p></div>
+          <div class="why-item"><strong>3–10 jugadores</strong><p>Cuanto más grande la mesa, peor la idea ganadora.</p></div>
+          <div class="why-item"><strong>Que gane la peor idea</strong><p>Responder es obligatorio; tener vergüenza, no.</p></div>
+          <div class="why-item"><strong>+18 cuando toca</strong><p>Solo en salas Adulto y con aviso aceptado.</p></div>
+        </div>
+      </section>
+
+      <section class="final-cta">
+        <p class="eyebrow">Última llamada</p>
+        <h2 class="display">¿A qué esperas para <span class="acid">liarla?</span></h2>
+        <p class="lede">Crea la sala, pasa el código y que tus amigos se retraten.</p>
+        <button class="cta big-cta" @click="goCreate">Crear partida</button>
       </section>
       <p class="admin-link"><a href="#/admin" @click.prevent="goAdmin">Content Studio (equipo editorial)</a></p>
     </main>
@@ -1362,7 +1463,9 @@ function queryMyRating() {
   padding-bottom: env(safe-area-inset-bottom);
 }
 .bg-noise { position: fixed; inset: 0; background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size: 18px 18px; pointer-events: none; opacity: .5; }
-.topbar { position: sticky; top: 0; z-index: 30; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; padding-top: calc(12px + env(safe-area-inset-top)); background: rgba(18,16,24,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.topbar { position: sticky; top: 0; z-index: 30; background: rgba(18,16,24,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.topbar-inner { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; max-width: 1240px; margin: 0 auto; padding: 12px 16px; padding-top: calc(12px + env(safe-area-inset-top)); }
+.topbar-admin .topbar-inner { max-width: none; }
 .brand { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: inherit; padding: 0; cursor: pointer; min-height: 44px; }
 .top-status { display: flex; gap: 8px; align-items: center; }
 .code-chip { background: rgba(255,210,31,.12); color: var(--acid); border: 1px solid rgba(255,210,31,.35); padding: 8px 12px; border-radius: 999px; font-weight: 800; font-size: .8rem; letter-spacing: .06em; }
@@ -1381,6 +1484,10 @@ function queryMyRating() {
 .link-btn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .screen { position: relative; z-index: 1; padding: 20px 16px 40px; max-width: 1180px; margin: 0 auto; width: 100%; }
 .screen.admin { max-width: none; padding: 0; margin: 0; }
+.screen.admin > .back { margin: 16px 24px 0; }
+@media (max-width: 980px) {
+  .screen.admin > .back { margin: 12px 12px 0; }
+}
 .screen.home { max-width: 1240px; padding-top: 14px; }
 .eyebrow { color: var(--acid); font-weight: 700; text-transform: uppercase; letter-spacing: .14em; font-size: .74rem; margin: 0 0 10px; }
 .display { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; line-height: .95; letter-spacing: -.03em; font-size: clamp(2.2rem, 9vw, 5.2rem); margin: 0; }
@@ -1426,21 +1533,83 @@ function queryMyRating() {
 .join-card .cta.ghost { border-color: rgba(246,242,232,.32); color: var(--ink); background: rgba(255,255,255,.04); }
 .join-card .cta.ghost:hover:not(:disabled) { border-color: var(--acid); color: var(--acid); background: rgba(255,210,31,.08); }
 .join-card .cta.ghost:disabled { opacity: 1; color: #938ca7; border-color: rgba(255,255,255,.14); background: rgba(255,255,255,.025); box-shadow: none; cursor: not-allowed; }
-.hero-cards { position: relative; min-height: 210px; display: block; margin-top: 4px; }
-.float-card { position: absolute; border-radius: 18px; padding: 14px 16px; box-shadow: 0 14px 30px rgba(0,0,0,.32); }
-.question-float { background: var(--acid); color: #121018; width: min(62%, 260px); left: 2%; top: 8px; transform: rotate(-3deg); z-index: 2; }
-.question-float p { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.05rem; font-weight: 800; line-height: 1.15; margin: 6px 0 0; }
-.answer-float { background: var(--surface2); border: 1px solid rgba(255,255,255,.14); width: min(52%, 220px); right: 2%; top: 46%; transform: rotate(4deg); z-index: 3; }
-.answer-float p { font-size: .86rem; font-weight: 700; line-height: 1.3; margin: 6px 0 0; }
+/* Hero: composición de cartas */
+.hero-cards { position: relative; min-height: 280px; margin-top: 8px; }
+.hero-cards .glow { position: absolute; border-radius: 50%; filter: blur(46px); opacity: .5; pointer-events: none; }
+.glow-a { width: 190px; height: 190px; background: var(--pink); left: 6%; top: 12%; }
+.glow-b { width: 170px; height: 170px; background: var(--violet); right: 2%; bottom: 10%; }
+.spark { position: absolute; color: var(--acid); font-size: 1.15rem; opacity: .9; }
+.spark-a { right: 8%; top: 4%; transform: rotate(12deg); }
+.spark-b { left: 3%; bottom: 14%; color: var(--pink); transform: rotate(-14deg); }
+.float-card { position: absolute; border-radius: 18px; padding: 14px 16px; box-shadow: 0 18px 36px rgba(0,0,0,.4); }
+.question-float { background: var(--acid); color: #121018; width: min(72%, 300px); left: 0; top: 26px; transform: rotate(-4deg); z-index: 2; }
+.question-float p { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.12rem; font-weight: 800; line-height: 1.1; margin: 6px 0 0; }
+.answer-float { background: var(--surface2); border: 1px solid rgba(255,255,255,.16); width: min(62%, 250px); right: 0; top: 138px; transform: rotate(5deg); z-index: 3; }
+.answer-float p { font-size: .9rem; font-weight: 700; line-height: 1.3; margin: 6px 0 0; }
+.vote-float { position: absolute; z-index: 4; left: 6%; bottom: 10px; background: rgba(31,27,43,.95); border: 1px solid rgba(255,210,31,.5); color: var(--acid); border-radius: 999px; padding: 8px 14px; font-weight: 800; font-size: .8rem; transform: rotate(-3deg); box-shadow: 0 10px 24px rgba(0,0,0,.35); }
 .card-label { font-size: .62rem; font-weight: 800; letter-spacing: .12em; color: #4a5a10; display: block; }
 .card-label.dark { color: var(--pink); }
-.sticker { position: absolute; left: 4%; bottom: 8px; background: var(--pink); color: #121018; padding: 7px 12px; border-radius: 999px; font-weight: 800; font-size: .78rem; transform: rotate(-5deg); }
+.sticker { position: absolute; left: 2%; bottom: 58px; background: var(--pink); color: #121018; padding: 7px 12px; border-radius: 999px; font-weight: 800; font-size: .78rem; transform: rotate(-5deg); z-index: 5; }
 .sticker2 { left: auto; right: 2%; top: 0; bottom: auto; background: var(--violet); color: white; padding: 7px 12px; font-size: .78rem; transform: rotate(7deg); }
-.how { display: grid; gap: 8px; margin-top: 20px; padding-top: 24px; border-top: 1px solid var(--line); }
-.how-step { padding: 14px 0; }
-.how-n { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: rgba(255,210,31,.12); color: var(--acid); font-weight: 800; margin-bottom: 10px; }
-.how-step h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; margin: 0 0 6px; }
-.how-step p { color: var(--muted); margin: 0; line-height: 1.6; }
+
+/* Cinta tipográfica de marca */
+.ticker { margin: 28px -16px 0; background: var(--acid); color: #121018; border-block: 2px solid #121018; overflow: hidden; transform: rotate(-1.2deg); }
+.ticker-track { display: flex; gap: 22px; align-items: center; width: max-content; padding: 10px 0; animation: ticker 26s linear infinite; }
+.ticker-track span { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1rem; letter-spacing: .08em; white-space: nowrap; }
+.ticker-track i { font-style: normal; font-size: .9rem; }
+.ticker-track .t-pink { color: var(--pink); }
+.ticker-track .t-violet { color: var(--violet); }
+@keyframes ticker { to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track { animation: none; }
+}
+
+/* Secciones de contenido */
+.section-title { margin: 36px 0 16px; }
+.section-title .lede { margin-top: 10px; }
+.demo-grid { display: grid; gap: 12px; }
+.demo-scene { background: rgba(255,255,255,.03); border: 1px solid var(--line); border-radius: 20px; padding: 14px; display: grid; gap: 10px; align-content: start; min-width: 0; }
+.scene-tag { font-size: .68rem; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--acid); }
+.scene-card { border-radius: 14px; padding: 12px 14px; }
+.scene-q { background: var(--acid); color: #121018; transform: rotate(-1.5deg); }
+.scene-q p { margin: 4px 0 0; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1rem; line-height: 1.2; }
+.scene-stack { display: grid; gap: 6px; }
+.mini-card { background: var(--surface2); border: 1px solid rgba(255,255,255,.14); border-radius: 12px; padding: 9px 12px; font-weight: 700; font-size: .84rem; }
+.mc-a { transform: rotate(-1deg); }
+.mc-b { transform: rotate(1.5deg); }
+.mc-c { transform: rotate(-.5deg); }
+.scene-votes { display: grid; gap: 6px; }
+.vote-row { display: flex; justify-content: space-between; gap: 10px; align-items: center; background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; font-size: .8rem; }
+.vote-row strong { color: var(--pink); font-family: 'Bricolage Grotesque', sans-serif; }
+.anon-chip { justify-self: start; background: rgba(195,30,253,.16); border: 1px solid rgba(195,30,253,.5); color: #e9a8ff; border-radius: 999px; padding: 4px 10px; font-size: .7rem; font-weight: 800; }
+.scene-win { position: relative; background: linear-gradient(135deg, rgba(255,210,31,.16), rgba(251,43,129,.14)); border: 1px solid rgba(255,210,31,.55); }
+.scene-win p { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 1.02rem; }
+.win-badge { position: absolute; right: 10px; top: -10px; background: var(--pink); color: #121018; border-radius: 999px; padding: 2px 10px; font-weight: 800; font-size: .8rem; transform: rotate(6deg); }
+.win-sub { color: var(--muted); font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+.scene-cap { margin: 0; color: var(--muted); font-size: .78rem; line-height: 1.45; }
+
+/* Modos */
+.mode-showcase { display: grid; gap: 12px; }
+.mode-block { border-radius: 22px; padding: 18px; border: 1px solid var(--line); display: grid; gap: 6px; align-content: start; transition: transform .15s; }
+.mode-block .mode-emoji { font-size: 1.8rem; }
+.mode-block h3 { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; }
+.mode-block p { margin: 0; color: var(--muted); }
+.mode-block.familiar { background: rgba(255,210,31,.08); border-color: rgba(255,210,31,.4); }
+.mode-block.adult { background: rgba(251,43,129,.08); border-color: rgba(251,43,129,.45); }
+.mode-block.chaos { background: rgba(195,30,253,.08); border-color: rgba(195,30,253,.45); }
+.mode-block:hover { transform: translateY(-2px) rotate(-.4deg); }
+
+/* Por qué engancha */
+.why-grid { display: grid; gap: 0 24px; }
+.why-item { border-top: 1px solid var(--line); padding: 14px 0; }
+.why-item strong { display: block; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.05rem; margin-bottom: 4px; }
+.why-item p { margin: 0; color: var(--muted); font-size: .9rem; line-height: 1.5; }
+
+/* CTA final */
+.final-cta { position: relative; margin: 40px -16px 0; padding: 36px 16px; background: radial-gradient(120% 100% at 0% 0%, rgba(195,30,253,.18), transparent 55%), radial-gradient(100% 100% at 100% 100%, rgba(251,43,129,.2), transparent 55%); border-top: 1px solid var(--line); display: grid; gap: 12px; justify-items: start; overflow: hidden; }
+.final-cta .display { font-size: clamp(2rem, 7vw, 3.4rem); margin: 0; }
+.final-cta .lede { margin: 0; }
+.big-cta { margin-top: 6px; }
 .create-layout { display: grid; gap: 20px; }
 .panel { background: rgba(31,27,43,.72); border: 1px solid var(--line); border-radius: 28px; padding: 20px; }
 .field-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
@@ -1566,9 +1735,10 @@ function queryMyRating() {
 .footer { position: relative; z-index: 1; padding: 24px 16px calc(32px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
 @media (min-width: 760px) {
   .screen { padding: 32px 28px 56px; }
+  .topbar-inner { padding-left: 28px; padding-right: 28px; }
   .screen.home { padding-top: 24px; }
   .banner { width: calc(100% - 56px); }
-  .hero { grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: clamp(28px, 4vw, 52px); padding: 10px 0 0; align-items: center; }
+  .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(28px, 4vw, 52px); padding: 10px 0 0; align-items: center; }
   .hero-title { font-size: clamp(2.5rem, 5.2vw, 4.05rem); }
   .hero .eyebrow { font-size: .72rem; margin-bottom: 10px; }
   .hero .lede { margin-top: 16px; font-size: 1rem; line-height: 1.6; max-width: 56ch; }
@@ -1577,19 +1747,28 @@ function queryMyRating() {
   .join-card .compact-field { gap: 7px; }
   .join-card .field span { font-size: .92rem; }
   .small-check { font-size: .86rem; }
-  .hero-cards { min-height: 370px; margin-top: 0; }
+  .hero-cards { min-height: 470px; margin-top: 0; }
   .float-card { border-radius: 22px; padding: 20px 22px; }
-  .question-float { width: min(64%, 350px); left: 0; top: 34px; }
-  .question-float p { font-size: clamp(1.05rem, 1.55vw, 1.65rem); line-height: 1.08; margin-top: 8px; }
-  .answer-float { width: min(54%, 300px); right: 0; top: 156px; border-width: 2px; }
-  .answer-float p { font-size: clamp(.82rem, 1vw, 1.05rem); margin-top: 8px; }
+  .question-float { width: min(74%, 400px); left: 0; top: 44px; }
+  .question-float p { font-size: clamp(1.3rem, 1.9vw, 1.8rem); line-height: 1.08; margin-top: 8px; }
+  .answer-float { width: min(60%, 330px); right: 0; top: 250px; border-width: 2px; }
+  .answer-float p { font-size: clamp(.95rem, 1.2vw, 1.12rem); margin-top: 8px; }
+  .vote-float { left: 4%; bottom: 92px; padding: 10px 16px; font-size: .9rem; }
   .card-label { font-size: .66rem; letter-spacing: .14em; }
-  .sticker { left: 2%; bottom: 22px; padding: 9px 14px; font-size: .88rem; transform: rotate(-6deg); }
+  .sticker { left: 2%; bottom: 30px; padding: 9px 14px; font-size: .88rem; transform: rotate(-6deg); }
   .sticker2 { left: auto; bottom: auto; right: 1%; top: 0; padding: 9px 14px; font-size: .82rem; transform: rotate(8deg); }
+  .glow-a { width: 300px; height: 300px; }
+  .glow-b { width: 260px; height: 260px; }
+  .ticker { margin-left: -28px; margin-right: -28px; }
+  .ticker-track span { font-size: 1.15rem; }
+  .demo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .mode-showcase { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mode-block { padding: 22px; min-height: 150px; }
+  .why-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .final-cta { margin-left: -28px; margin-right: -28px; padding: 56px 28px; }
   .hero-actions .cta.full-mobile { width: auto; align-self: flex-start; }
   .hero-actions > .cta.full-mobile { min-width: 220px; }
   .hero-actions .join-card .cta.full-mobile { width: 100%; }
-  .how { grid-template-columns: repeat(3, 1fr); gap: 28px; }
   .create-layout { grid-template-columns: 1fr; max-width: 720px; }
   .mode-cards { grid-template-columns: repeat(3, 1fr); }
   .lobby-head { grid-template-columns: 1.2fr .8fr; }
@@ -1601,9 +1780,12 @@ function queryMyRating() {
   .sticky-action-inner { flex-direction: row; align-items: center; justify-content: space-between; }
   .action-btn { width: auto; min-width: 240px; }
 }
+@media (min-width: 1100px) {
+  .demo-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 @media (max-width: 420px) {
   .score-row { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; padding: 10px; }
-  .topbar { padding: 10px 12px; padding-top: calc(10px + env(safe-area-inset-top)); }
+  .topbar-inner { padding: 10px 16px; padding-top: calc(10px + env(safe-area-inset-top)); }
   .code { font-size: 2.2rem; }
   .question-card { padding: 20px 16px; }
   .winner-card { padding: 22px 16px; }

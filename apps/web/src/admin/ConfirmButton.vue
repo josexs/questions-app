@@ -55,16 +55,16 @@ onUnmounted(disarm);
   background: rgba(255, 255, 255, .04);
   border: 1px solid rgba(255, 255, 255, .18);
   color: inherit;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 6px 11px;
   font-size: .78rem;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
 }
-.cb-btn:hover { border-color: rgba(200, 243, 29, .6); }
+.cb-btn:hover { border-color: rgba(255, 210, 31, .6); }
 .cb-btn:disabled { opacity: .45; cursor: not-allowed; }
-.cb-btn:focus-visible { outline: 2px solid #c8f31d; outline-offset: 2px; }
+.cb-btn:focus-visible { outline: 2px solid #ffd21f; outline-offset: 2px; }
 .cb-danger { border-color: rgba(255, 92, 92, .5); color: #ff8a8a; }
 .cb-danger:hover { border-color: rgba(255, 92, 92, .9); background: rgba(255, 92, 92, .12); }
 .cb-armed { background: #ff5c5c; border-color: #ff5c5c; color: #2a0505; font-weight: 700; }
