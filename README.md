@@ -1,12 +1,35 @@
-# Caos en la Mesa
+<p align="center">
+  <img src="docs/assets/readme/logo.png" alt="Caos en la Mesa" width="260">
+</p>
 
-**A party game for friends.** Create a private room, invite everyone with a code, answer ridiculous questions and vote anonymously for the funniest response.
+<h1 align="center">Caos en la Mesa</h1>
 
-Caos en la Mesa is a mobile-first, real-time multiplayer web game. It is designed to be quick to join, easy to play together and fun without requiring player accounts.
+<p align="center">
+  <em>A party game for friends. Answer ridiculous questions, vote anonymously, and let the worst idea win.</em>
+</p>
+
+<p align="center">
+  <a href="https://github.com/josexs/questions-app/actions/workflows/ci.yml"><img src="https://github.com/josexs/questions-app/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+</p>
+
+<p align="center">
+  <a href="https://questions-web-zeta.vercel.app/"><strong>Play</strong></a> ·
+  <a href="docs/PRODUCT_SPEC.md">Documentation</a> ·
+  <a href="https://github.com/josexs/questions-app">GitHub</a>
+</p>
 
 > **Project status:** playable MVP under active development. This repository is not a public launch announcement; features and product decisions may still evolve.
 
+![Round screen: a question with its answer cards and the response timer](docs/assets/readme/round-desktop.png)
+
+<p align="center">
+  <img src="docs/assets/readme/results-mobile.png" alt="Mobile results screen: winning answer, votes and points" width="320">
+  <img src="docs/assets/readme/final-desktop.png" alt="Final leaderboard after the match" width="430">
+</p>
+
 ## The game
+
+Caos en la Mesa is a mobile-first, real-time multiplayer web game: quick to join, easy to play together and fun without player accounts.
 
 1. One player creates a private room and shares its code.
 2. Everyone joins with a nickname — no registration required.
@@ -25,160 +48,68 @@ The game handles round progression, timers, scoring and match state on the serve
 
 The product is designed for private groups, not public matchmaking.
 
-## What is in the MVP
+## What is included
 
-- Private rooms with shareable room codes.
+- Private rooms with shareable room codes (2–10 players).
 - Guest players and room-scoped identities.
-- Real-time lobby and match updates.
-- Configurable match settings and timers.
+- Real-time lobby and match updates, with configurable settings and timers.
 - Question-specific answer sets and optional free-text answers.
-- Anonymous answer reveal and voting.
-- Automatic scoring, leaderboard and round progression.
-- Reconnection support after temporary network loss.
-- Rematches and match history.
+- Anonymous answer reveal, one vote per player, automatic scoring and leaderboard.
+- Reconnection after temporary network loss, rematches and match history.
 - Content Studio for managing the editorial library.
 
 ## Content Studio
 
-The game uses an editorial library managed separately from the match engine.
+Content Studio (`#/admin`) is the admin area for creating, reviewing and publishing question units. A unit contains a question and its own answers; those answers belong to that question and are not mixed into a shared deck.
 
-Content Studio is the admin area for creating, reviewing and publishing question units. A unit contains a question and its own answers; those answers belong to that question and are not mixed into a shared deck.
+Editorial workflow: `draft → pending → approved → published`
 
-Editorial workflow:
+Only published, valid content is eligible for gameplay. Publishing is a human decision: AI-assisted drafting or review does not publish content automatically. See the [editorial guidelines](docs/EDITORIAL_GUIDELINES.md).
 
-`draft → pending → approved → published`
+## Architecture & stack
 
-Only published, valid content is eligible for gameplay. Publishing is a human decision: AI-assisted drafting or review does not publish content automatically.
-
-The legacy editorial library was retired. The current library is built from scratch, and production startup does not seed old or sample questions into the database.
-
-## Technology
-
-| Area | Technology |
-|---|---|
-| Web app | Vue 3, Vite, TypeScript |
-| Server | Node.js, Fastify, TypeScript |
-| Real-time transport | WebSocket |
-| Persistence | MongoDB Atlas |
-| Shared game logic | TypeScript workspace packages |
-| Tests | Node test runner, TypeScript tooling, isolated in-memory MongoDB |
+```mermaid
+flowchart LR
+  W["apps/web<br/>Vue 3 + Vite"] <-->|"HTTP + WebSocket"| S["apps/server<br/>Fastify + WebSocket"]
+  B["apps/playtest-bots<br/>WebSocket client"] -->|WebSocket| S
+  S --> P["packages/domain · protocol · content"]
+  S --> DB[("MongoDB")]
+```
 
 The repository is an npm workspaces monorepo:
 
-- `apps/web` — player experience and Content Studio.
-- `apps/server` — HTTP API, WebSocket gateway, game services and persistence.
+- `apps/web` — player experience and Content Studio (Vue 3, Vite, TypeScript).
+- `apps/server` — HTTP API, WebSocket gateway, game services and persistence (Node.js, Fastify).
 - `packages/domain` — domain rules and game model.
 - `packages/protocol` — client/server message contracts.
 - `packages/content` — editorial content types and validation.
-- `apps/playtest-bots` — tools for automated playtesting.
+- `apps/playtest-bots` — automated playtesting clients.
 
 There is no Redis dependency in the current MVP and gameplay does not require a runtime LLM or paid AI API.
 
 ## Run locally
 
-### Requirements
-
-- Node.js 22 or newer.
-- npm 10 or newer.
-- A MongoDB instance accessible from the server.
-
-### Install
+Requirements: Node.js 22+, npm 10+ and a MongoDB instance accessible from the server.
 
 ```bash
 git clone https://github.com/josexs/questions-app.git
 cd questions-app
 npm ci
-cp .env.example .env
+cp .env.example .env   # then set MONGODB_URI and MONGODB_DB
 ```
 
-Edit `.env` and set a valid `MONGODB_URI` and `MONGODB_DB`. The example file contains placeholders; do not commit real credentials.
-
-### Start the server and web app
-
-Run each command in its own terminal:
+Start each process in its own terminal:
 
 ```bash
 npm run dev:server
 npm run dev:web
 ```
 
-Default local addresses:
+Default local addresses: web at http://localhost:5173, API and health check at http://localhost:3002 (`/health`), WebSocket at `ws://localhost:3002/ws`.
 
-- Web app: http://localhost:5173
-- API and health check: http://localhost:3002
-- Health endpoint: http://localhost:3002/health
-- WebSocket: ws://localhost:3002/ws
+Useful root commands: `npm test`, `npm run typecheck`, `npm run build`, `npm run lint`. Tests and QA use isolated databases and fixtures; never point them at production. The root [`.env.example`](.env.example) documents every setting, and the [private beta checklist](docs/PRIVATE_BETA_CHECKLIST.md) covers deployment security.
 
-The web app reads `VITE_API_URL` and `VITE_WS_URL` from the environment. These values are embedded at build time, so configure them before building the frontend.
-
-## Development commands
-
-Run from the repository root:
-
-```bash
-# All workspace tests
-npm test
-
-# All workspace type checks
-npm run typecheck
-
-# Build all workspaces
-npm run build
-
-# Lint/type validation where configured
-npm run lint
-
-# Formatting check
-npm run format
-```
-
-Useful focused commands:
-
-```bash
-npm run test -w @party/server
-npm run test -w @party/web
-
-npm run typecheck -w @party/server
-npm run typecheck -w @party/web
-
-npm run build -w @party/server
-npm run build -w @party/web
-
-# Isolated backend QA
-npm run qa -w @party/server
-```
-
-Tests and QA should use isolated test databases/fixtures. Do not point test commands at the production database.
-
-## Configuration and security
-
-The root `.env.example` documents the local configuration. Important settings include:
-
-| Variable | Purpose |
-|---|---|
-| `MONGODB_URI` | MongoDB connection string |
-| `MONGODB_DB` | Database name |
-| `PORT` | HTTP server port (default `3002`) |
-| `ALLOWED_ORIGINS` | Comma-separated browser origins allowed by the server |
-| `ALLOW_NO_ORIGIN` | Whether requests without an Origin header are accepted |
-| `WS_MAX_PAYLOAD_BYTES` | Maximum inbound WebSocket payload size |
-| `RECONNECT_GRACE_MS` | Reconnection grace period |
-| `EXPIRY_SWEEP_MS` | Periodic expired-session cleanup interval |
-| `VITE_API_URL` | API URL embedded in the web build |
-| `VITE_WS_URL` | WebSocket URL embedded in the web build |
-
-For a public environment:
-
-- Use HTTPS and WSS.
-- Set `ALLOW_NO_ORIGIN=false`.
-- Configure `ALLOWED_ORIGINS` with the exact frontend origin(s); do not use a wildcard.
-- Use a strong, unique admin credential and the admin session flow.
-- Set secure cookie options when the frontend and API are deployed on separate HTTPS origins.
-- Never commit `.env`, tokens, database credentials or production data.
-
-See [the private beta checklist](docs/PRIVATE_BETA_CHECKLIST.md) before preparing a test deployment.
-
-## Project documentation
+## Documentation
 
 - [Product specification](docs/PRODUCT_SPEC.md) — game vision, rules and approved product behaviour.
 - [Editorial guidelines](docs/EDITORIAL_GUIDELINES.md) — standards for questions and answers.
@@ -188,8 +119,8 @@ See [the private beta checklist](docs/PRIVATE_BETA_CHECKLIST.md) before preparin
 
 The product specification and architecture records are the source of truth when implementation details or older notes disagree.
 
-## Contributing / working on the project
+## Contributing
 
 This is an actively developed personal project. Before changing gameplay, editorial behaviour or infrastructure, read the relevant product and architecture documents first.
 
-A good change should include focused tests for the behaviour it introduces, preserve server-side validation and avoid coupling the game rules to the UI or transport layer.
+A good change includes focused tests for the behaviour it introduces, preserves server-side validation and avoids coupling the game rules to the UI or transport layer.
