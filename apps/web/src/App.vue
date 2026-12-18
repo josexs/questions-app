@@ -9,6 +9,7 @@ import {
   OFFLINE_ACTION_MESSAGE,
   WAKING_MESSAGE,
   decideEntryAction,
+  decideGameResume,
   reconnectResync,
   reconcileBootPhaseOnStatus,
   waitForBackend,
@@ -24,6 +25,7 @@ import {
   classifyRoomError,
   createPendingRestore,
   isStaleTransportError,
+  inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
   parseInviteCodeHash,
   restoreDeadlineMs,
@@ -33,6 +35,7 @@ import {
   type PendingRestore,
 } from './entry-flow';
 import { changedFields, draftFromConfig } from './lobby-config';
+import { createOnceResources } from './once-resources';
 import { canConfirmVote, selfVoteAllowed } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 
@@ -82,10 +85,18 @@ function goAdmin() {
 }
 
 function goHome() {
+  const fromAdmin = view.value === 'admin';
   error.value = null;
   dropPendingCreate();
   view.value = 'home';
+  // En administración no hay listener hashchange: si el hash es una invitación
+  // (#/join/CODE) hay que aplicarla antes de reescribirlo, o se perdería.
+  applyInviteCode(inviteCodeBeforeLeavingAdmin(fromAdmin, window.location.hash));
   window.location.hash = '#/';
+  // Volver del Studio reanuda el juego: si el socket nunca llegó a abrirse
+  // (entrada directa en #/admin) o se cayó mientras tanto, se reconecta aquí
+  // sin exigir una recarga. En el resto de vistas el arranque ya está hecho.
+  if (fromAdmin) void resumeGameSession();
 }
 function goCreate() {
   error.value = null;
@@ -99,7 +110,7 @@ const actionLoading = ref(false);
 const voteLoading = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
-const connected = ref(true);
+const connected = ref(false);
 // Boot phase for cold starts (Render Free sleeps): 'connecting' is quiet,
 // 'waking' shows the non-blocking notice, 'failed' offers a retry. After
 // 'ready', later drops keep using the existing `connected` warn banner.
@@ -124,7 +135,10 @@ const now = ref(Date.now());
 
 const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
 const socket = new RoomSocket();
-let clockTimer: number | null = null;
+// Arranque del juego idempotente: el mismo ciclo sirve para la entrada normal y
+// para el regreso del Content Studio, sin duplicar reloj ni listener.
+const gameResources = createOnceResources(window);
+let resumingGame = false;
 
 // Entry flow: background session restore + blocking room join. The saved
 // session is only a *candidate* until the server confirms it; `me` is never
@@ -271,13 +285,15 @@ function flashNotice(msg: string) { notice.value = msg; setTimeout(() => { notic
 // invitado solo tenga que escribir su alias y unirse. Nunca hay auto-join
 // (el alias es obligatorio). Se aplica al arrancar y si el hash cambia con
 // la app ya abierta.
-function applyInviteHash(): boolean {
-  const code = parseInviteCodeHash(window.location.hash);
+function applyInviteCode(code: string | null): boolean {
   if (!code) return false;
   form.code = code;
   if (window.location.hash !== '#/') window.location.hash = '#/';
   flashNotice(`Código ${code} detectado. Escribe tu alias y únete a la partida.`);
   return true;
+}
+function applyInviteHash(): boolean {
+  return applyInviteCode(parseInviteCodeHash(window.location.hash));
 }
 
 const isHost = computed(() => !!room.value && !!me.value && room.value.hostPlayerId === me.value.playerId);
@@ -415,6 +431,7 @@ socket.onStatus((online) => {
     // restauración en el siguiente transporte útil (sin recarga).
     if (shouldAutoRestartRestore({
       online: true,
+      view: view.value,
       hasSavedSession: (() => { try { const s = loadSession(); return !!(s?.roomCode && s?.sessionToken); } catch { return false; } })(),
       hasSession: me.value !== null,
       restoring: restoringSession.value,
@@ -658,6 +675,9 @@ function retryConnection() {
 }
 
 function startRestoreFromSaved(): boolean {
+  // Mientras el usuario sigue en Content Studio no se restaura nada: la
+  // conexión puede terminar de establecerse allí y no debe cambiar su vista.
+  if (view.value === 'admin') return false;
   const saved = loadSession();
   if (!saved?.roomCode || !saved?.sessionToken) return false;
   // Candidate only: `me` stays null until the server confirms the session.
@@ -680,6 +700,29 @@ function startRestoreFromSaved(): boolean {
   return true;
 }
 
+async function resumeGameSession() {
+  // Idempotente: seguro en cada regreso del Content Studio y en la entrada normal.
+  applyInviteHash();
+  gameResources.ensureClock(() => { now.value = Date.now(); });
+  gameResources.ensureHashListener(applyInviteHash);
+  const action = decideGameResume({
+    view: view.value,
+    socketConnected: socket.connected,
+    resuming: resumingGame,
+  });
+  if (action === 'skip' || action === 'wait') return;
+  if (action === 'restore') { startRestoreFromSaved(); return; }
+  // Una sola orquestación de waitForBackend: connect() ya es single-flight,
+  // pero dos esperas en paralelo duplicarían la orquestación.
+  resumingGame = true;
+  try {
+    await ensureSocket();
+  } finally {
+    resumingGame = false;
+  }
+  if (socket.connected) startRestoreFromSaved();
+}
+
 onMounted(async () => {
   // Aceptar también la ruta /admin (además del hash #/admin): los
   // despliegues estáticos y el dev server sirven index.html aquí.
@@ -687,16 +730,19 @@ onMounted(async () => {
     window.location.hash = '#/admin';
   }
   if (window.location.hash === '#/admin') {
+    // El Studio es HTTP-only: se mantiene sin abrir WebSocket. Al volver,
+    // goHome() reanuda el juego con resumeGameSession().
     view.value = 'admin';
     return;
   }
-  applyInviteHash();
-  await ensureSocket();
-  clockTimer = window.setInterval(() => { now.value = Date.now(); }, 500);
-  window.addEventListener('hashchange', applyInviteHash);
-  startRestoreFromSaved();
+  await resumeGameSession();
 });
-onUnmounted(() => { if (clockTimer) window.clearInterval(clockTimer); window.removeEventListener('hashchange', applyInviteHash); clearJoinTimer(); clearRestoreTimer(); clearCreateTimer(); });
+onUnmounted(() => {
+  gameResources.dispose();
+  clearJoinTimer();
+  clearRestoreTimer();
+  clearCreateTimer();
+});
 
 // Keep the create form within what the units can actually offer. The server
 // re-validates at start with a clear error, but the UI must not offer

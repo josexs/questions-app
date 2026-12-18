@@ -156,6 +156,22 @@ export function parseInviteCodeHash(hash: string | null | undefined): string | n
 }
 
 /**
+ * Código de invitación que hay que aplicar ANTES de salir de Content Studio.
+ *
+ * En administración no hay listener `hashchange`, así que un `#/join/CODE`
+ * fijado allí (enlace pegado, atrás del navegador) se perdería si `goHome()`
+ * sobrescribe el hash primero. Fuera de administración el listener ya lo
+ * capturó al cambiar el hash: no se reaplica para no pisar el código que el
+ * usuario esté escribiendo.
+ */
+export function inviteCodeBeforeLeavingAdmin(
+  fromAdmin: boolean,
+  hash: string | null | undefined,
+): string | null {
+  return fromAdmin ? parseInviteCodeHash(hash) : null;
+}
+
+/**
  * Errores de transporte ya superados: el aviso de acción bloqueada sin
  * conexión y el timeout de sala/restauración. Se limpian al recuperar
  * transporte; nunca se aplica a errores de dominio ni a fallos de una
@@ -210,6 +226,8 @@ export function classifyEntrySuccess(opts: {
  */
 export function shouldAutoRestartRestore(opts: {
   online: boolean;
+  /** Vista actual: en administración nunca se inicia una restauración. */
+  view: string;
   hasSavedSession: boolean;
   hasSession: boolean;
   restoring: boolean;
@@ -218,6 +236,7 @@ export function shouldAutoRestartRestore(opts: {
 }): boolean {
   return (
     opts.online &&
+    opts.view !== 'admin' &&
     opts.hasSavedSession &&
     !opts.hasSession &&
     !opts.restoring &&
