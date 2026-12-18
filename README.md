@@ -87,7 +87,7 @@ There is no Redis dependency in the current MVP and gameplay does not require a 
 ```bash
 git clone https://github.com/josexs/questions-app.git
 cd questions-app
-npm install
+npm ci
 cp .env.example .env
 ```
 
