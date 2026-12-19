@@ -1,5 +1,11 @@
 # Integración de partida real (match-integration)
 
+> **Documento histórico (actualizado 2026-12-19).** Describe la integración de
+> la fase `feat/match-integration`; los tamaños de mazo y algunas cifras son
+> históricos. El estado vigente está en `README.md`,
+> `docs/PRODUCT_SPEC.md` y `docs/PRIVATE_BETA_CHECKLIST.md`. Se han corregido
+> solo los comandos y el estado de los pendientes que ya no coincidían.
+
 Estado a fecha del último commit de `feat/match-integration`.
 
 ## Arquitectura
@@ -33,7 +39,7 @@ Estado a fecha del último commit de `feat/match-integration`.
   las respuestas sueltas y las especiales se ignoran. Sin fallback a JSON:
   con la biblioteca vacía el inicio se rechaza.
 
-## Flujo conectado (verificado con 3 navegadores reales)
+## Flujo conectado (verificado en su momento con 3 navegadores reales; hoy el E2E automatizado es de protocolo)
 
 Crear sala → compartir código/enlace → unirse → lobby en vivo → empezar
 (host, mín. 2) → ofrecer las respuestas de la unidad → responder (carta de la
@@ -73,15 +79,26 @@ absolutos del servidor, puntuación 3/0 con empates, ganadores por total.
   "No hay unidades publicadas"; 1 unidad con 2 rondas → "insuficientes
   para 2 rondas").
 
-## Pendiente (no inventado, documentado)
+## Pendiente (estado actualizado 2026-12-19)
 
-- Entrar a mitad de partida (`join` sigue limitado a salas `waiting`).
-- Efectos de cartas especiales de Caos (solo datos `effect.id`; sin ejecución en el motor).
-- Catálogo de contenido ampliado (la biblioteca nueva se construye en Content Studio).
-- Contador atrás como display (el servidor manda); sonidos/hápticos.
-- Tests E2E modernos (protractor legacy no se usa); la cobertura real está en
-  `apps/server/test/match-flow.test.ts` (ciclo completo + 3 clientes WS) y el QA
-  aislado `npm run qa` (21 pasos E2E con unidades en memoria).
+- Entrar a mitad de partida: sigue sin implementarse. `join` solo acepta salas
+  `waiting`; se responde con `ROOM_IN_PROGRESS` / `ROOM_FINISHED` /
+  `ROOM_EXPIRED`. Es una decisión de producto, no un defecto.
+- Efectos de cartas especiales de Caos: siguen siendo solo datos `effect.id`
+  validados por `@party/content`; no hay ejecución en el motor. La
+  especificación las define como modificadores editoriales sin mecánicas
+  ejecutables.
+- Catálogo de contenido: se construye y publica en Content Studio. La
+  ampliación editorial es trabajo continuo, no una funcionalidad pendiente.
+- Contador atrás: es solo presentación; el servidor manda. Sonidos y hápticos
+  siguen sin implementarse.
+- E2E moderno de navegador: no existe todavía. La cobertura real está en
+  `apps/server/test/match-flow.test.ts` (ciclo completo + 3 clientes WS) y en
+  el QA aislado de protocolo, que se ejecuta con:
+  `QA_PORT=3200 npm run qa -w @party/server` (21 pasos, MongoDB en memoria).
+  El antiguo Protractor no se usa.
+- Resumen final: ya se entrega en `match.summary` (clasificación con posiciones
+  compartidas y respuestas ganadoras por ronda).
 
 ## Nombre del juego
 
@@ -92,11 +109,17 @@ Chaos). Renombrado en la app real y en el prototipo (sigue funcionando igual).
 
 ```bash
 npm install
-npm run dev:server   # :3002 (MongoDB según .env; MONGODB_DB=questions)
-npm run dev:web      # :5190
+npm run dev:server   # :3002 (MongoDB según .env; MONGODB_DB=<tu-base>)
+npm run dev:web      # :5173
 ```
 
 Abrir http://localhost:5173 en 3 ventanas/pestañas (o móviles en la misma
 red con `VITE_WS_URL`/`VITE_API_URL` apuntando al host): crear sala en una,
 unirse con el código en las otras, empezar y jugar.
 Prototipo aislado (mock): http://localhost:5173/prototype.
+
+QA de protocolo con 3 clientes y base en memoria (no toca Atlas):
+
+```bash
+QA_PORT=3200 npm run qa -w @party/server
+```
