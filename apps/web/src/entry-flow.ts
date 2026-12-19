@@ -223,6 +223,47 @@ export function attributeSessionRequest(
   return generation === log.generation ? 'current' : 'superseded';
 }
 
+export type ErrorResponseDecision = 'ignore' | 'handle';
+
+/**
+ * Decisión única para una respuesta de error ANTES de tocar estado visible
+ * (`error`, `loading`, `actionLoading`, `room`, `match`, `me`).
+ *
+ * - `ignore`: la respuesta es tardía; no debe alterar nada.
+ * - `handle`: sigue el flujo existente (restauración, entrada, sesión...).
+ *
+ * Reglas:
+ * 1. Petición `superseded` (enviada con una sesión anterior): se ignora.
+ * 2. Error de limpieza de sesión sin atribución positiva (`unknown`) que el
+ *    flujo de entrada demuestra tardío: se ignora.
+ * 3. Petición `current`: se procesa; un `INVALID_SESSION`/`SESSION_EXPIRED`
+ *    de la sesión vigente todavía puede limpiarla.
+ * 4. Códigos que no son de limpieza de sesión: sin cambios.
+ */
+export function decideErrorResponse(opts: {
+  log: SessionRequestLog;
+  requestId: string | null;
+  code: string | null;
+  ignored: ReadonlySet<string>;
+  consumed: ReadonlySet<string>;
+  pendingRestoreRequestId: string | null;
+  pendingRebindRequestId: string | null;
+  pendingJoinRequestId: string | null;
+  pendingCreateRequestId: string | null;
+}): ErrorResponseDecision {
+  // Un requestId ya ignorado (cancelado/sustituido) o consumado (su éxito ya
+  // se aplicó) no puede volver a decidir nada, aunque sea de esta generación.
+  if (opts.requestId && (opts.ignored.has(opts.requestId) || opts.consumed.has(opts.requestId))) {
+    return 'ignore';
+  }
+  const attribution = attributeSessionRequest(opts.log, opts.requestId);
+  if (attribution === 'superseded') return 'ignore';
+  if (isSessionCleanupCode(opts.code) && attribution !== 'current' && isLateSessionError(opts)) {
+    return 'ignore';
+  }
+  return 'handle';
+}
+
 /**
  * ¿El error corresponde a la creación de sala en curso? Con `requestId` se
  * exige coincidencia; sin él (rechazo de protocolo) lo atribuye la vista de

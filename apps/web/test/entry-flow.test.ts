@@ -12,6 +12,7 @@ import {
   classifyRoomError,
   createPendingRestore,
   createSessionRequestLog,
+  decideErrorResponse,
   deadRoomEntryOutcome,
   isLateRestoreResponse,
   isRestoreExpired,
@@ -478,23 +479,20 @@ const NO_PENDING: {
   pendingCreateRequestId: null,
 };
 
-/**
- * Misma decisión que App.vue: una petición sustituida se ignora siempre; una
- * sin atribución positiva solo se ignora si el flujo de entrada la demuestra
- * tardía. Ignorar implica no tocar error/loading/room/match/me.
- */
-function ignoresSessionError(
+/** Llama a la MISMA función que usa App.vue antes de tocar estado visible. */
+function decide(
   log: ReturnType<typeof createSessionRequestLog>,
   requestId: string | null,
+  code: string | null = 'INVALID_SESSION',
   pending: Partial<typeof NO_PENDING> = {},
-): boolean {
-  const attribution = attributeSessionRequest(log, requestId);
-  if (attribution === 'superseded') return true;
-  if (attribution === 'current') return false;
-  return isLateSessionError({
+  sets: { ignored?: string[]; consumed?: string[] } = {},
+) {
+  return decideErrorResponse({
+    log,
     requestId,
-    ignored: new Set(),
-    consumed: new Set(),
+    code,
+    ignored: new Set(sets.ignored ?? []),
+    consumed: new Set(sets.consumed ?? []),
     ...NO_PENDING,
     ...pending,
   });
@@ -504,7 +502,7 @@ test('atribución: un error de la sesión vigente se procesa y permite limpiarla
   const log = createSessionRequestLog();
   trackSessionRequest(log, 'vote-1');
   assert.equal(attributeSessionRequest(log, 'vote-1'), 'current');
-  assert.equal(ignoresSessionError(log, 'vote-1'), false);
+  assert.equal(decide(log, 'vote-1'), 'handle');
   assert.equal(isSessionCleanupCode('INVALID_SESSION'), true);
 });
 
@@ -517,8 +515,8 @@ test('atribución: el error tardío de una sesión anterior no limpia la nueva',
   trackSessionRequest(log, 'vote-b');
   assert.equal(attributeSessionRequest(log, 'leave-a'), 'superseded');
   assert.equal(attributeSessionRequest(log, 'vote-b'), 'current');
-  assert.equal(ignoresSessionError(log, 'leave-a'), true);
-  assert.equal(ignoresSessionError(log, 'vote-b'), false);
+  assert.equal(decide(log, 'leave-a'), 'ignore');
+  assert.equal(decide(log, 'vote-b'), 'handle');
 });
 
 test('atribución: tras abandonar la sala, la respuesta tardía no muestra error', () => {
@@ -526,25 +524,50 @@ test('atribución: tras abandonar la sala, la respuesta tardía no muestra error
   trackSessionRequest(log, 'rebind-a');
   trackSessionRequest(log, 'leave-a');
   rotateSessionGeneration(log); // clearSession() en leaveRoom
-  assert.equal(ignoresSessionError(log, 'leave-a'), true);
-  assert.equal(ignoresSessionError(log, 'rebind-a'), true);
+  assert.equal(decide(log, 'leave-a'), 'ignore');
+  assert.equal(decide(log, 'rebind-a'), 'ignore');
 });
 
 test('atribución: operación antigua mientras hay una entrada nueva pendiente', () => {
   const log = createSessionRequestLog();
   trackSessionRequest(log, 'old-cmd');
   rotateSessionGeneration(log); // se limpió la sesión anterior
-  assert.equal(ignoresSessionError(log, 'old-cmd', { pendingJoinRequestId: 'join-new' }), true);
+  assert.equal(decide(log, 'old-cmd', 'INVALID_SESSION', { pendingJoinRequestId: 'join-new' }), 'ignore');
   // La entrada vigente (sin sesión confirmada) sigue su curso normal:
-  assert.equal(ignoresSessionError(log, 'join-new', { pendingJoinRequestId: 'join-new' }), false);
+  assert.equal(decide(log, 'join-new', 'INVALID_SESSION', { pendingJoinRequestId: 'join-new' }), 'handle');
 });
 
 test('atribución: un requestId desconocido conserva la heurística de entrada', () => {
   const log = createSessionRequestLog();
   assert.equal(attributeSessionRequest(log, 'no-registrado'), 'unknown');
   assert.equal(attributeSessionRequest(log, null), 'unknown');
+  // Sin peticiones pendientes no se puede demostrar que sea tardío.
+  assert.equal(decide(log, 'no-registrado'), 'handle');
   // Error de un join ya cancelado: tardío por el registro de ignorados.
-  assert.equal(ignoresSessionError(log, 'join-viejo'), false);
+  assert.equal(decide(log, 'join-viejo', 'INVALID_SESSION', {}, { ignored: ['join-viejo'] }), 'ignore');
+});
+
+test('atribución: errores que no son de limpieza de sesión no se descartan', () => {
+  const log = createSessionRequestLog();
+  // Código de dominio sin atribución: lo procesa el flujo existente.
+  assert.equal(decide(log, 'x', 'ROOM_FULL', { pendingJoinRequestId: 'join-new' }), 'handle');
+  // Pero una respuesta de una sesión anterior se ignora con cualquier código.
+  trackSessionRequest(log, 'old');
+  rotateSessionGeneration(log);
+  assert.equal(decide(log, 'old', 'ROOM_FULL'), 'ignore');
+});
+
+test('atribución: restauración y rebind relevantes', () => {
+  const log = createSessionRequestLog();
+  // Restore vigente: su error se procesa (restore-stale/restore-failed).
+  assert.equal(decide(log, 'restore-1', 'INVALID_SESSION', { pendingRestoreRequestId: 'restore-1' }), 'handle');
+  // Error de otra petición mientras la restauración sigue pendiente: tardío.
+  assert.equal(decide(log, 'otra', 'INVALID_SESSION', { pendingRestoreRequestId: 'restore-1' }), 'ignore');
+  // Rebind vigente (registrado en la generación actual): se procesa.
+  trackSessionRequest(log, 'rebind-1');
+  assert.equal(decide(log, 'rebind-1', 'INVALID_SESSION', { pendingRebindRequestId: 'rebind-1' }), 'handle');
+  // Rebind ya consumado: no puede volver a limpiar la sesión.
+  assert.equal(decide(log, 'rebind-1', 'INVALID_SESSION', {}, { consumed: ['rebind-1'] }), 'ignore');
 });
 
 test('atribución: el registro es acotado (FIFO) y no hace crecer la memoria', () => {

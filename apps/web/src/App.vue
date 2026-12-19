@@ -28,11 +28,10 @@ import {
   createPendingRestore,
   createSessionRequestLog,
   deadRoomEntryOutcome,
+  decideErrorResponse,
   isCreateError,
-  isLateSessionError,
   isSessionCleanupCode,
   isStaleTransportError,
-  attributeSessionRequest,
   inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
   noticeAfterEnteringAdmin,
@@ -624,11 +623,20 @@ socket.on((msg) => {
         : typeof msg.payload?.requestId === 'string'
           ? (msg.payload.requestId as string)
           : null;
-    // Respuesta de una petición enviada con una sesión anterior (p. ej. el
-    // room.leave de la sesión A tras crear la B): no es atribuible a la sesión
-    // vigente, así que no toca error, loading, room, match ni me.
-    const attribution = attributeSessionRequest(sessionRequestLog, errRequestId);
-    if (attribution === 'superseded') {
+    // La decisión sobre la sesión se toma ANTES de clasificar o tocar estado
+    // visible: una respuesta tardía no modifica error/loading/actionLoading,
+    // room, match ni me, y no puede borrar una sesión posterior.
+    if (decideErrorResponse({
+      log: sessionRequestLog,
+      requestId: errRequestId,
+      code,
+      ignored: ignoredEntryRequestIds,
+      consumed: consumedEntryResponseIds,
+      pendingRestoreRequestId: pendingRestoreRequestId.value,
+      pendingRebindRequestId: pendingRebindRequestId.value,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      pendingCreateRequestId: pendingCreateRequestId.value,
+    }) === 'ignore') {
       // Solo se descarta el intento interno que originó la respuesta.
       if (errRequestId === pendingRebindRequestId.value) pendingRebindRequestId.value = null;
       return;
@@ -673,19 +681,6 @@ socket.on((msg) => {
       view.value = 'home';
       return;
     }
-    // La decisión sobre la sesión se toma ANTES de tocar estado visible: un
-    // error tardío no debe modificar error/loading ni borrar la sesión viva.
-    // Una petición atribuida a la sesión vigente no pasa por la heurística de
-    // entrada; sin atribución se conserva el comportamiento anterior.
-    if (isSessionCleanupCode(code) && attribution !== 'current' && isLateSessionError({
-      requestId: errRequestId,
-      ignored: ignoredEntryRequestIds,
-      consumed: consumedEntryResponseIds,
-      pendingRestoreRequestId: pendingRestoreRequestId.value,
-      pendingRebindRequestId: pendingRebindRequestId.value,
-      pendingJoinRequestId: pendingJoinRequestId.value,
-      pendingCreateRequestId: pendingCreateRequestId.value,
-    })) return;
     if (isCreateError({
       requestId: errRequestId,
       pendingCreateRequestId: pendingCreateRequestId.value,
