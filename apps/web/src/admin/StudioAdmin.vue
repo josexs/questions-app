@@ -2082,6 +2082,9 @@ onMounted(() => {
   --line: rgba(255, 255, 255, 0.1);
   max-width: none; width: 100%; margin: 0; padding: 20px 24px 48px; display: grid; gap: 18px; min-width: 0;
   color: var(--ink);
+  /* Safari iOS infla el texto en horizontal si no se fija explícitamente. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 .banner { display: flex; gap: 10px; align-items: center; justify-content: space-between; background: rgba(31, 27, 43, .9); border: 1px solid var(--line); padding: 12px 16px; border-radius: 14px; font-weight: 600; }
 .ok-banner { border-color: rgba(255, 210, 31, .45); }
@@ -2385,9 +2388,14 @@ select:disabled, .input:disabled { opacity: .5; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rank-subs { grid-template-columns: 1fr; }
 }
+/* iOS Safari amplía al enfocar campos < 16px. No depende del ancho: una
+   tablet táctil también lo hace, así que se aplica a cualquier puntero táctil
+   grueso (el zoom manual del juego no se toca: esto es solo el Admin). */
+@media (pointer: coarse) {
+  select, .input, textarea.input { font-size: 16px; }
+}
 @media (max-width: 720px) {
   .studio { padding: 12px 12px 40px; }
-  /* iOS Safari amplía al enfocar campos < 16px: igualar el mínimo en móvil. */
   select, .input { font-size: 16px; }
   .panel { padding: 14px; border-radius: 20px; }
   .detail-section, .m-card, .ws-card { padding: 14px; border-radius: 18px; }
@@ -2395,7 +2403,17 @@ select:disabled, .input:disabled { opacity: .5; }
   .ans-row .card-actions { justify-content: flex-start; }
   .team-list .card-row { grid-template-columns: minmax(0, 1fr); }
   .team-list .card-actions { justify-content: flex-start; }
-  .filters label { min-width: 0; flex: 1 1 45%; }
+  .filters label { min-width: 0; flex: 1 1 100%; }
+  .form-grid { grid-template-columns: 1fr; }
+  .card-row { grid-template-columns: minmax(0, 1fr); }
+  .card-row .card-actions { justify-content: flex-start; }
+  .answer-edit-row { flex-direction: column; align-items: stretch; }
+  .answer-edit-row .grow { flex-basis: auto; }
+  .dist-row { grid-template-columns: 64px minmax(0, 1fr) auto; }
+  .pagehead-side, .metrics-toolbar-side { width: 100%; }
+  .pagehead-side .btn, .pagehead-side .btn-mini, .metrics-toolbar-side .btn { flex: 1 1 auto; }
+  textarea.input { min-height: 90px; }
+  .prompt-box { font-size: .85rem; }
   .pager { flex-direction: column; align-items: stretch; }
   .page-nav { justify-content: center; }
   .qedit { font-size: 1.05rem !important; }

@@ -18,3 +18,8 @@ export function selfVoteAllowed(eligibleVoterCount: number): boolean {
 export function canConfirmVote(votedId: string | null, busy: boolean, alreadyVoted: boolean): boolean {
   return votedId !== null && !busy && !alreadyVoted;
 }
+
+/** Recuento de votos con singular/plural correcto: «1 voto», «2 votos». */
+export function votesLabel(count: number): string {
+  return `${count} ${count === 1 ? 'voto' : 'votos'}`;
+}
