@@ -31,6 +31,15 @@ RUN npm run build -w @party/domain \
 RUN npm prune --omit=dev
 
 FROM node:22-bookworm-slim AS runtime
+ARG VERSION=dev
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="caos-en-la-mesa-backend" \
+      org.opencontainers.image.source="https://github.com/josexs/questions-app" \
+      org.opencontainers.image.description="Caos en la Mesa backend (Fastify + WebSocket)" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
 ENV NODE_ENV=production
 WORKDIR /app
 
