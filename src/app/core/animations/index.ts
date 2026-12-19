@@ -1,1 +1,0 @@
-export { navAnimation } from './animations';
