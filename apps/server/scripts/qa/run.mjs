@@ -53,7 +53,7 @@ const mongod = await MongoMemoryServer.create({ instance: { dbName } });
 const env = { ...process.env, MONGODB_URI: mongod.getUri(), MONGODB_DB: dbName, PORT: String(port) };
 
 console.log('[qa] arrancando servidor aislado...');
-const server = spawn('npx', ['tsx', '--env-file=../../.env', 'src/index.ts'], { cwd: serverDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn('npx', ['tsx', '--env-file-if-exists=../../.env', 'src/index.ts'], { cwd: serverDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let serverLog = '';
 server.stdout.on('data', (d) => { serverLog += d; });
 server.stderr.on('data', (d) => { serverLog += d; });

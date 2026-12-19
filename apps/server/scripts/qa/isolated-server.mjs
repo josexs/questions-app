@@ -10,7 +10,7 @@
  *   QA_PORT   Puerto HTTP del servidor (defecto 3200).
  *   QA_DB     Nombre de la base aislada (defecto qa_<timestamp>).
  *
- * El resto de la configuración se lee del `.env` raíz como siempre; solo
+ * El resto de la configuración se lee del `.env` raíz si existe; solo
  * MONGODB_URI y MONGODB_DB se sustituyen (variables de entorno existentes
  * tienen prioridad sobre `--env-file`, así que Atlas queda desconectado).
  */
@@ -68,7 +68,7 @@ console.log(`[qa] mongo en memoria listo. Base aislada: "${dbName}".`);
   }
 }
 
-const child = spawn('npx', ['tsx', '--env-file=../../.env', 'src/index.ts'], {
+const child = spawn('npx', ['tsx', '--env-file-if-exists=../../.env', 'src/index.ts'], {
   cwd: serverDir,
   env: { ...process.env, MONGODB_URI: uri, MONGODB_DB: dbName, PORT: String(port) },
   stdio: 'inherit',
@@ -104,7 +104,7 @@ for (;;) {
     if (res.ok) {
       const body = await res.json();
       console.log(`[qa] LISTO en ${(Date.now() - t0) / 1000}s: http://localhost:${port}/health -> ${body.status} (mongo ${body.checks?.mongo?.version ?? '?'})`);
-      console.log(`[qa] Frontend: abre http://localhost:5173 (VITE_WS_URL por defecto apunta a localhost:3002; si usas otro puerto, exporta VITE_WS_URL antes de levantar vite).`);
+      console.log(`[qa] Frontend: sirve apps/web con VITE_WS_URL=ws://localhost:${port}/ws y VITE_API_URL=http://localhost:${port} antes de levantar Vite.`);
       console.log('[qa] Datos 100% aislados en memoria. Ctrl+C para detener y descartar todo.');
       break;
     }
