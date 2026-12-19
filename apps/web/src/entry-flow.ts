@@ -166,6 +166,64 @@ export function isLateSessionError(opts: {
 }
 
 /**
+ * Atribución de respuestas a la sesión que originó cada petición.
+ *
+ * Cada sesión confirmada tiene una generación propia. Al enviar un comando con
+ * credenciales se registra su requestId con la generación vigente; si la sesión
+ * cambia (entrada nueva, abandono, limpieza) la generación avanza y las
+ * peticiones anteriores dejan de ser atribuibles a la sesión actual. Así una
+ * respuesta tardía de la sesión A nunca puede limpiar ni alterar la sesión B.
+ *
+ * El registro es FIFO y acotado: es una salvaguarda de atribución, no un
+ * historial; una petición desalojada se trata como no demostrablemente tardía
+ * (comportamiento conservador: se mantiene el flujo existente).
+ */
+export interface SessionRequestLog {
+  generation: number;
+  sent: Map<string, number>;
+}
+
+export const SESSION_REQUEST_LOG_LIMIT = 200;
+
+export function createSessionRequestLog(): SessionRequestLog {
+  return { generation: 0, sent: new Map() };
+}
+
+/** La sesión confirmada cambia (nueva, sustituida o cerrada). */
+export function rotateSessionGeneration(log: SessionRequestLog): void {
+  log.generation += 1;
+}
+
+/** Registra una petición con credenciales bajo la generación vigente. */
+export function trackSessionRequest(log: SessionRequestLog, requestId: string): void {
+  log.sent.delete(requestId);
+  log.sent.set(requestId, log.generation);
+  if (log.sent.size > SESSION_REQUEST_LOG_LIMIT) {
+    const oldest = log.sent.keys().next().value;
+    if (oldest !== undefined) log.sent.delete(oldest);
+  }
+}
+
+/**
+ * Atribución de una petición a la sesión vigente:
+ * - `current`: se envió con la sesión actual (su error es actual).
+ * - `superseded`: se envió con una sesión anterior (su respuesta es tardía).
+ * - `unknown`: sin requestId o sin registro (p. ej. rechazo de protocolo);
+ *   se delega en la atribución del flujo de entrada.
+ */
+export type SessionRequestAttribution = 'current' | 'superseded' | 'unknown';
+
+export function attributeSessionRequest(
+  log: SessionRequestLog,
+  requestId: string | null | undefined,
+): SessionRequestAttribution {
+  if (!requestId) return 'unknown';
+  const generation = log.sent.get(requestId);
+  if (generation === undefined) return 'unknown';
+  return generation === log.generation ? 'current' : 'superseded';
+}
+
+/**
  * ¿El error corresponde a la creación de sala en curso? Con `requestId` se
  * exige coincidencia; sin él (rechazo de protocolo) lo atribuye la vista de
  * creación mientras está cargando y no hay join/restore en curso.
