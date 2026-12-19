@@ -49,9 +49,46 @@ export function noticeAfterEnteringAdmin(notice: string | null): string | null {
 export function deadRoomEntryOutcome(opts: {
   view: string;
   notice: string | null;
+  /** Aviso a mostrar cuando la sala está muerta (por defecto, partida terminada). */
+  noticeText?: string;
 }): { view: 'admin' | 'home'; notice: string | null } {
   if (!canShowMatchNotice(opts.view)) return { view: 'admin', notice: opts.notice };
-  return { view: 'home', notice: MATCH_FINISHED_NOTICE };
+  return { view: 'home', notice: opts.noticeText ?? MATCH_FINISHED_NOTICE };
+}
+
+/** Aviso neutro cuando la sala expiró (sin actividad o sin jugadores). */
+export const ROOM_EXPIRED_NOTICE =
+  'La sala ha expirado. Crea una sala nueva o únete con un código.';
+
+export type TerminalRoomAction = 'ignore' | 'keep-match' | 'notice-and-home';
+
+/**
+ * Reacción a un `room.state` con estado terminal (`expired`/`finished`).
+ *
+ * - `ignore`: no es la sala de la sesión actual (broadcast obsoleto) o el
+ *   estado no es terminal; no se toca nada.
+ * - `keep-match`: la partida sigue viva en pantalla (fase de resultados y
+ *   revancha disponibles); la sala terminada NO debe sacar al usuario.
+ * - `notice-and-home`: el lobby (o cualquier vista sin partida viva) muestra
+ *   una sala que ya no admite nada: aviso neutro y limpieza.
+ *
+ * No confunde `match.phase === 'results'` con una sala terminada: mientras la
+ * partida no esté terminada, la fase de resultados no es un estado terminal.
+ */
+export function terminalRoomAction(opts: {
+  view: string;
+  roomStatus: string;
+  matchStatus: string | null;
+  currentRoomCode: string | null;
+  incomingRoomCode: string;
+}): TerminalRoomAction {
+  if (!opts.currentRoomCode || opts.incomingRoomCode !== opts.currentRoomCode) return 'ignore';
+  if (opts.roomStatus !== 'expired' && opts.roomStatus !== 'finished') return 'ignore';
+  // Una partida terminada con resultados en pantalla conserva la revancha.
+  if (opts.roomStatus === 'finished' && opts.matchStatus === 'finished' && opts.view === 'game') {
+    return 'keep-match';
+  }
+  return 'notice-and-home';
 }
 
 /**

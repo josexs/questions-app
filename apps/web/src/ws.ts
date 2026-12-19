@@ -1,4 +1,5 @@
 import { appConfig } from './config';
+import { shouldAutoReconnectAfterClose } from './tab-session';
 
 type Handler = (msg: any) => void;
 type StatusHandler = (online: boolean) => void;
@@ -7,6 +8,7 @@ export class RoomSocket {
   private ws: WebSocket | null = null;
   private handlers = new Set<Handler>();
   private statusHandlers = new Set<StatusHandler>();
+  private closeHandlers = new Set<(code: number, reason: string) => void>();
   private reconnectTimer: number | null = null;
   private connecting: Promise<void> | null = null;
   private userClosed = false;
@@ -76,10 +78,23 @@ export class RoomSocket {
           // ignore malformed
         }
       });
-      sock.addEventListener('close', () => {
+      sock.addEventListener('close', (ev) => {
         // Close de una instancia que ya no es la vigente: ignorar.
         if (!isCurrent()) return;
+        // Algunos transportes/entornos no adjuntan CloseEvent: sin código se
+        // asume cierre normal y se conserva la reconexión previa.
+        const code = typeof ev?.code === 'number' ? ev.code : 1000;
+        const reason = typeof ev?.reason === 'string' ? ev.reason : '';
+        for (const h of this.closeHandlers) {
+          try { h(code, reason); } catch { /* ignore */ }
+        }
         markDown();
+        // 4001 = otra pestaña/dispositivo reemplazó esta conexión: reconectar
+        // en bucle haría que ambas pestañas se expulsen mutuamente.
+        if (!shouldAutoReconnectAfterClose(code)) {
+          this.userClosed = true;
+          return;
+        }
         // Re-establish the transport even without a session yet, unless the
         // user explicitly closed it: a drop before login must not brick the UI.
         // Transporte únicamente: no se envía ningún comando aquí. La capa de
@@ -94,6 +109,9 @@ export class RoomSocket {
 
   /** Called on every open/close so the UI can show offline state and re-sync. */
   onStatus(handler: StatusHandler) { this.statusHandlers.add(handler); return () => this.statusHandlers.delete(handler); }
+
+  /** Código y motivo del cierre (p. ej. 4001 = sesión reemplazada). */
+  onClose(handler: (code: number, reason: string) => void) { this.closeHandlers.add(handler); return () => this.closeHandlers.delete(handler); }
 
   private emitStatus(online: boolean) {
     this.statusHandlers.forEach((h) => {

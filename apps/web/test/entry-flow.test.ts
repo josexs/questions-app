@@ -4,6 +4,7 @@ import {
   JOIN_TIMEOUT_MESSAGE,
   JOIN_TIMEOUT_MS,
   MATCH_FINISHED_NOTICE,
+  ROOM_EXPIRED_NOTICE,
   RESTORE_TRANSPORT_WAIT_MS,
   STALE_RESTORE_NOTICE,
   attributeSessionRequest,
@@ -30,6 +31,7 @@ import {
   shouldAutoRestartRestore,
   shouldPreserveDraftOnEntry,
   shouldResendRestore,
+  terminalRoomAction,
   trackSessionRequest,
   SESSION_REQUEST_LOG_LIMIT,
 } from '../src/entry-flow.js';
@@ -577,4 +579,38 @@ test('atribución: el registro es acotado (FIFO) y no hace crecer la memoria', (
   // Desalojado: no se puede demostrar que sea tardío (comportamiento conservador).
   assert.equal(attributeSessionRequest(log, 'r-0'), 'unknown');
   assert.equal(attributeSessionRequest(log, `r-${SESSION_REQUEST_LOG_LIMIT + 24}`), 'current');
+});
+
+// --- Estados terminales de sala ---
+
+test('sala terminal en el lobby: aviso neutro y limpieza', () => {
+  assert.equal(terminalRoomAction({ view: 'lobby', roomStatus: 'expired', matchStatus: null, currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' }), 'notice-and-home');
+  assert.equal(terminalRoomAction({ view: 'lobby', roomStatus: 'finished', matchStatus: 'finished', currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' }), 'notice-and-home');
+});
+
+test('sala terminal: no confundir la fase results con una sala terminada', () => {
+  // Partida en results con la sala aún viva: la pantalla no se toca.
+  assert.equal(terminalRoomAction({ view: 'game', roomStatus: 'in_progress', matchStatus: 'finished', currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' }), 'ignore');
+  // Partida y sala terminadas en la vista de juego: se conservan resultados y revancha.
+  assert.equal(terminalRoomAction({ view: 'game', roomStatus: 'finished', matchStatus: 'finished', currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' }), 'keep-match');
+});
+
+test('sala terminal: broadcast duplicado y callback obsoleto', () => {
+  const base = { view: 'lobby', roomStatus: 'expired', matchStatus: null, currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' };
+  assert.equal(terminalRoomAction(base), 'notice-and-home');
+  // Repetición del mismo broadcast: idempotente; tras la limpieza no hay sesión actual.
+  assert.equal(terminalRoomAction(base), 'notice-and-home');
+  assert.equal(terminalRoomAction({ ...base, currentRoomCode: null }), 'ignore');
+  // Broadcast de una sala anterior después de iniciar otra sesión.
+  assert.equal(terminalRoomAction({ ...base, incomingRoomCode: 'OLD999' }), 'ignore');
+});
+
+test('sala terminal durante una restauración (sin sesión confirmada): se ignora', () => {
+  assert.equal(terminalRoomAction({ view: 'home', roomStatus: 'expired', matchStatus: null, currentRoomCode: null, incomingRoomCode: 'ABC123' }), 'ignore');
+});
+
+test('deadRoomEntryOutcome acepta el aviso de sala expirada', () => {
+  assert.deepEqual(deadRoomEntryOutcome({ view: 'lobby', notice: null, noticeText: ROOM_EXPIRED_NOTICE }), { view: 'home', notice: ROOM_EXPIRED_NOTICE });
+  // En Admin no se muestra el aviso de la mesa ni se cambia la vista.
+  assert.deepEqual(deadRoomEntryOutcome({ view: 'admin', notice: 'propio', noticeText: ROOM_EXPIRED_NOTICE }), { view: 'admin', notice: 'propio' });
 });

@@ -131,3 +131,36 @@ test('leave notifies lobby and reconnect preserves identity', async (t) => {
 
   a.close(); b2.close();
 });
+
+test('dos sockets con la misma sesión: el nuevo reemplaza al viejo sin marcar desconexión', async (t) => {
+  const ctx = await setup();
+  t.after(() => cleanup(ctx));
+
+  const a = connect(ctx.wsUrl); await a.open;
+  a.send({ v: '1.0', type: 'room.create', requestId: 'c1', payload: { alias: 'Ana' } });
+  const created = await a.nextMessage((m) => m.type === 'room.created');
+  const code = created.payload.room.code;
+
+  const b = connect(ctx.wsUrl); await b.open;
+  b.send({ v: '1.0', type: 'room.join', requestId: 'j1', payload: { code, alias: 'Bruno' } });
+  const joinedB = await b.nextMessage((m) => m.type === 'room.joined');
+  const tokenB = joinedB.payload.session.sessionToken;
+  const playerB = joinedB.payload.session.playerId;
+
+  // Segundo socket del MISMO jugador: el bind debe reemplazar al primero.
+  const closed = new Promise<number>((resolve) => {
+    b.ws.addEventListener('close', (ev: any) => resolve(ev.code));
+  });
+  const b2 = connect(ctx.wsUrl); await b2.open;
+  b2.send({ v: '1.0', type: 'room.reconnect', requestId: 'r1', payload: { roomCode: code, sessionToken: tokenB } });
+  await b2.nextMessage((m) => m.type === 'room.joined');
+
+  assert.equal(await closed, 4001);
+  // El cierre del socket viejo NO marca al jugador como desconectado.
+  const player = await ctx.gameStore.findPlayerById(playerB);
+  assert.equal(player?.connectionStatus, 'connected');
+  assert.equal((await ctx.gameStore.findSessionByPlayerId(playerB))?.expiresAt, null);
+  assert.equal(a.messages.some((m) => m.type === 'room.player_disconnected' && m.payload?.playerId === playerB), false);
+
+  a.close(); b2.close();
+});
