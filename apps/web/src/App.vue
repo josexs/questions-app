@@ -44,11 +44,12 @@ import {
   trackSessionRequest,
   type PendingRestore,
 } from './entry-flow';
+import { formatCountdown } from './countdown';
 import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
-import { canConfirmVote, selfVoteAllowed } from './voting';
+import { canConfirmVote, selfVoteAllowed, votesLabel } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
 
@@ -430,11 +431,6 @@ const voteRemainingMs = computed(() => {
   if (!round.value || phase.value !== 'voting' || round.value.voteDeadlineAtMs === null) return null;
   return Math.max(0, round.value.voteDeadlineAtMs - now.value);
 });
-function formatCountdown(ms: number | null): string {
-  if (ms === null) return '—';
-  const s = Math.ceil(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
 
 function enterGameView() {
   selectedAnswer.value = null; votedId.value = null; freeText.value = ''; showAnswerForm.value = false;
@@ -1073,7 +1069,7 @@ function queryMyRating() {
               <p class="join-title">¿Tienes código?</p>
               <label class="field compact-field">
                 <span>Código de sala</span>
-                <input v-model="form.code" class="input code-input-full" placeholder="Ej: CAOS-42" maxlength="10" autocomplete="off" />
+                <input v-model="form.code" class="input code-input-full" placeholder="Ej: K7M2PQ" maxlength="10" autocomplete="off" />
               </label>
               <label class="field compact-field">
                 <span>Tu alias</span>
@@ -1397,11 +1393,11 @@ function queryMyRating() {
         </div>
         <div v-if="phase === 'collecting_responses'" class="timer">
           <span class="timer-label">RESPONDE</span>
-          <strong>{{ formatCountdown(responseRemainingMs) }}</strong>
+          <strong>{{ formatCountdown(responseRemainingMs, match.config.answerSeconds) }}</strong>
         </div>
         <div v-else-if="phase === 'voting'" class="timer urgent">
           <span class="timer-label">VOTA</span>
-          <strong>{{ formatCountdown(voteRemainingMs) }}</strong>
+          <strong>{{ formatCountdown(voteRemainingMs, match.config.voteSeconds) }}</strong>
         </div>
         <div v-else class="timer done"><span class="timer-label">FASE</span><strong>{{ phase === 'results' ? '🏁' : '…' }}</strong></div>
       </div>
@@ -1505,7 +1501,7 @@ function queryMyRating() {
               <span v-if="votedId === ans.anonymousId" class="pick-mark">TU VOTO</span>
             </div>
             <p>{{ ans.text }}</p>
-            <div class="vote-card-foot"><span class="vote-count">{{ round.voteCountsByAnonymousId[ans.anonymousId] ?? 0 }} votos</span></div>
+            <div class="vote-card-foot"><span class="vote-count">{{ votesLabel(round.voteCountsByAnonymousId[ans.anonymousId] ?? 0) }}</span></div>
           </button>
         </div>
         <p v-if="round.revealedAnswers.length === 0" class="muted-note">Nadie respondió esta ronda. Pasamos a resultados…</p>
@@ -1531,7 +1527,7 @@ function queryMyRating() {
               <span v-for="n in 12" :key="n" class="confetti-piece" :style="{ left: (n * 8) + '%', animationDelay: (n * 0.08) + 's', background: ['#D7FF5F', '#FF5CA8', '#7A5CFF', '#FFB020', '#4BE3C2'][n % 5] }"></span>
             </div>
             <div v-for="w in winningTexts" :key="w.anonymousId" class="winner-card">
-              <span class="card-label">RESPUESTA GANADORA · {{ w.votes }} votos</span>
+              <span class="card-label">RESPUESTA GANADORA · {{ votesLabel(w.votes) }}</span>
               <p>{{ w.text }}</p>
             </div>
           </div>
@@ -1594,7 +1590,9 @@ function queryMyRating() {
   color: var(--ink);
   font-family: 'DM Sans', system-ui, sans-serif;
   position: relative;
-  overflow-x: hidden;
+  /* clip (no hidden): hidden crearía un contenedor de scroll y rompería el
+     sticky de la barra de acción de la partida. */
+  overflow-x: clip;
 }
 /* Mientras se está en Admin se desactiva el pellizco en toda la superficie;
    el scroll (vertical y horizontal de los paneles) sigue permitido. */
@@ -1744,7 +1742,8 @@ function queryMyRating() {
 .mode-block.familiar { background: rgba(255,210,31,.08); border-color: rgba(255,210,31,.4); }
 .mode-block.adult { background: rgba(251,43,129,.08); border-color: rgba(251,43,129,.45); }
 .mode-block.chaos { background: rgba(195,30,253,.08); border-color: rgba(195,30,253,.45); }
-.mode-block:hover { transform: translateY(-2px) rotate(-.4deg); }
+/* Informativas, no controles: sin elevación al pasar el ratón. */
+.mode-block { cursor: default; }
 
 /* Por qué engancha */
 .why-grid { display: grid; gap: 0 24px; }
