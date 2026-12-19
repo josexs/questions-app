@@ -112,3 +112,24 @@ test('compatibilidad: un documento sin connectionEpoch sigue desconectando', asy
   assert.ok(result);
   assert.equal((await playerOf(built, playerId))?.connectionStatus, 'disconnected');
 });
+
+test('socket legacy tardío: no desconecta una conexión ya renovada', async (t) => {
+  const built = await setup(t);
+  const { code, token, playerId } = await newRoom(built);
+  // Conexión antigua: el documento aún no tiene generación.
+  await built.mongo.db.collection('players').updateOne({ _id: playerId }, { $unset: { connectionEpoch: 1 } });
+  const legacyEpoch: number | undefined = undefined;
+
+  // La versión nueva reconecta: el documento obtiene generación.
+  const reconnected = await built.roomService.reconnectRoom(code, token);
+  assert.equal(typeof reconnected.connectionEpoch, 'number');
+  assert.ok(reconnected.connectionEpoch >= 1);
+  assert.equal((await playerOf(built, playerId))?.connectionEpoch, reconnected.connectionEpoch);
+
+  // Cierre tardío del socket legacy (sin generación): debe descartarse.
+  assert.equal(await built.roomService.disconnectBySocket(token, code, legacyEpoch), null);
+  assert.equal((await playerOf(built, playerId))?.connectionStatus, 'connected');
+  const session = await sessionOf(built, playerId);
+  assert.equal(session?.expiresAt, null);
+  assert.equal(session?.revokedAt, null);
+});

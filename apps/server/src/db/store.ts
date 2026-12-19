@@ -427,9 +427,12 @@ export class MongoGameStore implements GameStore {
     return doc?.connectionEpoch ?? 1;
   }
   async disconnectPlayerIfCurrent(id: string, epoch: number | undefined, ts: string): Promise<boolean> {
+    // Socket legado (sin generación): solo puede desconectar un documento que
+    // siga siendo legacy. Si la versión nueva ya renovó la conexión (el campo
+    // existe), su cierre tardío no debe pisarla.
     const filter: Record<string, unknown> =
       epoch === undefined
-        ? { _id: id, connectionStatus: 'connected' }
+        ? { _id: id, connectionStatus: 'connected', connectionEpoch: { $exists: false } }
         : { _id: id, connectionStatus: 'connected', connectionEpoch: epoch };
     const res = await this.db.collection<PlayerDoc>('players').updateOne(
       filter,
