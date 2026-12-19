@@ -1,7 +1,0 @@
-{
-  "name": "questions-frontend",
-  "integrations": {
-    "capacitor": {}
-  },
-  "type": "angular"
-}
