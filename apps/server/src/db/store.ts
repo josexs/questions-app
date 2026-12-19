@@ -31,6 +31,12 @@ export interface PlayerDoc {
   lastSeenAt: string;
   disconnectedAt: string | null;
   adultAccepted: boolean;
+  /**
+   * Generación de conexión: incrementa en cada bind/reconnect. Una
+   * desconexión solo se aplica si su generación sigue siendo la vigente.
+   * Opcional para documentos anteriores al campo (se tratan como legado).
+   */
+  connectionEpoch?: number;
 }
 
 export interface SessionDoc {
@@ -317,6 +323,17 @@ export interface GameStore {
   countActivePlayers(roomId: string): Promise<number>;
   findActiveAlias(roomId: string, normalizedAlias: string): Promise<PlayerDoc | null>;
   updatePlayer(id: string, patch: Partial<PlayerDoc>): Promise<void>;
+  /**
+   * Marca la conexión como vigente e incrementa su generación de forma
+   * atómica. Devuelve la generación nueva.
+   */
+  claimPlayerConnection(id: string, ts: string): Promise<number>;
+  /**
+   * Aplica una desconexión solo si `epoch` sigue siendo la generación
+   * vigente del jugador (o si es undefined: socket legado sin generación).
+   * Devuelve true si la desconexión se aplicó.
+   */
+  disconnectPlayerIfCurrent(id: string, epoch: number | undefined, ts: string): Promise<boolean>;
   /** Marca salida definitiva (connectionStatus 'left' + active=false, atómico). */
   markPlayerLeft(id: string, ts: string): Promise<void>;
   clearHosts(roomId: string): Promise<void>;
@@ -396,6 +413,29 @@ export class MongoGameStore implements GameStore {
     const { _id: _omit, ...rest } = patch;
     void _omit;
     await this.db.collection<PlayerDoc>('players').updateOne({ _id: id }, { $set: rest });
+  }
+  async claimPlayerConnection(id: string, ts: string): Promise<number> {
+    // $inc atómico: dos binds concurrentes nunca comparten generación.
+    const doc = await this.db.collection<PlayerDoc>('players').findOneAndUpdate(
+      { _id: id },
+      {
+        $inc: { connectionEpoch: 1 },
+        $set: { connectionStatus: 'connected', disconnectedAt: null, lastSeenAt: ts },
+      },
+      { returnDocument: 'after' },
+    );
+    return doc?.connectionEpoch ?? 1;
+  }
+  async disconnectPlayerIfCurrent(id: string, epoch: number | undefined, ts: string): Promise<boolean> {
+    const filter: Record<string, unknown> =
+      epoch === undefined
+        ? { _id: id, connectionStatus: 'connected' }
+        : { _id: id, connectionStatus: 'connected', connectionEpoch: epoch };
+    const res = await this.db.collection<PlayerDoc>('players').updateOne(
+      filter,
+      { $set: { connectionStatus: 'disconnected', disconnectedAt: ts, lastSeenAt: ts } },
+    );
+    return res.modifiedCount === 1;
   }
   async markPlayerLeft(id: string, ts: string): Promise<void> {
     await this.db.collection<PlayerDoc>('players').updateOne(

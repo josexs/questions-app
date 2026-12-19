@@ -69,7 +69,7 @@ export class RoomService {
    * el índice único de código + reintento ante colisión.
    */
 
-  async createRoom(alias: string, configInput?: Partial<RoomConfig>): Promise<{ session: SessionCredentials; room: RoomStatePayload }> {
+  async createRoom(alias: string, configInput?: Partial<RoomConfig>): Promise<{ session: SessionCredentials; room: RoomStatePayload; connectionEpoch: number }> {
     const aliasResult = validateAlias(alias);
     if (!aliasResult.ok) throw new RoomServiceError('INVALID_ALIAS', aliasResult.reason);
     const configResult = validateRoomConfig(configInput ?? {});
@@ -95,7 +95,7 @@ export class RoomService {
         await this.store.insertPlayer({
           _id: playerId, roomId, alias: aliasResult.display, normalizedAlias: aliasResult.normalized,
           isHost: true, connectionStatus: 'connected', active: true, joinedAt: createdAt, lastSeenAt: createdAt,
-          disconnectedAt: null, adultAccepted: hostAdultAccepted,
+          disconnectedAt: null, adultAccepted: hostAdultAccepted, connectionEpoch: 1,
         });
         await this.store.insertSession({
           _id: sessionId, roomId, playerId, tokenHash, createdAt, expiresAt: null, revokedAt: null,
@@ -105,7 +105,7 @@ export class RoomService {
         await this.compensateCreate(roomId, playerId, sessionId);
         throw e;
       }
-      return { session: { sessionToken: token, playerId, roomCode: code }, room: await this.getRoomStateByCode(code) };
+      return { session: { sessionToken: token, playerId, roomCode: code }, room: await this.getRoomStateByCode(code), connectionEpoch: 1 };
     }
     await this.compensateCreate(roomId, playerId, sessionId);
     throw new RoomServiceError('INTERNAL_ERROR', 'No se pudo generar código de sala.');
@@ -118,7 +118,7 @@ export class RoomService {
     void _playerId; void _sessionId; void roomId;
   }
 
-  async joinRoom(codeRaw: string, alias: string, opts?: { adultAccepted?: boolean }): Promise<{ session: SessionCredentials; room: RoomStatePayload; player: RoomStatePayload['players'][number] }> {
+  async joinRoom(codeRaw: string, alias: string, opts?: { adultAccepted?: boolean }): Promise<{ session: SessionCredentials; room: RoomStatePayload; player: RoomStatePayload['players'][number]; connectionEpoch: number }> {
     const aliasResult = validateAlias(alias);
     if (!aliasResult.ok) throw new RoomServiceError('INVALID_ALIAS', aliasResult.reason);
     const code = normalizeRoomCode(codeRaw);
@@ -147,7 +147,7 @@ export class RoomService {
         await this.store.insertPlayer({
           _id: playerId, roomId: room._id, alias: aliasResult.display, normalizedAlias: aliasResult.normalized,
           isHost: false, connectionStatus: 'connected', active: true, joinedAt: ts, lastSeenAt: ts,
-          disconnectedAt: null, adultAccepted: room.config.mode === 'adult',
+          disconnectedAt: null, adultAccepted: room.config.mode === 'adult', connectionEpoch: 1,
         });
         await this.store.insertSession({
           _id: sessionId, roomId: room._id, playerId, tokenHash, createdAt: ts, expiresAt: null, revokedAt: null,
@@ -160,7 +160,7 @@ export class RoomService {
 
       const state = await this.getRoomStateByCode(code);
       const player = state.players.find((p) => p.id === playerId)!;
-      return { session: { sessionToken: token, playerId, roomCode: code }, room: state, player };
+      return { session: { sessionToken: token, playerId, roomCode: code }, room: state, player, connectionEpoch: 1 };
     });
   }
 
@@ -178,31 +178,36 @@ export class RoomService {
     });
   }
 
-  async disconnectBySocket(sessionToken: string | null, roomCode: string | null): Promise<{ roomCode: string; room: RoomStatePayload; playerId: string } | null> {
+  async disconnectBySocket(sessionToken: string | null, roomCode: string | null, connectionEpoch?: number): Promise<{ roomCode: string; room: RoomStatePayload; playerId: string } | null> {
     if (!sessionToken || !roomCode) return null;
     const code = normalizeRoomCode(roomCode);
     return this.locks.run(code, async () => {
       const ts = nowIso();
       const auth = await this.authenticateForDisconnect(code, sessionToken);
       if (!auth) return null;
+      // Un cierre del socket antiguo no puede marcar como desconectada una
+      // conexión posterior: la actualización es condicional a la generación.
+      const applied = await this.store.disconnectPlayerIfCurrent(auth.player._id, connectionEpoch, ts);
+      if (!applied) return null;
       const deadline = new Date(Date.now() + this.reconnectGraceMs).toISOString();
-      await this.store.updatePlayer(auth.player._id, { connectionStatus: 'disconnected', disconnectedAt: ts, lastSeenAt: ts });
       await this.store.updateSession(auth.session._id, { expiresAt: deadline });
       await this.touchRoom(auth.room._id, ts);
       return { roomCode: code, room: await this.getRoomStateByCode(code), playerId: auth.player._id };
     });
   }
 
-  async reconnectRoom(codeRaw: string, token: string): Promise<{ session: SessionCredentials; room: RoomStatePayload; playerId: string }> {
+  async reconnectRoom(codeRaw: string, token: string): Promise<{ session: SessionCredentials; room: RoomStatePayload; playerId: string; connectionEpoch: number }> {
     const code = normalizeRoomCode(codeRaw);
     return this.locks.run(code, async () => {
       const ts = nowIso();
       const auth = await this.authenticate(code, token, { allowDisconnected: true });
       if (auth.player.connectionStatus === 'left') throw new RoomServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
-      await this.store.updatePlayer(auth.player._id, { connectionStatus: 'connected', disconnectedAt: null, lastSeenAt: ts });
+      // Nueva generación ANTES de tocar la sesión: cualquier desconexión
+      // antigua en vuelo quedará descartada por la comparación atómica.
+      const connectionEpoch = await this.store.claimPlayerConnection(auth.player._id, ts);
       await this.store.updateSession(auth.session._id, { expiresAt: null });
       await this.touchRoom(auth.room._id, ts);
-      return { session: { sessionToken: token, playerId: auth.player._id, roomCode: code }, room: await this.getRoomStateByCode(code), playerId: auth.player._id };
+      return { session: { sessionToken: token, playerId: auth.player._id, roomCode: code }, room: await this.getRoomStateByCode(code), playerId: auth.player._id, connectionEpoch };
     });
   }
 

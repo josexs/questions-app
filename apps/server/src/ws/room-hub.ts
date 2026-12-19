@@ -10,6 +10,8 @@ type SocketContext = {
   roomCode?: string;
   sessionToken?: string;
   playerId?: string;
+  /** Generación de conexión con la que este socket quedó vinculado. */
+  connectionEpoch?: number;
 };
 
 export class RoomHub {
@@ -31,7 +33,7 @@ export class RoomHub {
     this.ratingsService = svc;
   }
 
-  bind(socket: WebSocket, info: { roomCode: string; sessionToken: string; playerId: string }) {
+  bind(socket: WebSocket, info: { roomCode: string; sessionToken: string; playerId: string; connectionEpoch?: number }) {
     const prev = this.ctx.get(socket) ?? {};
     // remove from previous room if any
     if (prev.roomCode && prev.roomCode !== info.roomCode) this.rooms.get(prev.roomCode)?.delete(socket);
@@ -90,7 +92,7 @@ export class RoomHub {
     }
     this.unbind(socket);
     try {
-      const result = await this.roomService.disconnectBySocket(c.sessionToken, c.roomCode);
+      const result = await this.roomService.disconnectBySocket(c.sessionToken, c.roomCode, c.connectionEpoch);
       if (!result) return;
       this.broadcast(c.roomCode, makeServerEvent({
         v: PROTOCOL_VERSION,
@@ -277,7 +279,7 @@ export class RoomHub {
 
   private async onCreate(socket: WebSocket, command: any) {
     const result = await this.roomService.createRoom(command.payload.alias, command.payload.config);
-    this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId });
+    this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId, connectionEpoch: result.connectionEpoch });
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.created', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room: result.room } }));
   }
@@ -286,7 +288,7 @@ export class RoomHub {
     const result = await this.roomService.joinRoom(command.payload.code, command.payload.alias, {
       adultAccepted: command.payload.adultAccepted,
     });
-    this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId });
+    this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId, connectionEpoch: result.connectionEpoch });
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.joined', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.broadcast(result.session.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_joined', payload: { room: result.room, player: result.player } }), socket);
     this.broadcast(result.session.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: result.room } }), socket);
@@ -324,7 +326,7 @@ export class RoomHub {
     const timerKey = `${result.session.roomCode}:${result.session.playerId}`;
     const t = this.expiryTimers.get(timerKey);
     if (t) { clearTimeout(t); this.expiryTimers.delete(timerKey); }
-    this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId });
+    this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId, connectionEpoch: result.connectionEpoch });
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.joined', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room: result.room } }));
     // Restore in-progress match view after reconnect (answers/votes survive disconnect).

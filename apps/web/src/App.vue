@@ -37,10 +37,12 @@ import {
   noticeAfterEnteringAdmin,
   parseInviteCodeHash,
   restoreDeadlineMs,
+  ROOM_EXPIRED_NOTICE,
   rotateSessionGeneration,
   shouldAutoRestartRestore,
   shouldPreserveDraftOnEntry,
   shouldResendRestore,
+  terminalRoomAction,
   trackSessionRequest,
   type PendingRestore,
 } from './entry-flow';
@@ -52,6 +54,15 @@ import { createOnceResources } from './once-resources';
 import { canConfirmVote, selfVoteAllowed, votesLabel } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
+import {
+  REPLACED_CLOSE_CODE,
+  TAB_CHANNEL_NAME,
+  TabCoordinator,
+  initialTabState,
+  tabConflictText,
+  tabIdFromSessionStorage,
+  type TabMessage,
+} from './tab-session';
 
 type ConnectionStatus = 'connected' | 'disconnected' | 'left';
 type RoomPlayer = { id: string; alias: string; isHost: boolean; connectionStatus: ConnectionStatus; adultAccepted?: boolean };
@@ -187,6 +198,23 @@ let createTimer: number | null = null;
 // si una respuesta pertenece a una sesión anterior (p. ej. el room.leave que
 // se envía justo antes de limpiar la sesión local).
 const sessionRequestLog = createSessionRequestLog();
+// Coordinación entre pestañas: localStorage comparte una única sesión por
+// origen. Web Locks arbitra quién es propietaria; el canal avisa y permite
+// el takeover. Sin APIs, el cierre 4001 evita el bucle de reconexión.
+const tabState = ref(initialTabState());
+const tabConflictAlias = ref<string | null>(null);
+const tabConflictDismissed = ref(false);
+const tabId = tabIdFromSessionStorage(sessionStorage, () => crypto.randomUUID());
+const tabCoordinator = new TabCoordinator({
+  tabId,
+  locks: typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : null,
+  channel: typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(TAB_CHANNEL_NAME) : null,
+  onState: (state) => { tabState.value = state; },
+  onMessage: (message) => handleTabMessage(message),
+});
+const showTabConflict = computed(() =>
+  !tabConflictDismissed.value && (tabState.value.role === 'conflict' || tabState.value.replaced),
+);
 
 function clearJoinTimer() {
   if (joinTimer !== null) { window.clearTimeout(joinTimer); joinTimer = null; }
@@ -295,7 +323,13 @@ function loadSession() {
 function clearSession() {
   // Cualquier respuesta pendiente de la sesión cerrada deja de ser atribuible.
   rotateSessionGeneration(sessionRequestLog);
-  localStorage.removeItem('party.session');
+  // Solo la pestaña propietaria toca la sesión compartida: una pestaña en
+  // conflicto no puede revocar ni borrar la de la pestaña activa.
+  if (tabCoordinator.holdsOwnership()) {
+    localStorage.removeItem('party.session');
+    tabCoordinator.announceSessionCleared();
+    tabCoordinator.release();
+  }
   me.value = null;
 }
 function reqId() { return crypto.randomUUID(); }
@@ -304,6 +338,88 @@ function sendSessionRequest<T extends { requestId: string }>(message: T): boolea
   trackSessionRequest(sessionRequestLog, message.requestId);
   return socket.send(message);
 }
+
+// --- Coordinación entre pestañas ---
+
+/** Intenta ser propietaria de la sesión compartida antes de abrir/usar el socket. */
+async function claimTabForSession(): Promise<boolean> {
+  const state = await tabCoordinator.claim();
+  tabState.value = state;
+  if (state.role !== 'conflict') return true;
+  tabConflictAlias.value = loadSession()?.alias ?? me.value?.alias ?? null;
+  tabConflictDismissed.value = false;
+  return false;
+}
+
+/** Reanuda la sesión guardada en esta pestaña tras obtener la propiedad. */
+async function resumeAfterTakeover() {
+  tabConflictDismissed.value = true;
+  await ensureSocket();
+  if (socket.connected) startRestoreFromSaved();
+}
+
+/** «Usar esta pestaña»: takeover explícito y unidireccional. */
+async function useThisTab() {
+  await tabCoordinator.requestTakeover();
+  if (!tabCoordinator.holdsOwnership()) tabCoordinator.assumeOwnership();
+  tabState.value = tabCoordinator.tabState;
+  await resumeAfterTakeover();
+}
+
+/** «Salir» en una pestaña no propietaria: no revoca ni borra la sesión compartida. */
+function dismissTabConflict() {
+  tabConflictDismissed.value = true;
+  socket.close();
+  me.value = null; room.value = null; match.value = null;
+  view.value = 'home';
+}
+
+/** Sala terminal (expired/finished) sin partida viva en pantalla. */
+function handleTerminalRoom(status: string) {
+  const outcome = deadRoomEntryOutcome({
+    view: view.value,
+    notice: notice.value,
+    noticeText: status === 'expired' ? ROOM_EXPIRED_NOTICE : MATCH_FINISHED_NOTICE,
+  });
+  // Idempotente: la primera limpieza deja `me` a null y los broadcasts
+  // repetidos se descartan al principio del handler.
+  clearSession();
+  room.value = null; match.value = null;
+  loading.value = false; error.value = null;
+  view.value = outcome.view;
+  notice.value = outcome.notice;
+}
+
+function handleTabMessage(message: TabMessage) {
+  if (message.type === 'takeover-request' || message.type === 'owner-claimed') {
+    // Otra pestaña toma el control: esta deja de reconectar y vuelve al inicio.
+    socket.close();
+    me.value = null; room.value = null; match.value = null;
+    tabConflictAlias.value = tabConflictAlias.value ?? loadSession()?.alias ?? null;
+    tabConflictDismissed.value = false;
+    view.value = 'home';
+    return;
+  }
+  if (message.type === 'session-cleared') {
+    // La propietaria cerró la sesión: solo estado en memoria, jamás localStorage.
+    me.value = null; room.value = null; match.value = null; view.value = 'home';
+    return;
+  }
+  if (message.type === 'owner-released' && !tabCoordinator.holdsOwnership()) {
+    void resumeAfterTakeover();
+  }
+}
+
+socket.onClose((code) => {
+  if (code !== REPLACED_CLOSE_CODE) return;
+  // Otra pestaña o dispositivo tomó el socket: conflicto visible, sin bucle.
+  tabCoordinator.markReplaced();
+  tabState.value = tabCoordinator.tabState;
+  tabConflictAlias.value = loadSession()?.alias ?? me.value?.alias ?? null;
+  tabConflictDismissed.value = false;
+  me.value = null; room.value = null; match.value = null;
+  view.value = 'home';
+});
 function joinNames(names: string[]): string {
   if (names.length <= 1) return names[0] ?? '—';
   if (names.length === 2) return `${names[0]} y ${names[1]}`;
@@ -528,7 +644,8 @@ socket.on((msg) => {
     // Sesión confirmada (nueva entrada o re-vinculación): lo enviado antes
     // pertenece a la generación anterior y ya no puede alterar esta sesión.
     rotateSessionGeneration(sessionRequestLog);
-    me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
+    tabConflictDismissed.value = true;
+    me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || (msg.payload.room as Room).players.find((p) => p.id === s.playerId)?.alias || me.value?.alias || '' };
     room.value = msg.payload.room;
     saveSession();
     loading.value = false; error.value = null;
@@ -558,7 +675,18 @@ socket.on((msg) => {
     if (msg.payload?.room) {
       const wasStatus = room.value?.status;
       const nextRoom = msg.payload.room as Room;
+      // Broadcast de otra sala (callback obsoleto): no toca la sesión actual.
+      if (nextRoom.code !== me.value.roomCode) return;
+      const terminal = terminalRoomAction({
+        view: view.value,
+        roomStatus: nextRoom.status,
+        matchStatus: match.value?.status ?? null,
+        currentRoomCode: me.value.roomCode,
+        incomingRoomCode: nextRoom.code,
+      });
       room.value = nextRoom;
+      if (terminal === 'notice-and-home') { handleTerminalRoom(nextRoom.status); return; }
+      if (terminal === 'keep-match') return;
       if (nextRoom.status === 'in_progress' && wasStatus !== 'in_progress' && me.value) {
         enterGameView(); refreshMatch();
       }
@@ -747,6 +875,7 @@ function startRestoreFromSaved(): boolean {
   // Una entrada explícita en curso (join/create) prevalece: no interferir.
   if (me.value || restoringSession.value) return false;
   if (pendingJoinRequestId.value || pendingCreateRequestId.value) return false;
+  if (tabState.value.role !== 'owner') return false;
   restoringSession.value = true;
   const rid = reqId();
   pendingRestoreRequestId.value = rid;
@@ -774,6 +903,10 @@ async function resumeGameSession() {
     resuming: resumingGame,
   });
   if (action === 'skip' || action === 'wait') return;
+  // Con sesión guardada, solo la propietaria abre el socket: si otra pestaña
+  // tiene la sesión, se muestra el aviso sin reconectar (no hay expulsión).
+  const saved = loadSession();
+  if (saved?.roomCode && saved?.sessionToken && !(await claimTabForSession())) return;
   if (action === 'restore') { startRestoreFromSaved(); return; }
   // Una sola orquestación de waitForBackend: connect() ya es single-flight,
   // pero dos esperas en paralelo duplicarían la orquestación.
@@ -841,7 +974,7 @@ watch(view, (v) => {
   else if (action === 'unlock') { releaseZoomLock?.(); releaseZoomLock = null; }
 }, { immediate: true });
 
-function createRoom() {
+async function createRoom() {
   // Single gate: offline → message (never send into the void), busy →
   // silent ignore (room.create is not idempotent: no auto-retry, no queue).
   const gate = decideEntryAction(socket.connected, loading.value);
@@ -853,6 +986,8 @@ function createRoom() {
     error.value = 'Confirma que la partida es para mayores de 18.';
     return;
   }
+  // Exclusividad de sesión entre pestañas antes de gastar un requestId.
+  if (!(await claimTabForSession())) return;
   // Clamp to what the units can actually offer (server re-validates with a clear error).
   if (form.rounds > maxRounds.value) form.rounds = maxRounds.value;
   error.value = null; loading.value = true;
@@ -888,7 +1023,7 @@ function createRoom() {
     error.value = OFFLINE_ACTION_MESSAGE;
   }
 }
-function joinRoom() {
+async function joinRoom() {
   // Same gate as create: offline → message before switching views, busy →
   // silent ignore. room.join is not idempotent either: no auto-retry.
   const gate = decideEntryAction(socket.connected, loading.value);
@@ -897,6 +1032,7 @@ function joinRoom() {
     return;
   }
   if (!form.code.trim() || !form.alias.trim()) return;
+  if (!(await claimTabForSession())) return;
   error.value = null; loading.value = true; view.value = 'join';
   const rid = reqId();
   pendingJoinRequestId.value = rid;
@@ -1049,8 +1185,15 @@ function queryMyRating() {
     <p v-if="error" class="banner error-banner" role="alert">{{ error }} <button class="link-btn" @click="error = null">cerrar</button></p>
     <p v-else-if="bootPhase === 'failed'" class="banner error-banner" role="alert">{{ FAILED_MESSAGE }} <button class="link-btn" @click="retryConnection">Reintentar</button></p>
     <p v-else-if="bootPhase === 'waking'" class="banner info-banner" role="status">{{ WAKING_MESSAGE }}</p>
-    <p v-else-if="!connected && bootPhase !== 'connecting'" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
+    <p v-else-if="!connected && !showTabConflict && bootPhase !== 'connecting'" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
     <p v-if="notice" class="banner ok-banner" role="status">{{ notice }}</p>
+    <div v-if="showTabConflict" class="banner warn-banner tab-conflict" role="status">
+      <span>{{ tabConflictText(tabConflictAlias ?? me?.alias ?? null) }}</span>
+      <span class="tab-conflict-actions">
+        <button class="link-btn" @click="useThisTab">Usar esta pestaña</button>
+        <button class="link-btn" @click="dismissTabConflict">Salir</button>
+      </span>
+    </div>
 
     <!-- HOME -->
     <main v-if="view === 'admin'" class="screen admin">
@@ -1616,6 +1759,7 @@ function queryMyRating() {
 .error-banner { background: rgba(251,43,129,.12); border: 1px solid rgba(251,43,129,.4); }
 .warn-banner { background: rgba(255,176,32,.1); border: 1px solid rgba(255,176,32,.4); }
 .info-banner { background: rgba(125,211,252,.1); border: 1px solid rgba(125,211,252,.4); }
+.tab-conflict-actions { display: flex; gap: 14px; flex-wrap: wrap; }
 .ok-banner { background: rgba(255,210,31,.1); border: 1px solid rgba(255,210,31,.35); }
 .link-btn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .screen { position: relative; z-index: 1; padding: 20px 16px 40px; max-width: 1180px; margin: 0 auto; width: 100%; }
