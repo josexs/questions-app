@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   JOIN_TIMEOUT_MESSAGE,
   JOIN_TIMEOUT_MS,
+  MATCH_FINISHED_NOTICE,
   RESTORE_TRANSPORT_WAIT_MS,
   STALE_RESTORE_NOTICE,
+  canShowMatchNotice,
   classifyEntrySuccess,
   classifyRoomError,
   createPendingRestore,
@@ -14,6 +16,7 @@ import {
   isStaleTransportError,
   inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
+  noticeAfterEnteringAdmin,
   restoreDeadlineMs,
   parseInviteCodeHash,
   shouldAutoRestartRestore,
@@ -373,4 +376,16 @@ test('invitación: al salir de administración se aplica antes de reescribir el 
   assert.equal(inviteCodeBeforeLeavingAdmin(true, null), null);
   // Fuera de admin el listener ya lo capturó: no se pisa lo que el usuario escribe.
   assert.equal(inviteCodeBeforeLeavingAdmin(false, '#/join/AB12'), null);
+});
+
+test('aviso de partida terminada: se muestra fuera del Admin y se retira al entrar', () => {
+  // En la mesa sí tiene sentido...
+  assert.equal(canShowMatchNotice('home'), true);
+  assert.equal(canShowMatchNotice('game'), true);
+  // ...pero dentro del panel editorial no.
+  assert.equal(canShowMatchNotice('admin'), false);
+  assert.equal(noticeAfterEnteringAdmin(MATCH_FINISHED_NOTICE), null);
+  // Otros avisos no se tocan.
+  assert.equal(noticeAfterEnteringAdmin('Código AB12 detectado.'), 'Código AB12 detectado.');
+  assert.equal(noticeAfterEnteringAdmin(null), null);
 });

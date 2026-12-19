@@ -19,14 +19,17 @@ import BrandLogo from './components/BrandLogo.vue';
 import {
   JOIN_TIMEOUT_MESSAGE,
   JOIN_TIMEOUT_MS,
+  MATCH_FINISHED_NOTICE,
   RESTORE_TRANSPORT_WAIT_MS,
   STALE_RESTORE_NOTICE,
+  canShowMatchNotice,
   classifyEntrySuccess,
   classifyRoomError,
   createPendingRestore,
   isStaleTransportError,
   inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
+  noticeAfterEnteringAdmin,
   parseInviteCodeHash,
   restoreDeadlineMs,
   shouldAutoRestartRestore,
@@ -35,6 +38,7 @@ import {
   type PendingRestore,
 } from './entry-flow';
 import { changedFields, draftFromConfig } from './lobby-config';
+import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { canConfirmVote, selfVoteAllowed } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
@@ -80,6 +84,8 @@ type PublicMatch = {
 const view = ref<'home' | 'create' | 'join' | 'lobby' | 'game' | 'admin'>('home');
 
 function goAdmin() {
+  // El aviso de partida terminada es de la mesa, no del panel editorial.
+  notice.value = noticeAfterEnteringAdmin(notice.value);
   view.value = 'admin';
   window.location.hash = '#/admin';
 }
@@ -493,7 +499,7 @@ socket.on((msg) => {
     if (incomingRoom.status === 'finished' || incomingRoom.status === 'expired') {
       clearSession(); room.value = null; match.value = null;
       loading.value = false; error.value = null; view.value = 'home';
-      notice.value = 'Tu partida anterior ya terminó. Crea una sala nueva o únete con un código.';
+      notice.value = canShowMatchNotice(view.value) ? MATCH_FINISHED_NOTICE : notice.value;
       return;
     }
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
@@ -756,6 +762,15 @@ watch([() => configDraft.mode, () => configDraft.maxPlayers], () => {
   requestDeckInfo();
   if (configDraft.rounds > draftMaxRounds.value) configDraft.rounds = draftMaxRounds.value;
 });
+
+// Navegación real (vista, fase o ronda): vuelve arriba tras actualizar el DOM.
+// Un room.state de la misma pantalla produce la misma clave y no mueve nada;
+// seleccionar respuestas o escribir tampoco cambia la clave.
+watch(
+  () => navigationKey(view.value, phase.value, match.value?.currentRoundIndex),
+  () => window.scrollTo(0, 0),
+  { flush: 'post' },
+);
 
 function createRoom() {
   // Single gate: offline → message (never send into the void), busy →
@@ -1507,7 +1522,6 @@ function queryMyRating() {
   font-family: 'DM Sans', system-ui, sans-serif;
   position: relative;
   overflow-x: hidden;
-  padding-bottom: env(safe-area-inset-bottom);
 }
 .bg-noise { position: fixed; inset: 0; background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size: 18px 18px; pointer-events: none; opacity: .5; }
 .topbar { position: sticky; top: 0; z-index: 30; background: rgba(18,16,24,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
@@ -1789,7 +1803,7 @@ function queryMyRating() {
 .action-row { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
 .next-panel h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 2rem; margin: 6px 0 8px; }
 .next-panel .cta { margin-top: 14px; }
-.footer { position: relative; z-index: 1; padding: 24px 16px calc(32px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
+.footer { position: relative; z-index: 1; padding: 20px 16px calc(16px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
 @media (min-width: 760px) {
   .screen { padding: 32px 28px 56px; }
   .topbar-inner { padding-left: 28px; padding-right: 28px; }

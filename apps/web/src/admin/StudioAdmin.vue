@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { adminFetch, adminLogin, adminLogout, adminMe, adminListUsers, adminCreateUser, adminUpdateUser, adminRevokeUserSessions, adminChangePassword, adminMetricsOverview, adminMetricsBaseline, adminSetMetricsBaseline, type MetricsOverview, type MetricsPeriod, type ActivityBaselineSettings, NEXT_STATUS, type AdminUser, type ManagedAdminUser, type StudioCard } from './api';
 import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, sharePct, shortDayLabel } from './metrics';
 import { comparisonLabel, executeBaselineMutation, loadActivityData, metricsRangeLabel, type BaselineAction } from './baseline';
@@ -7,8 +7,12 @@ import { DEFAULT_PAGE_SIZE, PAGE_SIZES, clampPage, pageCount, pageOffset, visibl
 import ConfirmButton from './ConfirmButton.vue';
 import ActivityBaselinePanel from './ActivityBaselinePanel.vue';
 import BrandLogo from '../components/BrandLogo.vue';
+import { navigationKey } from '../navigation';
+import { bindAdminZoomLock } from '../zoom-lock';
 
 // ---------------------------------------------------------------- estado base
+const studioRoot = ref<HTMLElement | null>(null);
+let releaseZoomLock: (() => void) | null = null;
 const username = ref('');
 const password = ref('');
 const adminUser = ref<AdminUser | null>(null);
@@ -310,6 +314,14 @@ function closeDetail() {
   editingAnswerId.value = null;
   void loadCards();
 }
+
+// Navegación del panel (pestaña o ficha abierta/cerrada): vuelve arriba tras
+// actualizar el DOM. Los cambios de estado internos no alteran la clave.
+watch(
+  () => navigationKey(tab.value, detail.value?.id),
+  () => window.scrollTo(0, 0),
+  { flush: 'post' },
+);
 const historyRows = ref<Array<{ changed_at: string; change: string; note: string }> | null>(null);
 const historyFor = ref('');
 /** Evita dobles envíos: id de la acción en curso (o 'nuevo', 'filtros'). */
@@ -1143,12 +1155,19 @@ async function loadStatus() {
 const pendingCount = computed(() => statusCounts.value.filter((c) => c.status === 'pending').reduce((a, c) => a + c.count, 0));
 
 onMounted(() => {
+  // Bloqueo de pellizco solo mientras el panel está montado (iOS best-effort
+  // con gesture events; Android vía touch-action). Se libera en onUnmounted.
+  if (studioRoot.value) releaseZoomLock = bindAdminZoomLock(studioRoot.value);
   void restoreSession();
+});
+onUnmounted(() => {
+  releaseZoomLock?.();
+  releaseZoomLock = null;
 });
 </script>
 
 <template>
-  <div class="studio">
+  <div ref="studioRoot" class="studio">
     <p v-if="banner" class="banner" :class="banner.kind === 'ok' ? 'ok-banner' : 'error-banner'" role="status">
       {{ banner.text }} <button class="link-btn" @click="banner = null">cerrar</button>
     </p>
@@ -2073,6 +2092,8 @@ onMounted(() => {
   --line: rgba(255, 255, 255, 0.1);
   max-width: none; width: 100%; margin: 0; padding: 20px 24px 48px; display: grid; gap: 18px; min-width: 0;
   color: var(--ink);
+  /* El pellizco se bloquea solo dentro del panel; el scroll sigue intacto. */
+  touch-action: pan-x pan-y;
 }
 .banner { display: flex; gap: 10px; align-items: center; justify-content: space-between; background: rgba(31, 27, 43, .9); border: 1px solid var(--line); padding: 12px 16px; border-radius: 14px; font-weight: 600; }
 .ok-banner { border-color: rgba(255, 210, 31, .45); }
@@ -2378,6 +2399,8 @@ select:disabled, .input:disabled { opacity: .5; }
 }
 @media (max-width: 720px) {
   .studio { padding: 12px 12px 40px; }
+  /* iOS Safari amplía al enfocar campos < 16px: igualar el mínimo en móvil. */
+  select, .input { font-size: 16px; }
   .panel { padding: 14px; border-radius: 20px; }
   .detail-section, .m-card, .ws-card { padding: 14px; border-radius: 18px; }
   .card-actions { justify-content: flex-start; }

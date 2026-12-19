@@ -427,6 +427,8 @@ watch(
   line-height: 1.4;
 }
 @media (max-width: 720px) {
+  /* iOS Safari amplía al enfocar campos < 16px: igualar el mínimo en móvil. */
+  .input { font-size: 16px; }
   .baseline-panel { padding: 14px; border-radius: 18px; }
   .baseline-actions .btn { flex: 1 1 auto; }
 }
