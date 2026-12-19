@@ -20,6 +20,40 @@ export const JOIN_TIMEOUT_MESSAGE =
 export const STALE_RESTORE_NOTICE =
   'Tu sesión anterior ya no es válida. Crea una sala o únete con un código.';
 
+/** Aviso de sesión guardada que apunta a una partida ya terminada o expirada. */
+export const MATCH_FINISHED_NOTICE =
+  'Tu partida anterior ya terminó. Crea una sala nueva o únete con un código.';
+
+/**
+ * El aviso de partida terminada pertenece a la zona de juego: en Content Studio
+ * (HTTP, sin mesa activa) no aporta y confunde. No afecta a los avisos propios
+ * del panel, que viven en su propio estado.
+ */
+export function canShowMatchNotice(view: string): boolean {
+  return view !== 'admin';
+}
+
+/** Al entrar en Admin se retira ese aviso concreto; cualquier otro se conserva. */
+export function noticeAfterEnteringAdmin(notice: string | null): string | null {
+  return notice === MATCH_FINISHED_NOTICE ? null : notice;
+}
+
+/**
+ * Resultado de una restauración que apunta a una sala terminada o expirada.
+ *
+ * Captura la vista ANTES de tocarla: si el usuario está en Content Studio no se
+ * le saca del panel ni se le muestra el aviso de partida terminada (y los
+ * avisos propios del Admin se conservan). La limpieza de la sesión obsoleta la
+ * hace siempre el llamador (App.vue), en ambos casos.
+ */
+export function deadRoomEntryOutcome(opts: {
+  view: string;
+  notice: string | null;
+}): { view: 'admin' | 'home'; notice: string | null } {
+  if (!canShowMatchNotice(opts.view)) return { view: 'admin', notice: opts.notice };
+  return { view: 'home', notice: MATCH_FINISHED_NOTICE };
+}
+
 /**
  * Ventana máxima para que el transporte permita el primer envío de una
  * restauración. Un timeout en esta fase significa "el servidor aún no está

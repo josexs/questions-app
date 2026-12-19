@@ -19,14 +19,18 @@ import BrandLogo from './components/BrandLogo.vue';
 import {
   JOIN_TIMEOUT_MESSAGE,
   JOIN_TIMEOUT_MS,
+  MATCH_FINISHED_NOTICE,
   RESTORE_TRANSPORT_WAIT_MS,
   STALE_RESTORE_NOTICE,
+  canShowMatchNotice,
   classifyEntrySuccess,
   classifyRoomError,
   createPendingRestore,
+  deadRoomEntryOutcome,
   isStaleTransportError,
   inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
+  noticeAfterEnteringAdmin,
   parseInviteCodeHash,
   restoreDeadlineMs,
   shouldAutoRestartRestore,
@@ -35,9 +39,11 @@ import {
   type PendingRestore,
 } from './entry-flow';
 import { changedFields, draftFromConfig } from './lobby-config';
+import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { canConfirmVote, selfVoteAllowed } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
+import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
 
 type ConnectionStatus = 'connected' | 'disconnected' | 'left';
 type RoomPlayer = { id: string; alias: string; isHost: boolean; connectionStatus: ConnectionStatus; adultAccepted?: boolean };
@@ -80,6 +86,8 @@ type PublicMatch = {
 const view = ref<'home' | 'create' | 'join' | 'lobby' | 'game' | 'admin'>('home');
 
 function goAdmin() {
+  // El aviso de partida terminada es de la mesa, no del panel editorial.
+  notice.value = noticeAfterEnteringAdmin(notice.value);
   view.value = 'admin';
   window.location.hash = '#/admin';
 }
@@ -491,9 +499,13 @@ socket.on((msg) => {
     // on entry: drop the stale session and stay on home with an explanation.
     // Live rooms (waiting / in_progress) still restore as before.
     if (incomingRoom.status === 'finished' || incomingRoom.status === 'expired') {
+      // La vista se captura ANTES de cambiarla: una restauración tardía no debe
+      // sacar al usuario del Content Studio ni mostrarle el aviso de la mesa.
+      const outcome = deadRoomEntryOutcome({ view: view.value, notice: notice.value });
       clearSession(); room.value = null; match.value = null;
-      loading.value = false; error.value = null; view.value = 'home';
-      notice.value = 'Tu partida anterior ya terminó. Crea una sala nueva o únete con un código.';
+      loading.value = false; error.value = null;
+      view.value = outcome.view;
+      notice.value = outcome.notice;
       return;
     }
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
@@ -738,6 +750,8 @@ onMounted(async () => {
   await resumeGameSession();
 });
 onUnmounted(() => {
+  releaseZoomLock?.();
+  releaseZoomLock = null;
   gameResources.dispose();
   clearJoinTimer();
   clearRestoreTimer();
@@ -756,6 +770,25 @@ watch([() => configDraft.mode, () => configDraft.maxPlayers], () => {
   requestDeckInfo();
   if (configDraft.rounds > draftMaxRounds.value) configDraft.rounds = draftMaxRounds.value;
 });
+
+// Navegación real (vista, fase o ronda): vuelve arriba tras actualizar el DOM.
+// Un room.state de la misma pantalla produce la misma clave y no mueve nada;
+// seleccionar respuestas o escribir tampoco cambia la clave.
+watch(
+  () => navigationKey(view.value, phase.value, match.value?.currentRoundIndex),
+  () => window.scrollTo(0, 0),
+  { flush: 'post' },
+);
+
+// El bloqueo de pellizco sigue a la navegación: se registra sobre `document`
+// (toda la superficie del Admin: cabecera, botón de volver, panel y forms) y se
+// libera por completo al salir, para que el juego conserve su zoom manual.
+let releaseZoomLock: (() => void) | null = null;
+watch(view, (v) => {
+  const action = zoomLockAction(v, releaseZoomLock !== null);
+  if (action === 'lock') releaseZoomLock = bindAdminZoomLock(document);
+  else if (action === 'unlock') { releaseZoomLock?.(); releaseZoomLock = null; }
+}, { immediate: true });
 
 function createRoom() {
   // Single gate: offline → message (never send into the void), busy →
@@ -948,7 +981,7 @@ function queryMyRating() {
 </script>
 
 <template>
-  <div class="app" :data-mode="room?.config.mode ?? createMode">
+  <div class="app" :data-mode="room?.config.mode ?? createMode" :class="{ 'admin-zoom-locked': view === 'admin' }">
     <div class="bg-noise"></div>
     <header class="topbar" :class="{ 'topbar-admin': view === 'admin', 'topbar-home': view === 'home' }">
       <div class="topbar-inner">
@@ -1507,8 +1540,10 @@ function queryMyRating() {
   font-family: 'DM Sans', system-ui, sans-serif;
   position: relative;
   overflow-x: hidden;
-  padding-bottom: env(safe-area-inset-bottom);
 }
+/* Mientras se está en Admin se desactiva el pellizco en toda la superficie;
+   el scroll (vertical y horizontal de los paneles) sigue permitido. */
+.app.admin-zoom-locked { touch-action: pan-x pan-y; }
 .bg-noise { position: fixed; inset: 0; background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size: 18px 18px; pointer-events: none; opacity: .5; }
 .topbar { position: sticky; top: 0; z-index: 30; background: rgba(18,16,24,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
 .topbar-home { display: none; }
@@ -1789,7 +1824,7 @@ function queryMyRating() {
 .action-row { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
 .next-panel h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 2rem; margin: 6px 0 8px; }
 .next-panel .cta { margin-top: 14px; }
-.footer { position: relative; z-index: 1; padding: 24px 16px calc(32px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
+.footer { position: relative; z-index: 1; padding: 20px 16px calc(16px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
 @media (min-width: 760px) {
   .screen { padding: 32px 28px 56px; }
   .topbar-inner { padding-left: 28px; padding-right: 28px; }

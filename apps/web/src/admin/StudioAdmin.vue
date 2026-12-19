@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { adminFetch, adminLogin, adminLogout, adminMe, adminListUsers, adminCreateUser, adminUpdateUser, adminRevokeUserSessions, adminChangePassword, adminMetricsOverview, adminMetricsBaseline, adminSetMetricsBaseline, type MetricsOverview, type MetricsPeriod, type ActivityBaselineSettings, NEXT_STATUS, type AdminUser, type ManagedAdminUser, type StudioCard } from './api';
 import { barHeight, deltaLabel, deltaUp, formatAvg, formatPct, sharePct, shortDayLabel } from './metrics';
 import { comparisonLabel, executeBaselineMutation, loadActivityData, metricsRangeLabel, type BaselineAction } from './baseline';
@@ -7,6 +7,7 @@ import { DEFAULT_PAGE_SIZE, PAGE_SIZES, clampPage, pageCount, pageOffset, visibl
 import ConfirmButton from './ConfirmButton.vue';
 import ActivityBaselinePanel from './ActivityBaselinePanel.vue';
 import BrandLogo from '../components/BrandLogo.vue';
+import { navigationKey } from '../navigation';
 
 // ---------------------------------------------------------------- estado base
 const username = ref('');
@@ -310,6 +311,14 @@ function closeDetail() {
   editingAnswerId.value = null;
   void loadCards();
 }
+
+// Navegación del panel (pestaña o ficha abierta/cerrada): vuelve arriba tras
+// actualizar el DOM. Los cambios de estado internos no alteran la clave.
+watch(
+  () => navigationKey(tab.value, detail.value?.id),
+  () => window.scrollTo(0, 0),
+  { flush: 'post' },
+);
 const historyRows = ref<Array<{ changed_at: string; change: string; note: string }> | null>(null);
 const historyFor = ref('');
 /** Evita dobles envíos: id de la acción en curso (o 'nuevo', 'filtros'). */
@@ -2378,6 +2387,8 @@ select:disabled, .input:disabled { opacity: .5; }
 }
 @media (max-width: 720px) {
   .studio { padding: 12px 12px 40px; }
+  /* iOS Safari amplía al enfocar campos < 16px: igualar el mínimo en móvil. */
+  select, .input { font-size: 16px; }
   .panel { padding: 14px; border-radius: 20px; }
   .detail-section, .m-card, .ws-card { padding: 14px; border-radius: 18px; }
   .card-actions { justify-content: flex-start; }
