@@ -105,7 +105,7 @@ Initial rule:
 - Players who did not submit do not score that round.
 - Highest total score wins; tied totals share the victory.
 
-Voting eligibility and tie behavior must be deterministic and covered by tests. A player must never vote for their own answer.
+Voting eligibility and tie behavior must be deterministic and covered by tests. A player cannot vote for their own answer, except when there are exactly two eligible voters (see §2); that exception is not a general authorization to self-vote.
 
 ## 8. Automatic control and timers
 

@@ -28,7 +28,7 @@ Adopt a TypeScript monorepo with a clean runtime, isolated from the legacy app c
 |---|---|
 | Frontend | Vue 3 + Vite + TypeScript, mobile-first web app, PWA-ready |
 | Backend | Node.js + Fastify + WebSocket (`@fastify/websocket`/`ws`) + TypeScript |
-| Persistence | SQLite with WAL enabled, local durable volume, no Redis in MVP |
+| Persistence | SQLite with WAL enabled, local durable volume, no Redis in MVP (superseded by [ADR 0002](0002-mongodb-atlas.md): MongoDB Atlas) |
 | Language | TypeScript across frontend, backend, and shared packages |
 | Validation | Shared TypeScript contracts + runtime schema validation (Zod) at boundaries |
 | Testing | Node test runner (`node --test`) + Vitest for web/domain packages as needed; Playwright deferred to e2e phase |

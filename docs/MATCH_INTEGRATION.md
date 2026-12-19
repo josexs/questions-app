@@ -44,14 +44,14 @@ Estado a fecha del último commit de `feat/match-integration`.
 Crear sala → compartir código/enlace → unirse → lobby en vivo → empezar
 (host, mín. 2) → ofrecer las respuestas de la unidad → responder (carta de la
 unidad/texto libre si lo permite) →
-cierre automático → revelado anónimo (orden estable) → votar (sin auto-voto con 3+ votantes,
-permitido con 2, sin duplicados) →
+cierre automático → revelado anónimo (orden estable) → votar (autovoto solo con
+exactamente 2 votantes elegibles, sin duplicados) →
 resultados (+3, empates comparten) → avance automático con unidad nueva → … → final y
 clasificación. Desconexión/reconexión conserva envíos y la misma vista anónima.
 
 ## Reglas respetadas del motor
 
-Sin auto-voto (con 3+ votantes; permitido con 2), sin votos/respuestas duplicadas, una respuesta por jugador y
+Sin auto-voto salvo con exactamente 2 votantes elegibles, sin votos/respuestas duplicadas, una respuesta por jugador y
 ronda, carta siempre de la unidad activa (las opciones no se consumen; varios jugadores pueden elegir la misma),
 texto libre 1–280 sin HTML solo si la unidad lo permite, textos idénticos sin fusionar, deadlines
 absolutos del servidor, puntuación 3/0 con empates, ganadores por total.
