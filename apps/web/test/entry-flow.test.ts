@@ -593,6 +593,11 @@ test('sala terminal: no confundir la fase results con una sala terminada', () =>
   assert.equal(terminalRoomAction({ view: 'game', roomStatus: 'in_progress', matchStatus: 'finished', currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' }), 'ignore');
   // Partida y sala terminadas en la vista de juego: se conservan resultados y revancha.
   assert.equal(terminalRoomAction({ view: 'game', roomStatus: 'finished', matchStatus: 'finished', currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' }), 'keep-match');
+  // Orden real del servidor: room.state (finished) llega ANTES que match.state,
+  // así que el match aún figura in_progress y aun así debe conservarse la vista.
+  assert.equal(terminalRoomAction({ view: 'game', roomStatus: 'finished', matchStatus: 'in_progress', currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' }), 'keep-match');
+  // Sin partida en pantalla el lobby terminal sí se limpia.
+  assert.equal(terminalRoomAction({ view: 'game', roomStatus: 'finished', matchStatus: null, currentRoomCode: 'ABC123', incomingRoomCode: 'ABC123' }), 'notice-and-home');
 });
 
 test('sala terminal: broadcast duplicado y callback obsoleto', () => {

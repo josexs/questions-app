@@ -124,6 +124,35 @@ test('revancha normal: nueva partida limpia con mismos jugadores y sesiones', as
   }
 });
 
+test('resumen final: mismo payload para anfitrión e invitados y sin mutar la partida', async () => {
+  const ctx = await setupServices();
+  try {
+    const { code, sessions } = await createRoomWithPlayers(ctx.roomService, ['Ana', 'Beto', 'Carla']);
+    const finished = await playToFinish(ctx, code, sessions);
+    const summary = finished.match!.summary;
+    assert.ok(summary, 'la partida terminada incluye summary');
+    assert.equal(summary.rounds.length, finished.match!.config.rounds);
+    for (const r of summary.rounds) assert.ok(r.winningAnswers.length >= 1, 'cada ronda tiene ganadora');
+    for (const row of summary.standings) {
+      const expected = 1 + summary.standings.filter((o) => o.score > row.score).length;
+      assert.equal(row.position, expected, 'posición compartida tipo competición');
+    }
+    // Todos los tokens (anfitrión e invitados) reciben exactamente el mismo resumen.
+    for (const s of sessions) {
+      const v = await ctx.matchService.forPlayer(code, s.sessionToken, true);
+      assert.deepEqual(v.match!.summary, summary);
+    }
+    // Proyección pura: leerla no altera el documento persistido.
+    const room = await ctx.roomService.getRoomStateByCode(code);
+    const before = await ctx.gameStore.findMatch(room.id);
+    await ctx.matchService.getPublicMatch(room.id);
+    await ctx.matchService.getPublicMatch(room.id);
+    assert.deepEqual(await ctx.gameStore.findMatch(room.id), before);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
 test('startedAt usa el reloj del servidor y una actualización normal no lo sobrescribe', async () => {
   let nowMs = Date.parse('2026-01-15T10:00:00.000Z');
   const ctx = await setupServices({ now: () => nowMs });
@@ -458,6 +487,12 @@ test('flujo WS: terminar, revancha del anfitrión y estado sincronizado', async 
   }
   const finished = await a.nextMessage((m) => m.type === 'match.state' && m.payload?.match?.status === 'finished', 30000);
   const oldId: string = finished.payload.match.id;
+  const summary = finished.payload.match.summary;
+  assert.ok(summary, 'el broadcast final incluye el resumen');
+  for (const s of socks) {
+    const fin = await s.ctx.nextMessage((m) => m.type === 'match.state' && m.payload?.match?.status === 'finished', 5000);
+    assert.deepEqual(fin.payload.match.summary, summary, 'mismo resumen para todos');
+  }
 
   // No anfitrión: rechazo comprensible.
   const bSock = socks[1]!;

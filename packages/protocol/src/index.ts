@@ -219,6 +219,34 @@ const PublicRoundProjectionSchema = z.object({
 });
 export type PublicRoundProjectionPayload = z.infer<typeof PublicRoundProjectionSchema>;
 
+const MatchSummaryRoundSchema = z.object({
+  roundIndex: z.number().int(),
+  questionText: z.string(),
+  /** Ganadoras de la ronda (todas las empatadas), con texto y votos. */
+  winningAnswers: z.array(z.object({
+    anonymousId: z.string(),
+    text: z.string(),
+    votes: z.number().int(),
+  })),
+});
+
+const MatchSummaryStandingSchema = z.object({
+  playerId: z.string(),
+  alias: z.string(),
+  score: z.number().int(),
+  /** Posición con empates compartidos: 1, 1, 3... */
+  position: z.number().int(),
+});
+
+/**
+ * Resumen final (solo partida terminada). Datos públicos: sin autores de
+ * respuestas anónimas, sin mapa votante→respuesta y sin tokens de sesión.
+ */
+const MatchSummarySchema = z.object({
+  rounds: z.array(MatchSummaryRoundSchema),
+  standings: z.array(MatchSummaryStandingSchema),
+});
+
 const PublicMatchProjectionSchema = z.object({
   id: z.string(),
   roomId: z.string(),
@@ -228,6 +256,8 @@ const PublicMatchProjectionSchema = z.object({
   scoresByPlayerId: z.record(z.string(), z.number()),
   currentRoundIndex: z.number().int(),
   round: PublicRoundProjectionSchema.nullable(),
+  /** Presente solo cuando la partida ha terminado. */
+  summary: MatchSummarySchema.nullable(),
 });
 export type PublicMatchProjectionPayload = z.infer<typeof PublicMatchProjectionSchema>;
 

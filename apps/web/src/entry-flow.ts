@@ -67,13 +67,13 @@ export type TerminalRoomAction = 'ignore' | 'keep-match' | 'notice-and-home';
  *
  * - `ignore`: no es la sala de la sesión actual (broadcast obsoleto) o el
  *   estado no es terminal; no se toca nada.
- * - `keep-match`: la partida sigue viva en pantalla (fase de resultados y
- *   revancha disponibles); la sala terminada NO debe sacar al usuario.
- * - `notice-and-home`: el lobby (o cualquier vista sin partida viva) muestra
- *   una sala que ya no admite nada: aviso neutro y limpieza.
- *
- * No confunde `match.phase === 'results'` con una sala terminada: mientras la
- * partida no esté terminada, la fase de resultados no es un estado terminal.
+ * - `keep-match`: hay una partida en pantalla (vista de juego con snapshot):
+ *   la sala terminada NO debe sacar al usuario, porque la pantalla final y la
+ *   revancha viven ahí. Importante: el servidor difunde `room.state` ANTES que
+ *   `match.state`, así que en ese instante el match aún figura `in_progress`;
+ *   decidir solo con `match.finished` sacaría al usuario de la pantalla final.
+ * - `notice-and-home`: el lobby (o una vista sin partida) muestra una sala
+ *   que ya no admite nada: aviso neutro y limpieza.
  */
 export function terminalRoomAction(opts: {
   view: string;
@@ -84,8 +84,10 @@ export function terminalRoomAction(opts: {
 }): TerminalRoomAction {
   if (!opts.currentRoomCode || opts.incomingRoomCode !== opts.currentRoomCode) return 'ignore';
   if (opts.roomStatus !== 'expired' && opts.roomStatus !== 'finished') return 'ignore';
-  // Una partida terminada con resultados en pantalla conserva la revancha.
-  if (opts.roomStatus === 'finished' && opts.matchStatus === 'finished' && opts.view === 'game') {
+  // La sala terminada llega antes que el match terminado: con una partida en
+  // pantalla se conserva la vista (resultados + revancha) y se deja que el
+  // siguiente match.state actualice. `expired` sí limpia siempre.
+  if (opts.roomStatus === 'finished' && opts.view === 'game' && opts.matchStatus !== null) {
     return 'keep-match';
   }
   return 'notice-and-home';

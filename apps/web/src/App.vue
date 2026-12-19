@@ -51,8 +51,9 @@ import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
-import { canConfirmVote, selfVoteAllowed, votesLabel } from './voting';
+import { canConfirmVote, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
+import { championTitle, championRows, featuredRounds, roundHasTie, standingRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
 import {
   REPLACED_CLOSE_CODE,
@@ -100,6 +101,11 @@ type PublicMatch = {
   config: { rounds: number; handSize: number; answerSeconds: number; voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos' };
   players: MatchPlayer[]; scoresByPlayerId: Record<string, number>;
   currentRoundIndex: number; round: PublicRound | null;
+  summary: MatchSummary | null;
+};
+type MatchSummary = {
+  rounds: Array<{ roundIndex: number; questionText: string; winningAnswers: Array<{ anonymousId: string; text: string; votes: number }> }>;
+  standings: Array<{ playerId: string; alias: string; score: number; position: number }>;
 };
 
 const view = ref<'home' | 'create' | 'join' | 'lobby' | 'game' | 'admin'>('home');
@@ -518,6 +524,13 @@ const matchWinners = computed(() => {
   const top = leaderboard.value[0]!.score;
   return leaderboard.value.filter((e) => e.score === top);
 });
+// Pantalla final: todo sale del resumen del servidor (sin recalcular nada).
+const finalStandings = computed(() =>
+  match.value?.summary ? standingRows(match.value.summary, me.value?.playerId ?? null) : [],
+);
+const finalChampions = computed(() => championRows(finalStandings.value));
+const finalTitle = computed(() => championTitle(finalStandings.value));
+const finalRounds = computed(() => (match.value?.summary ? featuredRounds(match.value.summary) : []));
 const roundWinners = computed(() => {
   const result = round.value?.result;
   if (!result) return [];
@@ -1547,24 +1560,54 @@ function queryMyRating() {
 
       <!-- FINISHED -->
       <template v-if="match.status === 'finished'">
-        <div class="winner-stage">
+        <div class="winner-stage final-stage">
           <p class="eyebrow">Partida terminada</p>
-          <h1 class="display winner-title">🏆 {{ joinNames(matchWinners.map((w) => w.alias)) }}</h1>
-          <p class="lede">{{ matchWinners.length > 1 ? 'Empate en lo más alto. Precioso.' : 'Se lleva la corona del caos.' }} {{ matchWinners[0]?.score }} puntos.</p>
+          <h1 class="display winner-title">🏆 {{ finalTitle }}</h1>
+          <p class="lede">
+            {{ finalChampions.length > 1 ? 'Empate en lo más alto. Precioso.' : 'Se lleva la corona del caos.' }}
+            {{ finalChampions[0]?.score }} puntos.
+          </p>
         </div>
-        <div class="panel leaderboard">
-          <div class="panel-head"><h2>Clasificación final</h2></div>
+
+        <div class="panel leaderboard final-standings">
+          <div class="panel-head">
+            <h2>Clasificación final</h2>
+            <span v-if="finalStandings.some((p) => p.tied)" class="muted-note">Los empates comparten posición.</span>
+          </div>
           <div class="score-list">
-            <div v-for="(p, i) in leaderboard" :key="p.playerId" class="score-row" :class="{ top: i === 0, you: p.you }">
-              <span class="rank">#{{ i + 1 }}</span>
-              <strong class="score-name">{{ p.alias }}</strong>
+            <div v-for="p in finalStandings" :key="p.playerId" class="score-row" :class="{ top: p.position === 1, you: p.you }">
+              <span class="rank">#{{ p.position }}</span>
+              <strong class="score-name">{{ p.alias }} <span v-if="p.tied" class="tie-badge">empate</span></strong>
               <span class="score-pts">{{ p.score }} pts</span>
             </div>
           </div>
         </div>
-        <div class="action-row">
-          <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading" @click="requestRematch">{{ actionLoading ? 'Empezando…' : 'Jugar revancha' }}</button>
-          <p v-else class="muted-note">Esperando a que el anfitrión inicie la revancha…</p>
+
+        <details v-if="finalRounds.length" class="panel rounds-summary">
+          <summary>
+            <span>Respuestas destacadas</span>
+            <span class="muted-note">{{ finalRounds.length }} ronda{{ finalRounds.length === 1 ? '' : 's' }} · toca para ver</span>
+          </summary>
+          <ul class="summary-rounds">
+            <li v-for="r in finalRounds" :key="r.roundIndex" class="summary-round">
+              <span class="summary-round-n">R{{ r.roundIndex + 1 }}</span>
+              <div class="summary-round-body">
+                <p class="summary-question">{{ r.questionText }}</p>
+                <p v-for="w in r.winningAnswers" :key="w.anonymousId" class="summary-answer">
+                  «{{ w.text }}» <span class="summary-votes">{{ votesLabel(w.votes) }}</span>
+                </p>
+                <span v-if="roundHasTie(r)" class="tie-badge">empate en votos</span>
+              </div>
+            </li>
+          </ul>
+        </details>
+
+        <div class="action-row final-actions">
+          <template v-if="isHost">
+            <button class="cta big full-mobile" :disabled="actionLoading" @click="requestRematch">{{ actionLoading ? 'Empezando…' : 'Jugar revancha' }}</button>
+            <p class="muted-note">Tú decides cuándo: la revancha mantiene la configuración y el modo actuales.</p>
+          </template>
+          <p v-else class="muted-note waiting-host">Esperando a que el anfitrión inicie la revancha…</p>
           <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
         </div>
       </template>
@@ -1644,10 +1687,11 @@ function queryMyRating() {
               <span v-if="votedId === ans.anonymousId" class="pick-mark">TU VOTO</span>
             </div>
             <p>{{ ans.text }}</p>
-            <div class="vote-card-foot"><span class="vote-count">{{ votesLabel(round.voteCountsByAnonymousId[ans.anonymousId] ?? 0) }}</span></div>
+            <div v-if="voteCountsVisible(phase)" class="vote-card-foot"><span class="vote-count">{{ votesLabel(round.voteCountsByAnonymousId[ans.anonymousId] ?? 0) }}</span></div>
           </button>
         </div>
         <p v-if="round.revealedAnswers.length === 0" class="muted-note">Nadie respondió esta ronda. Pasamos a resultados…</p>
+        <p v-else-if="!voteCountsVisible(phase)" class="muted-note">Los votos se revelan al cerrar la votación.</p>
         <div class="sticky-action">
           <div class="sticky-action-inner">
             <div class="sticky-summary">
@@ -2020,6 +2064,29 @@ function queryMyRating() {
 .score-bar { height: 100%; border-radius: 999px; min-width: 8px; background: var(--acid); }
 .score-pts { text-align: right; font-weight: 800; color: var(--acid); white-space: nowrap; }
 .action-row { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
+/* Pantalla final */
+.final-stage { padding-top: 12px; }
+.final-standings .score-row { grid-template-columns: 44px minmax(0, 1fr) auto; }
+.tie-badge { display: inline-block; background: rgba(251,43,129,.14); border: 1px solid rgba(251,43,129,.4); color: #ff9ac4; border-radius: 999px; padding: 1px 8px; font-size: .66rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; vertical-align: middle; }
+.rounds-summary { padding: 0; }
+.rounds-summary > summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 16px 18px; cursor: pointer; list-style: none; font-weight: 800; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.05rem; }
+.rounds-summary > summary::-webkit-details-marker { display: none; }
+.rounds-summary > summary .muted-note { margin: 0; font-weight: 600; }
+.rounds-summary[open] > summary { border-bottom: 1px solid var(--line); }
+.summary-rounds { list-style: none; margin: 0; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+.summary-round { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; align-items: start; }
+.summary-round-n { font-weight: 800; color: var(--acid); font-size: .8rem; padding-top: 2px; }
+.summary-round-body { min-width: 0; display: grid; gap: 4px; }
+.summary-question { margin: 0; color: var(--muted); font-size: .82rem; line-height: 1.35; overflow-wrap: anywhere; }
+.summary-answer { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.summary-votes { color: var(--muted); font-size: .8rem; font-weight: 700; white-space: nowrap; }
+.final-actions .muted-note { margin: 0; }
+.waiting-host { padding: 12px 14px; border-radius: 14px; background: rgba(255,255,255,.03); border: 1px dashed var(--line); text-align: center; }
+@media (min-width: 760px) {
+  .rounds-summary > summary { padding: 18px 22px; }
+  .summary-rounds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 22px; padding: 16px 22px 20px; }
+  .final-standings .score-row { padding: 14px 16px; }
+}
 .next-panel h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 2rem; margin: 6px 0 8px; }
 .next-panel .cta { margin-top: 14px; }
 .footer { position: relative; z-index: 1; padding: 20px 16px calc(16px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }

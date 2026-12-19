@@ -165,9 +165,34 @@ export interface PublicRoundProjection {
   eligiblePlayerIds: string[];
   submittedPlayerIds: string[]; // who submitted, not their answers
   revealedAnswers: RevealedAnswer[]; // no author
+  /** Recuento por respuesta anónima; vacío mientras la votación sigue abierta. */
   voteCountsByAnonymousId: Record<string, number>; // no voter identity
   votedPlayerIds: string[]; // who voted, not their choice
   result: RoundResult | null;
+}
+
+export interface MatchSummaryRound {
+  roundIndex: number;
+  questionText: string;
+  /** Ganadoras de la ronda (todas las empatadas), con texto y votos. */
+  winningAnswers: Array<{ anonymousId: string; text: string; votes: number }>;
+}
+
+export interface MatchSummaryStanding {
+  playerId: string;
+  alias: string;
+  score: number;
+  /** Posición con empates compartidos: 1, 1, 3... */
+  position: number;
+}
+
+/**
+ * Resumen final de la partida. Solo datos públicos: sin autores de respuestas
+ * anónimas, sin mapa votante→respuesta y sin tokens de sesión.
+ */
+export interface MatchSummary {
+  rounds: MatchSummaryRound[];
+  standings: MatchSummaryStanding[];
 }
 
 export interface PublicMatchProjection {
@@ -179,6 +204,8 @@ export interface PublicMatchProjection {
   scoresByPlayerId: Record<string, number>;
   currentRoundIndex: number;
   round: PublicRoundProjection | null;
+  /** Solo con la partida terminada; null en cualquier otro estado. */
+  summary: MatchSummary | null;
 }
 
 const MIN_ANSWER_SECONDS = 15;
@@ -656,12 +683,18 @@ export function getMatchWinners(state: MatchState): string[] {
 }
 
 export function projectRoundPublic(round: RoundState): PublicRoundProjection {
+  // Política de revelación: con la votación abierta no se publican recuentos
+  // (ni claves a cero, que permitirían seguirlos por diferencia). `votedPlayerIds`
+  // se conserva: indica participación, no el destino del voto. Al cerrar la
+  // fase (votes_closed/results) se revelan como hasta ahora.
   const voteCountsByAnonymousId: Record<string, number> = {};
-  for (const a of round.revealOrder) voteCountsByAnonymousId[a.anonymousId] = 0;
-  for (const v of Object.values(round.votesByVoterPlayerId)) {
-    const current = voteCountsByAnonymousId[v.anonymousAnswerId];
-    if (current !== undefined) {
-      voteCountsByAnonymousId[v.anonymousAnswerId] = current + 1;
+  if (round.phase !== 'voting') {
+    for (const a of round.revealOrder) voteCountsByAnonymousId[a.anonymousId] = 0;
+    for (const v of Object.values(round.votesByVoterPlayerId)) {
+      const current = voteCountsByAnonymousId[v.anonymousAnswerId];
+      if (current !== undefined) {
+        voteCountsByAnonymousId[v.anonymousAnswerId] = current + 1;
+      }
     }
   }
   return {
@@ -693,5 +726,36 @@ export function projectMatchPublic(state: MatchState): PublicMatchProjection {
     scoresByPlayerId: { ...state.scoresByPlayerId },
     currentRoundIndex: state.currentRoundIndex,
     round: round ? projectRoundPublic(round) : null,
+    summary: state.status === 'finished' ? projectMatchSummary(state) : null,
   };
+}
+
+/**
+ * Resumen determinista de una partida terminada a partir del estado persistido
+ * de TODAS las rondas (el cliente nunca reconstruye el histórico).
+ *
+ * Clasificación: competición estándar (empate = misma posición, la siguiente
+ * salta): #1, #1, #3. El orden de presentación de empates es estable por
+ * alias y luego playerId; no declara un ganador único.
+ */
+export function projectMatchSummary(state: MatchState): MatchSummary {
+  const rounds: MatchSummaryRound[] = state.rounds
+    .filter((r) => r.result !== null)
+    .map((r) => ({
+      roundIndex: r.roundIndex,
+      questionText: r.question.text,
+      winningAnswers: r.result!.winningAnonymousIds.map((anonymousId) => ({
+        anonymousId,
+        text: r.revealOrder.find((a) => a.anonymousId === anonymousId)?.text ?? '—',
+        votes: r.result!.votesByAnonymousAnswerId[anonymousId] ?? 0,
+      })),
+    }));
+  const rows = state.players
+    .map((p) => ({ playerId: p.playerId, alias: p.alias, score: state.scoresByPlayerId[p.playerId] ?? 0 }))
+    .sort((x, y) => y.score - x.score || x.alias.localeCompare(y.alias) || x.playerId.localeCompare(y.playerId));
+  const standings: MatchSummaryStanding[] = rows.map((row) => ({
+    ...row,
+    position: 1 + rows.filter((other) => other.score > row.score).length,
+  }));
+  return { rounds, standings };
 }

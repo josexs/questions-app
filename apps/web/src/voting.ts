@@ -23,3 +23,12 @@ export function canConfirmVote(votedId: string | null, busy: boolean, alreadyVot
 export function votesLabel(count: number): string {
   return `${count} ${count === 1 ? 'voto' : 'votos'}`;
 }
+
+/**
+ * Política de revelación: los recuentos por respuesta solo se muestran cuando
+ * la votación ya se cerró. El servidor los omite durante 'voting'; esto es
+ * solo la parte visual.
+ */
+export function voteCountsVisible(phase: string | null | undefined): boolean {
+  return phase !== 'voting';
+}

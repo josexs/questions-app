@@ -301,6 +301,8 @@ test('WS: partida de 2 con autovoto termina y reparte puntos', async (t) => {
   b.send({ v: '1.0', type: 'room.join', requestId: 'j1', payload: { code, alias: 'Beto' } });
   const joinedB = await b.nextMessage((m) => m.type === 'room.joined');
   const tokenB: string = joinedB.payload.session.sessionToken;
+  const playerB: string = joinedB.payload.session.playerId;
+  const playerA: string = created.payload.session.playerId;
 
   a.send({ v: '1.0', type: 'match.start', requestId: 's1', payload: { roomCode: code, sessionToken: tokenA } });
   await a.nextMessage((m) => m.type === 'match.state' && m.payload?.match?.status === 'in_progress');
@@ -316,8 +318,18 @@ test('WS: partida de 2 con autovoto termina y reparte puntos', async (t) => {
   // Con 2 votantes, cada uno puede votar la primera revelada (sea propia o no).
   const first = voting.payload.match.round.revealedAnswers[0].anonymousId;
   a.send({ v: '1.0', type: 'match.cast_vote', requestId: 'v1', payload: { roomCode: code, sessionToken: tokenA, anonymousAnswerId: first } });
+  // Votación todavía abierta (falta B): el payload real no filtra recuentos
+  // para ninguno de los dos jugadores; la participación sí se publica.
+  await a.nextMessage((m) => m.type === 'match.state' && m.payload?.match?.round?.phase === 'voting' && (m.payload.match.round.votedPlayerIds ?? []).includes(playerA));
+  for (const ctx of [a, b]) {
+    const during = lastState(ctx);
+    assert.deepEqual(during.payload.match.round.voteCountsByAnonymousId, {});
+    assert.equal(during.payload.match.round.result, null);
+  }
   b.send({ v: '1.0', type: 'match.cast_vote', requestId: 'v2', payload: { roomCode: code, sessionToken: tokenB, anonymousAnswerId: first } });
   const fin = await a.nextMessage((m) => m.type === 'match.state' && m.payload?.match?.status === 'finished', 30000).catch(() => null);
+  // Cerrada la votación, el resultado oficial sí incluye los recuentos.
+  assert.equal(fin?.payload?.match?.round?.result?.votesByAnonymousAnswerId?.[first], 2);
   assert.ok(fin, 'la partida de 2 termina');
   const total = Object.values(fin.payload.match.scoresByPlayerId as Record<string, number>).reduce((x, y) => x + y, 0);
   assert.ok(total === 3 || total === 6, `puntos coherentes, got ${total}`);
