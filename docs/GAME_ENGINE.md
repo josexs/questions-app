@@ -50,8 +50,9 @@ Invalid phase/action transitions throw typed `DomainError` (no silent mutation).
 
 - Only during `voting` phase and before/at deadline.
 - One vote per eligible active voter; duplicate rejected.
-- Self-vote rejected with 3+ eligible voters; allowed with exactly 2
-  (internal mapping used for validation).
+- Self-vote allowed only with exactly 2 eligible voters; rejected otherwise
+  (internal mapping used for validation). This is not a general self-vote
+  authorization.
 - Invalid anonymous answer target rejected.
 - Public projection exposes revealed answers without author and vote counts by anonymousId; it does **not** expose voter->answer mapping or anonymousId->author mapping.
 
@@ -93,7 +94,7 @@ Invalid phase/action transitions throw typed `DomainError` (no silent mutation).
 
 ## Product ambiguities / proposed resolutions
 
-- **Eligible voters when no submission:** spec states "every eligible player can vote"; engine allows eligible active players to vote even if they did not submit (cannot self-vote only when own answer exists and there are 3+ eligible voters). Proposed, deterministic.
+- **Eligible voters when no submission:** spec states "every eligible player can vote"; engine allows eligible active players to vote even if they did not submit (self-vote is only allowed when there are exactly 2 eligible voters). Proposed, deterministic.
 - **No-vote rounds:** treated as no winner / 0 points (spec defines points for winning/tied winning answers only).
 - **Exact deadline boundary:** submission/vote at exact `deadline` is accepted; after deadline rejected; closure allowed at/after deadline. Proposed deterministic rule.
 - **Disconnect handling in domain:** represented by `connected/active` flags; disconnected-but-active players remain eligible until marked left/inactive; closure requires active eligible actors or deadline.

@@ -29,7 +29,8 @@ A private online party card game for friends. Players answer funny or absurd pro
 - Guest alias; no registration.
 - Real-time lobby and synchronized match.
 - 10 rounds by default.
-- 7 answer cards per player by default.
+- Each question carries its own answer set (5–10 answers); there is no
+  per-player hand. Free text is optional per unit (`allow_free_text`).
 - One answer per player per standard round.
 - Anonymous voting and automatic scoring.
 - Reconnection support.
@@ -104,7 +105,7 @@ Initial rule:
 - Players who did not submit do not score that round.
 - Highest total score wins; tied totals share the victory.
 
-Voting eligibility and tie behavior must be deterministic and covered by tests. A player must never vote for their own answer.
+Voting eligibility and tie behavior must be deterministic and covered by tests. A player cannot vote for their own answer, except when there are exactly two eligible voters (see §2); that exception is not a general authorization to self-vote.
 
 ## 8. Automatic control and timers
 
@@ -167,9 +168,13 @@ Visual identity should feel playful and distinctive, not like a generic admin da
 
 ## 13. Technical architecture requirements
 
-The exact stack is **not yet approved**. Audit the existing repository before recommending whether to retain or replace its legacy Ionic/Angular application.
+The stack is approved: a TypeScript monorepo with a Vue 3 + Vite web client and
+a Node.js + Fastify + WebSocket server, persisted in MongoDB Atlas (see
+`docs/adr/0001-architecture.md` and `docs/adr/0002-mongodb-atlas.md`). The
+legacy Ionic/Angular application has been retired.
 
-Regardless of stack:
+The implementation must satisfy:
+
 - Web client, real-time communication and persistent storage.
 - WebSocket or equivalent real-time transport.
 - Server-authoritative game engine.

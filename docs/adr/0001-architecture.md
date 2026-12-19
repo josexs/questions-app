@@ -5,9 +5,16 @@
 - **Branch:** `feat/party-card-game`
 - **Related:** `docs/PRODUCT_SPEC.md`, `docs/TECHNICAL_AUDIT.md`
 
+> **Note (2026-12-19):** ADR 0002 partially supersedes the persistence decision
+> in this document. SQLite is no longer part of the runtime: MongoDB Atlas is
+> the only database. The remaining architecture decisions (TypeScript monorepo,
+> Vue 3 + Vite, Fastify + WebSocket, Zod validation, domain separation) still
+> stand, and the legacy Ionic/Angular application has been retired from the
+> repository. This ADR is kept as a historical record.
+
 ## Context
 
-`josexs/questions-app` currently contains a legacy local pass-the-phone Ionic/Angular application. The approved product (`docs/PRODUCT_SPEC.md`) requires a different system: a private real-time multiplayer party card game (3–10 players), server-authoritative, with guest access by room code + alias, configurable timers, anonymous voting, reconnection support, and no runtime AI / no Redis / no paid-service dependency for gameplay.
+`josexs/questions-app` currently contains a legacy local pass-the-phone Ionic/Angular application. The approved product (`docs/PRODUCT_SPEC.md`) requires a different system: a private real-time multiplayer party card game (2–10 players), server-authoritative, with guest access by room code + alias, configurable timers, anonymous voting, reconnection support, and no runtime AI / no Redis / no paid-service dependency for gameplay.
 
 The technical audit (`docs/TECHNICAL_AUDIT.md`) concluded the legacy runtime is not a suitable base for this product and recommended a clean TypeScript monorepo with a Node authoritative server and a mobile-first web client.
 
@@ -21,7 +28,7 @@ Adopt a TypeScript monorepo with a clean runtime, isolated from the legacy app c
 |---|---|
 | Frontend | Vue 3 + Vite + TypeScript, mobile-first web app, PWA-ready |
 | Backend | Node.js + Fastify + WebSocket (`@fastify/websocket`/`ws`) + TypeScript |
-| Persistence | SQLite with WAL enabled, local durable volume, no Redis in MVP |
+| Persistence | SQLite with WAL enabled, local durable volume, no Redis in MVP (superseded by [ADR 0002](0002-mongodb-atlas.md): MongoDB Atlas) |
 | Language | TypeScript across frontend, backend, and shared packages |
 | Validation | Shared TypeScript contracts + runtime schema validation (Zod) at boundaries |
 | Testing | Node test runner (`node --test`) + Vitest for web/domain packages as needed; Playwright deferred to e2e phase |
@@ -58,6 +65,11 @@ Existing legacy Angular/Ionic files remain in place at repository root/src durin
 
 ### Persistence
 
+> **Superseded (2026-12-19):** the bullets below describe the original SQLite
+> decision. [ADR 0002](0002-mongodb-atlas.md) replaced it with MongoDB Atlas as
+> the only runtime database; SQLite remains only in the read-only migration
+> tooling.
+
 - **SQLite** as the only MVP database.
 - **WAL mode** enabled at initialization (`PRAGMA journal_mode=WAL`) for safe concurrent reads/writes.
 - Local DB file path configurable by env (`DATABASE_PATH`), stored on a durable local volume.
@@ -75,7 +87,7 @@ Existing legacy Angular/Ionic files remain in place at repository root/src durin
 ### Testing strategy
 
 - **Domain/protocol/content:** unit tests (fast, no I/O) for rules and schema validation.
-- **Server:** integration tests for startup, `/health`, WS connection, SQLite init/WAL.
+- **Server:** integration tests for startup, `/health`, WS connection, SQLite init/WAL (SQLite-era; now MongoDB-backed).
 - **Web:** typecheck/build and minimal smoke test; e2e (Playwright) in later phases.
 - **CI target (future):** lint + typecheck + unit/integration + build.
 
@@ -88,7 +100,7 @@ Existing legacy Angular/Ionic files remain in place at repository root/src durin
 ## Explicitly discarded (for MVP / this phase)
 
 - **Redis:** not used in MVP.
-- **MongoDB:** not used for this first version (SQLite selected).
+- **MongoDB:** not used for this first version (SQLite selected). **Superseded by [ADR 0002](0002-mongodb-atlas.md): MongoDB Atlas is now the only runtime database.**
 - **AI APIs during gameplay:** none; no runtime AI dependency.
 - **Paid services required for gameplay:** none required.
 - **Capacitor / native mobile apps:** out of scope for this phase.
@@ -102,7 +114,7 @@ Existing legacy Angular/Ionic files remain in place at repository root/src durin
 - Shared protocol reduces client/server drift.
 
 ### Limitations / pending decisions
-- Node built-in `node:sqlite` is used for zero-dependency SQLite access; it is currently marked experimental by Node.js. Revisit if stability/tooling requires `better-sqlite3`.
+- Node built-in `node:sqlite` is used for zero-dependency SQLite access; it is currently marked experimental by Node.js. Revisit if stability/tooling requires `better-sqlite3`. (Superseded: [ADR 0002](0002-mongodb-atlas.md) removed SQLite from the runtime; the read-only migrator is its only remaining use.)
 - No full room/match schema, no game engine, no auth/session model yet.
 - No production deployment config yet.
 - Legacy Angular app still coexists at root; migration/removal requires explicit approval.
@@ -111,12 +123,12 @@ Existing legacy Angular/Ionic files remain in place at repository root/src durin
 
 ## Compliance
 
-This ADR documents the approved foundation decision. Any change to the approved stack, paid-service introduction, Redis/Mongo/AI adoption, or destructive legacy removal requires explicit product-owner approval.
+This ADR documents the approved foundation decision. Any change to the approved stack, paid-service introduction, Redis/Mongo/AI adoption, or destructive legacy removal requires explicit product-owner approval. (MongoDB Atlas adoption was later approved in [ADR 0002](0002-mongodb-atlas.md).)
 
 ## Amendment (2026-12-11, Task 03.1 review fixes)
 
 - **Session lifecycle:** connected sessions have no reconnect deadline (`sessions.expires_at = NULL`). The reconnect grace window (`RECONNECT_GRACE_MS`) starts only when the owning WebSocket disconnects. Reconnect before deadline restores the same identity; after deadline the session is expired/rejected. Revoked sessions cannot be recovered.
 - **Disconnect source of truth:** only the current owning socket may mark a player disconnected. Replaced sockets have their context invalidated before close so stale close events cannot override a newer connection.
-- **Expiry reconciliation:** SQLite is the source of truth for expiry. On startup the server reconciles orphaned connected sessions (crash recovery) into disconnected sessions with a fresh grace window, then expires disconnected sessions past deadline. A periodic sweeper (`EXPIRY_SWEEP_MS`) applies the same idempotent expiry cleanup.
+- **Expiry reconciliation:** SQLite is the source of truth for expiry (MongoDB since [ADR 0002](0002-mongodb-atlas.md)). On startup the server reconciles orphaned connected sessions (crash recovery) into disconnected sessions with a fresh grace window, then expires disconnected sessions past deadline. A periodic sweeper (`EXPIRY_SWEEP_MS`) applies the same idempotent expiry cleanup.
 - **Alias policy:** active-player alias uniqueness is enforced by a partial unique index (`connection_status != 'left'`), allowing alias reuse after leave/expiry while preserving historical rows.
 - **WS hardening:** inbound WS payload size is limited (`WS_MAX_PAYLOAD_BYTES`) and Origin is checked against `ALLOWED_ORIGINS` (`ALLOW_NO_ORIGIN` controls missing-Origin behavior). Origin is not an auth mechanism.
