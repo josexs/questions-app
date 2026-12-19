@@ -55,6 +55,18 @@ biblioteca nueva se crea en Content Studio.
    `--stay` los deja en sala al terminar para que puedas pedir revancha.
    Sin `--stay`, salen al terminar. Ctrl+C para detenerlos (salen limpio).
 
+## Opción C — E2E de navegador (Playwright)
+
+Infraestructura mínima de pruebas reales de navegador: Vite + servidor QA +
+MongoDB en memoria, con Chromium headless.
+
+```bash
+npm run install:browsers -w @party/e2e   # una vez
+npm run test:e2e
+```
+
+Detalles, puertos y limitaciones: `apps/e2e/README.md`.
+
 ## Detener y reiniciar
 
 - `Ctrl+C` en cada terminal. El servidor aislado apaga MongoDB en memoria:
