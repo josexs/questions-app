@@ -1,4 +1,6 @@
-# Technical Audit & Architecture Proposal — Party Card Game
+> **Historical snapshot — 11 December 2026.** This document records the read-only audit of the pre-rewrite Ionic/Angular application and is retained as migration history. The repository has since been rebuilt as the npm-workspaces application described in the current [README](../README.md). The legacy Angular source, Capacitor Android wrapper, old native resources and Protractor scaffold described below are retired by this cleanup. Sections below are evidence and proposals from the original audit, not a description of the current repository.
+
+# Historical Technical Audit & Architecture Proposal — Party Card Game
 
 **Repository:** `josexs/questions-app`  
 **Branch audited:** `feat/party-card-game` (`6b4c0a4`, up to date with `origin/feat/party-card-game`)  
