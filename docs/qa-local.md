@@ -21,13 +21,13 @@ QA_PORT=3200 npm run qa -w @party/server
 Todo vive en memoria: al terminar no queda nada. Códigos de salida: `0` todo
 superado, `1` algún paso falló (el informe dice cuál).
 
-El servidor QA siembra automáticamente 16 fixtures deterministas y
-publicadas (`qa-fq-01…04`, `qa-fa-01…12`, modo familiar) en la base en
-memoria antes de arrancar, así que el escenario puede jugar una partida
-completa sin tocar Atlas ni los `base-*.json`. Repetir el comando es
-seguro: el seed es idempotente (upsert por `_id`, sin duplicados).
-Esas fixtures son solo de QA y nunca entran en producción: el arranque
-normal no siembra nada y la biblioteca nueva se crea en Content Studio.
+El servidor QA siembra automáticamente 4 unidades editoriales deterministas y
+publicadas (`qa-u-01…04`, modo familiar, 6 respuestas propias cada una) en la
+base en memoria antes de arrancar, así que el escenario puede jugar una partida
+completa sin tocar Atlas ni los `base-*.json`. Repetir el comando es seguro: el
+seed es idempotente (upsert por `_id`, sin duplicados). Esas fixtures son solo
+de QA y nunca entran en producción: el arranque normal no siembra nada y la
+biblioteca nueva se crea en Content Studio.
 
 ## Opción B — jugar manualmente en el navegador
 

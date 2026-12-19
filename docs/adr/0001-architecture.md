@@ -5,9 +5,16 @@
 - **Branch:** `feat/party-card-game`
 - **Related:** `docs/PRODUCT_SPEC.md`, `docs/TECHNICAL_AUDIT.md`
 
+> **Note (2026-12-19):** ADR 0002 partially supersedes the persistence decision
+> in this document. SQLite is no longer part of the runtime: MongoDB Atlas is
+> the only database. The remaining architecture decisions (TypeScript monorepo,
+> Vue 3 + Vite, Fastify + WebSocket, Zod validation, domain separation) still
+> stand, and the legacy Ionic/Angular application has been retired from the
+> repository. This ADR is kept as a historical record.
+
 ## Context
 
-`josexs/questions-app` currently contains a legacy local pass-the-phone Ionic/Angular application. The approved product (`docs/PRODUCT_SPEC.md`) requires a different system: a private real-time multiplayer party card game (3–10 players), server-authoritative, with guest access by room code + alias, configurable timers, anonymous voting, reconnection support, and no runtime AI / no Redis / no paid-service dependency for gameplay.
+`josexs/questions-app` currently contains a legacy local pass-the-phone Ionic/Angular application. The approved product (`docs/PRODUCT_SPEC.md`) requires a different system: a private real-time multiplayer party card game (2–10 players), server-authoritative, with guest access by room code + alias, configurable timers, anonymous voting, reconnection support, and no runtime AI / no Redis / no paid-service dependency for gameplay.
 
 The technical audit (`docs/TECHNICAL_AUDIT.md`) concluded the legacy runtime is not a suitable base for this product and recommended a clean TypeScript monorepo with a Node authoritative server and a mobile-first web client.
 

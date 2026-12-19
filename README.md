@@ -109,12 +109,21 @@ Default local addresses: web at http://localhost:5173, API and health check at h
 
 Useful root commands: `npm test`, `npm run typecheck`, `npm run build`, `npm run lint`. Tests and QA use isolated databases and fixtures; never point them at production. The root [`.env.example`](.env.example) documents every setting, and the [private beta checklist](docs/PRIVATE_BETA_CHECKLIST.md) covers deployment security.
 
+Protocol QA with three clients and an in-memory MongoDB (does not touch Atlas):
+
+```bash
+QA_PORT=3200 npm run qa -w @party/server
+```
+
+Frontend environment example: [`apps/web/.env.example`](apps/web/.env.example).
+
 ## Documentation
 
 - [Product specification](docs/PRODUCT_SPEC.md) — game vision, rules and approved product behaviour.
 - [Editorial guidelines](docs/EDITORIAL_GUIDELINES.md) — standards for questions and answers.
 - [Private beta checklist](docs/PRIVATE_BETA_CHECKLIST.md) — environment and operational checks.
-- [Architecture decision record](docs/adr/0001-architecture.md) — current architecture decisions.
+- [Local QA guide](docs/qa-local.md) — isolated multiplayer QA without production data.
+- Architecture decision records: [ADR 0001](docs/adr/0001-architecture.md) (base architecture) and [ADR 0002](docs/adr/0002-mongodb-atlas.md) (MongoDB Atlas persistence).
 - [Technical audit](docs/TECHNICAL_AUDIT.md) — technical background and audit notes.
 
 The product specification and architecture records are the source of truth when implementation details or older notes disagree.
