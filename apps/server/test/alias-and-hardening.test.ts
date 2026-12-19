@@ -108,7 +108,7 @@ test('alias can be reused after a player leaves, but active duplicates are still
   // But two active players with equivalent alias are rejected.
   const dup = connect(ctx2.wsUrl); await dup.open;
   dup.send({ v: '1.0', type: 'room.join', requestId: 'j3', payload: { code: code2, alias: ' JOSE ' } });
-  const err = await dup.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'j3');
+  const err = await dup.nextMessage((m) => m.type === 'room.error' && m.requestId === 'j3');
   assert.equal(err.payload.code, 'DUPLICATE_ALIAS');
 
   h.close(); j2.close(); dup.close(); a.close(); j1.close();

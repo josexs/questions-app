@@ -13,14 +13,15 @@ import {
   type Room,
   type RoomConfig,
 } from '@party/domain';
-import type { RoomStatePayload } from '@party/protocol';
+import type { ProtocolErrorCode, RoomStatePayload } from '@party/protocol';
 import type { GameStore, PlayerDoc, RoomDoc, SessionDoc } from '../db/store.js';
 import { isDuplicateKeyError } from '../db/store.js';
 import { KeyedMutex } from './mutex.js';
+import { authenticateSession } from './session-auth.js';
 
 export class RoomServiceError extends Error {
-  code: string;
-  constructor(code: string, message: string) {
+  code: ProtocolErrorCode;
+  constructor(code: ProtocolErrorCode, message: string) {
     super(message);
     this.code = code;
   }
@@ -29,6 +30,24 @@ export class RoomServiceError extends Error {
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
+
+/**
+ * Motivo específico del rechazo de unión según el estado real de la sala.
+ * El lobby del anfitrión no muestra ese estado, así que códigos distintos
+ * permiten al cliente explicar si la partida ya empezó, terminó o expiró.
+ */
+function joinRejectionForStatus(status: string): RoomServiceError {
+  switch (status) {
+    case 'in_progress':
+      return new RoomServiceError('ROOM_IN_PROGRESS', 'La partida ya ha empezado.');
+    case 'finished':
+      return new RoomServiceError('ROOM_FINISHED', 'La partida ya ha terminado.');
+    case 'expired':
+      return new RoomServiceError('ROOM_EXPIRED', 'La sala ha expirado.');
+    default:
+      return new RoomServiceError('ROOM_NOT_AVAILABLE', 'La sala no está disponible.');
+  }
+}
 const makeToken = () => crypto.randomBytes(32).toString('base64url');
 
 export interface SessionCredentials {
@@ -112,7 +131,7 @@ export class RoomService {
 
       const room = await this.store.findRoomByCode(code);
       if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
-      if (room.status !== 'waiting') throw new RoomServiceError('ROOM_NOT_AVAILABLE', 'La sala no está disponible.');
+      if (room.status !== 'waiting') throw joinRejectionForStatus(room.status);
 
       const count = await this.store.countActivePlayers(room._id);
       const joinCheck = canJoinRoom({ status: room.status }, count, room.config.maxPlayers);
@@ -317,17 +336,13 @@ export class RoomService {
 
   private async authenticate(code: string, token: string, opts?: { allowDisconnected?: boolean }): Promise<AuthResult> {
     const room = await this.store.findRoomByCode(code);
-    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
-    const tokenHash = hashToken(token);
-    const session = await this.store.findSessionByTokenHash(tokenHash);
-    if (!session || session.roomId !== room._id) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
-    if (session.revokedAt) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
-    const now = nowIso();
-    if (session.expiresAt !== null && session.expiresAt <= now) throw new RoomServiceError('SESSION_EXPIRED', 'La sesión ha expirado.');
-    const player = await this.store.findPlayerById(session.playerId);
-    if (!player || player.roomId !== room._id) throw new RoomServiceError('INVALID_SESSION', 'Sesión inválida.');
-    if (player.connectionStatus === 'left' && !opts?.allowDisconnected) throw new RoomServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
-    return { room, session, player };
+    return authenticateSession({
+      store: this.store,
+      room,
+      token,
+      allowDisconnected: opts?.allowDisconnected,
+      makeError: (errorCode, message) => new RoomServiceError(errorCode, message),
+    });
   }
 
   private async authenticateForDisconnect(code: string, token: string): Promise<AuthResult | null> {

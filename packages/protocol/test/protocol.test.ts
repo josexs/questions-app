@@ -154,3 +154,12 @@ test('builds match.deck_info event', () => {
   });
   assert.equal(event.type, 'match.deck_info');
 });
+
+test('every declared error code is accepted by the error payload schema', async () => {
+  const { PROTOCOL_ERROR_CODES, ServerErrorPayloadSchema } = await import('../src/index.ts');
+  for (const code of Object.values(PROTOCOL_ERROR_CODES)) {
+    const parsed = ServerErrorPayloadSchema.safeParse({ code, message: 'x' });
+    assert.equal(parsed.success, true, code);
+  }
+  assert.equal(ServerErrorPayloadSchema.safeParse({ code: 'NOT_A_CODE', message: 'x' }).success, false);
+});

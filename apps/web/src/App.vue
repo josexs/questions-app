@@ -27,6 +27,9 @@ import {
   classifyRoomError,
   createPendingRestore,
   deadRoomEntryOutcome,
+  isCreateError,
+  isLateSessionError,
+  isSessionCleanupCode,
   isStaleTransportError,
   inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
@@ -39,6 +42,7 @@ import {
   type PendingRestore,
 } from './entry-flow';
 import { changedFields, draftFromConfig } from './lobby-config';
+import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { canConfirmVote, selfVoteAllowed } from './voting';
@@ -625,7 +629,7 @@ socket.on((msg) => {
     if (outcome.kind === 'restore-failed') {
       clearPendingRestore();
       loading.value = false; actionLoading.value = false;
-      error.value = msg.payload?.message ?? 'Error inesperado.';
+      error.value = errorText(code, msg.payload?.message);
       view.value = 'home';
       return;
     }
@@ -635,9 +639,22 @@ socket.on((msg) => {
       clearJoinTimer();
       pendingJoinRequestId.value = null;
       loading.value = false; actionLoading.value = false;
-      error.value = msg.payload?.message ?? 'No se pudo entrar en la sala.';
+      error.value = errorText(code, msg.payload?.message);
       view.value = 'home';
       return;
+    }
+    if (isCreateError({
+      requestId: errRequestId,
+      pendingCreateRequestId: pendingCreateRequestId.value,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      restoring: restoringSession.value,
+      view: view.value,
+      loading: loading.value,
+    })) {
+      // La petición ya respondió: cancela el timeout para que no sustituya
+      // el error real por uno de transporte 10 s después.
+      clearCreateTimer();
+      pendingCreateRequestId.value = null;
     }
     loading.value = false; actionLoading.value = false;
     if (typeof errRequestId === 'string' && errRequestId === pendingConfigRequestId.value) {
@@ -647,8 +664,16 @@ socket.on((msg) => {
       savingConfig.value = false;
       if (room.value) Object.assign(configDraft, draftFromConfig(room.value.config));
     }
-    error.value = msg.payload?.message ?? 'Error inesperado.';
-    if (msg.payload?.code === 'SESSION_EXPIRED' || msg.payload?.code === 'INVALID_SESSION') {
+    error.value = errorText(code, msg.payload?.message);
+    if (isSessionCleanupCode(code) && !isLateSessionError({
+      requestId: errRequestId,
+      ignored: ignoredEntryRequestIds,
+      consumed: consumedEntryResponseIds,
+      pendingRestoreRequestId: pendingRestoreRequestId.value,
+      pendingRebindRequestId: pendingRebindRequestId.value,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      pendingCreateRequestId: pendingCreateRequestId.value,
+    })) {
       clearPendingRestore();
       pendingRebindRequestId.value = null;
       clearSession(); room.value = null; match.value = null; view.value = 'home';

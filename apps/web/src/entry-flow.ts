@@ -130,6 +130,60 @@ const STALE_RESTORE_CODES = new Set(['INVALID_SESSION', 'SESSION_EXPIRED', 'ROOM
   return typeof code === 'string' && STALE_RESTORE_CODES.has(code);
 }
 
+/** Códigos que pueden dejar la sesión inservible y justifican su limpieza. */
+export function isSessionCleanupCode(code: string | null | undefined): boolean {
+  return code === 'SESSION_EXPIRED' || code === 'INVALID_SESSION';
+}
+
+/**
+ * ¿El error pertenece a una petición antigua ya resuelta o sustituida?
+ *
+ * Evita que una respuesta tardía (rebind/restore/join previos) borre una
+ * sesión válida: solo se limpia la sesión ante errores de la petición vigente.
+ * Sin ningún `pending` activo no se puede demostrar que sea tardío (p. ej.
+ * comandos de partida) y se mantiene el comportamiento anterior.
+ */
+export function isLateSessionError(opts: {
+  requestId: string | null;
+  ignored: ReadonlySet<string>;
+  consumed: ReadonlySet<string>;
+  pendingRestoreRequestId: string | null;
+  pendingRebindRequestId: string | null;
+  pendingJoinRequestId: string | null;
+  pendingCreateRequestId: string | null;
+}): boolean {
+  const { requestId } = opts;
+  if (!requestId) return false;
+  if (opts.ignored.has(requestId) || opts.consumed.has(requestId)) return true;
+  const active = [
+    opts.pendingRestoreRequestId,
+    opts.pendingRebindRequestId,
+    opts.pendingJoinRequestId,
+    opts.pendingCreateRequestId,
+  ].filter((id): id is string => typeof id === 'string' && id.length > 0);
+  if (active.length === 0) return false;
+  return !active.includes(requestId);
+}
+
+/**
+ * ¿El error corresponde a la creación de sala en curso? Con `requestId` se
+ * exige coincidencia; sin él (rechazo de protocolo) lo atribuye la vista de
+ * creación mientras está cargando y no hay join/restore en curso.
+ */
+export function isCreateError(opts: {
+  requestId: string | null;
+  pendingCreateRequestId: string | null;
+  pendingJoinRequestId: string | null;
+  restoring: boolean;
+  view: string;
+  loading: boolean;
+}): boolean {
+  if (opts.requestId) {
+    return !!opts.pendingCreateRequestId && opts.requestId === opts.pendingCreateRequestId;
+  }
+  return opts.view === 'create' && opts.loading && !opts.restoring && !opts.pendingJoinRequestId;
+}
+
 export type EntryErrorOutcome =
   | { kind: 'ignore-late' }
   | { kind: 'restore-stale' }

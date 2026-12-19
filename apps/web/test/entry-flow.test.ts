@@ -14,6 +14,8 @@ import {
   isLateRestoreResponse,
   isRestoreExpired,
   isStaleRestoreCode,
+  isCreateError,
+  isLateSessionError,
   isStaleTransportError,
   inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
@@ -420,4 +422,38 @@ test('restauración tardía de partida terminada o expirada estando en Admin: no
     view: 'admin',
     notice: 'Usuario creado.',
   });
+});
+
+test('respuesta tardía de una petición anterior no limpia una sesión nueva', () => {
+  const base = {
+    requestId: 'old-1',
+    ignored: new Set<string>(),
+    consumed: new Set<string>(),
+    pendingRestoreRequestId: 'restore-new',
+    pendingRebindRequestId: null,
+    pendingJoinRequestId: null,
+    pendingCreateRequestId: null,
+  };
+  // Id antiguo mientras hay una petición vigente: tardío, no limpiar.
+  assert.equal(isLateSessionError(base), true);
+  // El id vigente sí puede limpiar.
+  assert.equal(isLateSessionError({ ...base, requestId: 'restore-new' }), false);
+  assert.equal(isLateSessionError({ ...base, ignored: new Set(['old-1']) }), true);
+  assert.equal(isLateSessionError({ ...base, consumed: new Set(['old-1']) }), true);
+  // Sin ninguna petición pendiente no se puede demostrar que sea tardío.
+  assert.equal(isLateSessionError({ ...base, pendingRestoreRequestId: null }), false);
+  assert.equal(isLateSessionError({ ...base, requestId: null }), false);
+});
+
+test('error de room.create atribuido: el timeout no sustituye el error real', () => {
+  const base = { requestId: 'create-1', pendingCreateRequestId: 'create-1', pendingJoinRequestId: null, restoring: false, view: 'create', loading: true };
+  assert.equal(isCreateError(base), true);
+  // Otro requestId no pertenece al create pendiente.
+  assert.equal(isCreateError({ ...base, requestId: 'other' }), false);
+  // Sin requestId (rechazo de protocolo) lo atribuye la vista de creación.
+  assert.equal(isCreateError({ ...base, requestId: null }), true);
+  assert.equal(isCreateError({ ...base, requestId: null, view: 'join' }), false);
+  assert.equal(isCreateError({ ...base, requestId: null, restoring: true }), false);
+  assert.equal(isCreateError({ ...base, requestId: null, loading: false }), false);
+  assert.equal(isCreateError({ ...base, requestId: null, pendingJoinRequestId: 'j1' }), false);
 });

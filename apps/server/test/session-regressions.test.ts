@@ -129,7 +129,7 @@ test('disconnect sets deadline, reconnect before deadline restores same identity
   // Reconnect after deadline should be rejected.
   const b3 = connect(ctx.wsUrl); await b3.open;
   b3.send({ v: '1.0', type: 'room.reconnect', requestId: 'r2', payload: { roomCode: code, sessionToken: tokenB } });
-  const err = await b3.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'r2');
+  const err = await b3.nextMessage((m) => m.type === 'room.error' && m.requestId === 'r2');
   assert.equal(err.payload.code, 'SESSION_EXPIRED');
 
   a.close(); b3.close();
@@ -155,7 +155,7 @@ test('revoked session cannot be recovered', async (t) => {
 
   const a2 = connect(ctx.wsUrl); await a2.open;
   a2.send({ v: '1.0', type: 'room.reconnect', requestId: 'r1', payload: { roomCode: code, sessionToken: tokenA } });
-  const err = await a2.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'r1');
+  const err = await a2.nextMessage((m) => m.type === 'room.error' && m.requestId === 'r1');
   assert.equal(err.payload.code, 'INVALID_SESSION');
 
   a2.close(); b.close();
