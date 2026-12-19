@@ -10,6 +10,7 @@ import {
   classifyEntrySuccess,
   classifyRoomError,
   createPendingRestore,
+  deadRoomEntryOutcome,
   isLateRestoreResponse,
   isRestoreExpired,
   isStaleRestoreCode,
@@ -388,4 +389,35 @@ test('aviso de partida terminada: se muestra fuera del Admin y se retira al entr
   // Otros avisos no se tocan.
   assert.equal(noticeAfterEnteringAdmin('Código AB12 detectado.'), 'Código AB12 detectado.');
   assert.equal(noticeAfterEnteringAdmin(null), null);
+});
+
+test('restauración tardía de partida terminada o expirada desde Home: vuelve y avisa', () => {
+  // `finished` y `expired` comparten rama en App.vue: mismo resultado.
+  for (const status of ['finished', 'expired']) {
+    assert.deepEqual(
+      deadRoomEntryOutcome({ view: 'home', notice: null }),
+      { view: 'home', notice: MATCH_FINISHED_NOTICE },
+      status,
+    );
+  }
+  // Desde la zona de juego se comporta igual que desde Home.
+  assert.deepEqual(deadRoomEntryOutcome({ view: 'game', notice: null }), {
+    view: 'home',
+    notice: MATCH_FINISHED_NOTICE,
+  });
+});
+
+test('restauración tardía de partida terminada o expirada estando en Admin: no sale del panel', () => {
+  for (const status of ['finished', 'expired']) {
+    assert.deepEqual(
+      deadRoomEntryOutcome({ view: 'admin', notice: null }),
+      { view: 'admin', notice: null },
+      status,
+    );
+  }
+  // Un aviso propio del Admin no se elimina por esta corrección.
+  assert.deepEqual(deadRoomEntryOutcome({ view: 'admin', notice: 'Usuario creado.' }), {
+    view: 'admin',
+    notice: 'Usuario creado.',
+  });
 });

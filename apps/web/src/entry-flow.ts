@@ -39,6 +39,22 @@ export function noticeAfterEnteringAdmin(notice: string | null): string | null {
 }
 
 /**
+ * Resultado de una restauración que apunta a una sala terminada o expirada.
+ *
+ * Captura la vista ANTES de tocarla: si el usuario está en Content Studio no se
+ * le saca del panel ni se le muestra el aviso de partida terminada (y los
+ * avisos propios del Admin se conservan). La limpieza de la sesión obsoleta la
+ * hace siempre el llamador (App.vue), en ambos casos.
+ */
+export function deadRoomEntryOutcome(opts: {
+  view: string;
+  notice: string | null;
+}): { view: 'admin' | 'home'; notice: string | null } {
+  if (!canShowMatchNotice(opts.view)) return { view: 'admin', notice: opts.notice };
+  return { view: 'home', notice: MATCH_FINISHED_NOTICE };
+}
+
+/**
  * Ventana máxima para que el transporte permita el primer envío de una
  * restauración. Un timeout en esta fase significa "el servidor aún no está
  * disponible", nunca "la sesión es inválida": la sesión se conserva para
