@@ -40,6 +40,14 @@ El servidor QA siembra 4 unidades familiares publicadas (`qa-u-01…04`, 6
 respuestas cada una) en una base en memoria. Cada test crea su propia sala; la
 base se descarta al terminar. No hay contenido de producción.
 
+## Cobertura actual
+
+- Smoke de infraestructura: carga, crear sala, unirse desde otro contexto y código inexistente.
+- `match.spec.ts`: partida completa de 3 jugadores, revelado anónimo, votos
+  cruzados, empate, resumen final y revancha.
+- `voting.spec.ts`: autovoto permitido con exactamente 2 votantes elegibles,
+  rechazado con 3, y anonimato/recuento antes y después de cerrar la votación.
+
 ## Artefactos
 
 - `test-results/` — trazas, capturas, vídeos y logs (`backend.log`,
@@ -51,6 +59,5 @@ Ambos están ignorados por Git.
 ## Limitaciones
 
 - Solo Chromium.
-- Solo smoke tests de carga, creación, unión y error de código inexistente.
-- Sin partida completa, reconexión, multi-pestaña ni CI todavía.
+- Sin reconexión, multi-pestaña ni CI todavía.
 - Sin viewport móvil dedicado.
