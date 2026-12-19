@@ -130,6 +130,159 @@ const STALE_RESTORE_CODES = new Set(['INVALID_SESSION', 'SESSION_EXPIRED', 'ROOM
   return typeof code === 'string' && STALE_RESTORE_CODES.has(code);
 }
 
+/** Códigos que pueden dejar la sesión inservible y justifican su limpieza. */
+export function isSessionCleanupCode(code: string | null | undefined): boolean {
+  return code === 'SESSION_EXPIRED' || code === 'INVALID_SESSION';
+}
+
+/**
+ * ¿El error pertenece a una petición antigua ya resuelta o sustituida?
+ *
+ * Evita que una respuesta tardía (rebind/restore/join previos) borre una
+ * sesión válida: solo se limpia la sesión ante errores de la petición vigente.
+ * Sin ningún `pending` activo no se puede demostrar que sea tardío (p. ej.
+ * comandos de partida) y se mantiene el comportamiento anterior.
+ */
+export function isLateSessionError(opts: {
+  requestId: string | null;
+  ignored: ReadonlySet<string>;
+  consumed: ReadonlySet<string>;
+  pendingRestoreRequestId: string | null;
+  pendingRebindRequestId: string | null;
+  pendingJoinRequestId: string | null;
+  pendingCreateRequestId: string | null;
+}): boolean {
+  const { requestId } = opts;
+  if (!requestId) return false;
+  if (opts.ignored.has(requestId) || opts.consumed.has(requestId)) return true;
+  const active = [
+    opts.pendingRestoreRequestId,
+    opts.pendingRebindRequestId,
+    opts.pendingJoinRequestId,
+    opts.pendingCreateRequestId,
+  ].filter((id): id is string => typeof id === 'string' && id.length > 0);
+  if (active.length === 0) return false;
+  return !active.includes(requestId);
+}
+
+/**
+ * Atribución de respuestas a la sesión que originó cada petición.
+ *
+ * Cada sesión confirmada tiene una generación propia. Al enviar un comando con
+ * credenciales se registra su requestId con la generación vigente; si la sesión
+ * cambia (entrada nueva, abandono, limpieza) la generación avanza y las
+ * peticiones anteriores dejan de ser atribuibles a la sesión actual. Así una
+ * respuesta tardía de la sesión A nunca puede limpiar ni alterar la sesión B.
+ *
+ * El registro es FIFO y acotado: es una salvaguarda de atribución, no un
+ * historial; una petición desalojada se trata como no demostrablemente tardía
+ * (comportamiento conservador: se mantiene el flujo existente).
+ */
+export interface SessionRequestLog {
+  generation: number;
+  sent: Map<string, number>;
+}
+
+export const SESSION_REQUEST_LOG_LIMIT = 200;
+
+export function createSessionRequestLog(): SessionRequestLog {
+  return { generation: 0, sent: new Map() };
+}
+
+/** La sesión confirmada cambia (nueva, sustituida o cerrada). */
+export function rotateSessionGeneration(log: SessionRequestLog): void {
+  log.generation += 1;
+}
+
+/** Registra una petición con credenciales bajo la generación vigente. */
+export function trackSessionRequest(log: SessionRequestLog, requestId: string): void {
+  log.sent.delete(requestId);
+  log.sent.set(requestId, log.generation);
+  if (log.sent.size > SESSION_REQUEST_LOG_LIMIT) {
+    const oldest = log.sent.keys().next().value;
+    if (oldest !== undefined) log.sent.delete(oldest);
+  }
+}
+
+/**
+ * Atribución de una petición a la sesión vigente:
+ * - `current`: se envió con la sesión actual (su error es actual).
+ * - `superseded`: se envió con una sesión anterior (su respuesta es tardía).
+ * - `unknown`: sin requestId o sin registro (p. ej. rechazo de protocolo);
+ *   se delega en la atribución del flujo de entrada.
+ */
+export type SessionRequestAttribution = 'current' | 'superseded' | 'unknown';
+
+export function attributeSessionRequest(
+  log: SessionRequestLog,
+  requestId: string | null | undefined,
+): SessionRequestAttribution {
+  if (!requestId) return 'unknown';
+  const generation = log.sent.get(requestId);
+  if (generation === undefined) return 'unknown';
+  return generation === log.generation ? 'current' : 'superseded';
+}
+
+export type ErrorResponseDecision = 'ignore' | 'handle';
+
+/**
+ * Decisión única para una respuesta de error ANTES de tocar estado visible
+ * (`error`, `loading`, `actionLoading`, `room`, `match`, `me`).
+ *
+ * - `ignore`: la respuesta es tardía; no debe alterar nada.
+ * - `handle`: sigue el flujo existente (restauración, entrada, sesión...).
+ *
+ * Reglas:
+ * 1. Petición `superseded` (enviada con una sesión anterior): se ignora.
+ * 2. Error de limpieza de sesión sin atribución positiva (`unknown`) que el
+ *    flujo de entrada demuestra tardío: se ignora.
+ * 3. Petición `current`: se procesa; un `INVALID_SESSION`/`SESSION_EXPIRED`
+ *    de la sesión vigente todavía puede limpiarla.
+ * 4. Códigos que no son de limpieza de sesión: sin cambios.
+ */
+export function decideErrorResponse(opts: {
+  log: SessionRequestLog;
+  requestId: string | null;
+  code: string | null;
+  ignored: ReadonlySet<string>;
+  consumed: ReadonlySet<string>;
+  pendingRestoreRequestId: string | null;
+  pendingRebindRequestId: string | null;
+  pendingJoinRequestId: string | null;
+  pendingCreateRequestId: string | null;
+}): ErrorResponseDecision {
+  // Un requestId ya ignorado (cancelado/sustituido) o consumado (su éxito ya
+  // se aplicó) no puede volver a decidir nada, aunque sea de esta generación.
+  if (opts.requestId && (opts.ignored.has(opts.requestId) || opts.consumed.has(opts.requestId))) {
+    return 'ignore';
+  }
+  const attribution = attributeSessionRequest(opts.log, opts.requestId);
+  if (attribution === 'superseded') return 'ignore';
+  if (isSessionCleanupCode(opts.code) && attribution !== 'current' && isLateSessionError(opts)) {
+    return 'ignore';
+  }
+  return 'handle';
+}
+
+/**
+ * ¿El error corresponde a la creación de sala en curso? Con `requestId` se
+ * exige coincidencia; sin él (rechazo de protocolo) lo atribuye la vista de
+ * creación mientras está cargando y no hay join/restore en curso.
+ */
+export function isCreateError(opts: {
+  requestId: string | null;
+  pendingCreateRequestId: string | null;
+  pendingJoinRequestId: string | null;
+  restoring: boolean;
+  view: string;
+  loading: boolean;
+}): boolean {
+  if (opts.requestId) {
+    return !!opts.pendingCreateRequestId && opts.requestId === opts.pendingCreateRequestId;
+  }
+  return opts.view === 'create' && opts.loading && !opts.restoring && !opts.pendingJoinRequestId;
+}
+
 export type EntryErrorOutcome =
   | { kind: 'ignore-late' }
   | { kind: 'restore-stale' }

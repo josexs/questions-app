@@ -26,12 +26,14 @@ import {
   parseContentPack,
   type ContentPack,
 } from '@party/content';
+import type { ProtocolErrorCode } from '@party/protocol';
 import type { GameStore, PlayerDoc, RoomDoc, SessionDoc } from '../db/store.js';
 import { KeyedMutex } from './mutex.js';
+import { authenticateSession } from './session-auth.js';
 
 export class MatchServiceError extends Error {
-  code: string;
-  constructor(code: string, message: string) {
+  code: ProtocolErrorCode;
+  constructor(code: ProtocolErrorCode, message: string) {
     super(message);
     this.code = code;
   }
@@ -680,19 +682,12 @@ export class MatchService {
 
   private async authenticate(code: string, token: string): Promise<{ room: RoomDoc; player: PlayerDoc; session: SessionDoc }> {
     const room = await this.getRoomRow(code);
-    if (!room) throw new MatchServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
-    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-    const session = await this.store.findSessionByTokenHash(tokenHash);
-    if (!session || session.roomId !== room._id) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
-    if (session.revokedAt) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
-    const now = nowIso();
-    if (session.expiresAt !== null && session.expiresAt <= now) {
-      throw new MatchServiceError('SESSION_EXPIRED', 'La sesión ha expirado.');
-    }
-    const player = await this.store.findPlayerById(session.playerId);
-    if (!player || player.roomId !== room._id) throw new MatchServiceError('INVALID_SESSION', 'Sesión inválida.');
-    if (player.connectionStatus === 'left') throw new MatchServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
-    return { room, player, session };
+    return authenticateSession({
+      store: this.store,
+      room,
+      token,
+      makeError: (errorCode, message) => new MatchServiceError(errorCode, message),
+    });
   }
 }
 

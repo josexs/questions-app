@@ -16,6 +16,12 @@ export const PROTOCOL_ERROR_CODES = {
   INVALID_COMMAND: 'INVALID_COMMAND',
   UNAUTHORIZED: 'UNAUTHORIZED',
   ROOM_NOT_AVAILABLE: 'ROOM_NOT_AVAILABLE',
+  /** La sala existe pero la partida ya ha empezado. */
+  ROOM_IN_PROGRESS: 'ROOM_IN_PROGRESS',
+  /** La sala existe pero la partida ya ha terminado. */
+  ROOM_FINISHED: 'ROOM_FINISHED',
+  /** La sala existe pero ha expirado. */
+  ROOM_EXPIRED: 'ROOM_EXPIRED',
 } as const;
 
 export type ProtocolErrorCode =
@@ -229,11 +235,9 @@ export type PublicMatchProjectionPayload = z.infer<typeof PublicMatchProjectionS
 const MatchHandCardSchema = z.object({ id: z.string(), text: z.string() });
 export type MatchHandCardPayload = z.infer<typeof MatchHandCardSchema>;
 export const ServerErrorPayloadSchema = z.object({
-  code: z.enum([
-    'INVALID_MESSAGE', 'UNSUPPORTED_VERSION', 'UNSUPPORTED_TYPE', 'INTERNAL_ERROR',
-    'ROOM_NOT_FOUND', 'ROOM_FULL', 'INVALID_ALIAS', 'DUPLICATE_ALIAS',
-    'INVALID_SESSION', 'SESSION_EXPIRED', 'INVALID_COMMAND', 'UNAUTHORIZED', 'ROOM_NOT_AVAILABLE',
-  ]),
+  code: z.enum(
+    Object.values(PROTOCOL_ERROR_CODES) as [ProtocolErrorCode, ...ProtocolErrorCode[]],
+  ),
   message: z.string().min(1),
   requestId: z.string().optional(),
   details: z.unknown().optional(),

@@ -462,7 +462,7 @@ test('flujo WS: terminar, revancha del anfitrión y estado sincronizado', async 
   // No anfitrión: rechazo comprensible.
   const bSock = socks[1]!;
   bSock.ctx.send({ v: '1.0', type: 'match.rematch', requestId: 'rx', payload: { roomCode: code, sessionToken: bSock.token } });
-  const refused = await bSock.ctx.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'rx');
+  const refused = await bSock.ctx.nextMessage((m) => m.type === 'room.error' && m.requestId === 'rx');
   assert.match(refused.payload.code, /UNAUTHORIZED|ROOM_NOT_AVAILABLE|INVALID_COMMAND/);
 
   // Anfitrión: revancha con id nuevo y estado limpio.

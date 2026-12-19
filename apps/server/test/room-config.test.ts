@@ -228,7 +228,7 @@ test('WS: el invitado recibe la configuración y no puede cambiarla', async (t) 
 
   // Invitado: rechazo comprensible y sin cambios.
   b.send({ v: '1.0', type: 'room.update_config', requestId: 'u2', payload: { roomCode: code, sessionToken: tokenB, config: { rounds: 2 } } });
-  const refused = await b.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'u2');
+  const refused = await b.nextMessage((m) => m.type === 'room.error' && m.requestId === 'u2');
   assert.match(refused.payload.code, /UNAUTHORIZED/);
 
   // La partida usa la última configuración confirmada.
@@ -238,7 +238,7 @@ test('WS: el invitado recibe la configuración y no puede cambiarla', async (t) 
 
   // Durante la partida: cambios rechazados.
   a.send({ v: '1.0', type: 'room.update_config', requestId: 'u3', payload: { roomCode: code, sessionToken: tokenA, config: { rounds: 2 } } });
-  const refused2 = await a.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'u3');
+  const refused2 = await a.nextMessage((m) => m.type === 'room.error' && m.requestId === 'u3');
   assert.match(refused2.payload.code, /ROOM_NOT_AVAILABLE/);
 
   a.close(); b.close();

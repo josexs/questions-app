@@ -14,7 +14,8 @@
     "playtest:bots": "npm run start -w @party/playtest-bots --",
     "lint": "npm run lint --workspaces --if-present",
     "format": "prettier --check .",
-    "format:write": "prettier --write ."
+    "format:write": "prettier --write .",
+    "test:coverage": "sh scripts/coverage.sh"
   },
   "devDependencies": {
     "prettier": "^3.5.3",

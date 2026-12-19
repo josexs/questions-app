@@ -72,12 +72,12 @@ test('create, join, reject nonexistent/full/duplicate alias', async (t) => {
   // duplicate alias (case-insensitive)
   const dup = connect(ctx.wsUrl); await dup.open;
   dup.send({ v: '1.0', type: 'room.join', requestId: 'jdup', payload: { code, alias: ' ana ' } });
-  const dupErr = await dup.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'jdup');
+  const dupErr = await dup.nextMessage((m) => m.type === 'room.error' && m.requestId === 'jdup');
   assert.equal(dupErr.payload.code, 'DUPLICATE_ALIAS');
 
   // nonexistent room
   dup.send({ v: '1.0', type: 'room.join', requestId: 'jno', payload: { code: 'ZZZZ99', alias: 'Zoe' } });
-  const noErr = await dup.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'jno');
+  const noErr = await dup.nextMessage((m) => m.type === 'room.error' && m.requestId === 'jno');
   assert.equal(noErr.payload.code, 'ROOM_NOT_FOUND');
 
   // fill room then reject
@@ -87,7 +87,7 @@ test('create, join, reject nonexistent/full/duplicate alias', async (t) => {
 
   const d = connect(ctx.wsUrl); await d.open;
   d.send({ v: '1.0', type: 'room.join', requestId: 'jfull', payload: { code, alias: 'Dani' } });
-  const fullErr = await d.nextMessage((m) => m.type === 'room.error' && m.payload?.requestId === 'jfull');
+  const fullErr = await d.nextMessage((m) => m.type === 'room.error' && m.requestId === 'jfull');
   assert.equal(fullErr.payload.code, 'ROOM_FULL');
 
   a.close(); b.close(); c.close(); d.close(); dup.close();

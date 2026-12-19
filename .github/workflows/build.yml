@@ -13,6 +13,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # El análisis necesita los LCOV en disco: se generan en este mismo job
+      # con la cobertura nativa de Node (sin dependencias extra).
+      - name: Tests with coverage
+        run: npm run test:coverage
       - name: SonarCloud Scan
         uses: SonarSource/sonarcloud-github-action@v5.0.0
         env:

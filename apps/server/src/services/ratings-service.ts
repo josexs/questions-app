@@ -1,5 +1,5 @@
-import crypto from 'node:crypto';
 import type { MatchState } from '@party/domain';
+import type { ProtocolErrorCode } from '@party/protocol';
 import {
   MongoRatingsStore,
   ratingStatsOf,
@@ -8,10 +8,11 @@ import {
   type RatingValue,
 } from '../db/store.js';
 import { KeyedMutex } from './mutex.js';
+import { authenticateSession } from './session-auth.js';
 
 export class RatingsServiceError extends Error {
-  code: string;
-  constructor(code: string, message: string) {
+  code: ProtocolErrorCode;
+  constructor(code: ProtocolErrorCode, message: string) {
     super(message);
     this.code = code;
   }
@@ -21,7 +22,6 @@ export class RatingsServiceError extends Error {
 export const MIN_RATINGS_FOR_RANKING = 1;
 
 const nowIso = () => new Date().toISOString();
-const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
 
 /**
  * Valoraciones editoriales 👍/👎 por pregunta y partida.
@@ -100,18 +100,13 @@ export class RatingsService {
 
   private async authenticate(code: string, token: string): Promise<{ room: { _id: string; code: string }; player: { _id: string } }> {
     const room = await this.gameStore.findRoomByCode(code);
-    if (!room) throw new RatingsServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
-    const session = await this.gameStore.findSessionByTokenHash(hashToken(token));
-    if (!session || session.roomId !== room._id) throw new RatingsServiceError('INVALID_SESSION', 'Sesión inválida.');
-    if (session.revokedAt) throw new RatingsServiceError('INVALID_SESSION', 'Sesión inválida.');
-    const now = nowIso();
-    if (session.expiresAt !== null && session.expiresAt <= now) {
-      throw new RatingsServiceError('SESSION_EXPIRED', 'La sesión ha expirado.');
-    }
-    const player = await this.gameStore.findPlayerById(session.playerId);
-    if (!player || player.roomId !== room._id) throw new RatingsServiceError('INVALID_SESSION', 'Sesión inválida.');
-    if (player.connectionStatus === 'left') throw new RatingsServiceError('INVALID_SESSION', 'La sesión ya no es válida.');
-    return { room, player };
+    const auth = await authenticateSession({
+      store: this.gameStore,
+      room,
+      token,
+      makeError: (errorCode, message) => new RatingsServiceError(errorCode, message),
+    });
+    return { room: auth.room, player: auth.player };
   }
 
   private async requireInProgressMatch(roomId: string): Promise<MatchState> {

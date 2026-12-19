@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { PROTOCOL_VERSION, makeServerEvent, type ServerEvent } from '@party/protocol';
+import { PROTOCOL_VERSION, makeServerEvent, type ProtocolErrorCode, type ServerEvent } from '@party/protocol';
 import type { RoomService } from '../services/room-service.js';
 import { RoomServiceError } from '../services/room-service.js';
 import { MatchService, MatchServiceError } from '../services/match-service.js';
@@ -216,9 +216,15 @@ export class RoomHub {
     }
   }
 
-  sendError(socket: WebSocket, code: any, message: string, requestId?: string) {
-    const payload = { code, message, ...(requestId ? { requestId } : {}) };
-    this.send(socket, { v: PROTOCOL_VERSION, type: 'room.error', payload } as ServerEvent);
+  sendError(socket: WebSocket, code: ProtocolErrorCode, message: string, requestId?: string) {
+    // El requestId viaja en el envelope (igual que en los éxitos), no en el
+    // payload: el cliente puede correlacionar cualquier respuesta.
+    this.send(socket, makeServerEvent({
+      v: PROTOCOL_VERSION,
+      type: 'room.error',
+      ...(requestId ? { requestId } : {}),
+      payload: { code, message },
+    }));
   }
 
   close() {

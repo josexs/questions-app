@@ -26,19 +26,26 @@ import {
   classifyEntrySuccess,
   classifyRoomError,
   createPendingRestore,
+  createSessionRequestLog,
   deadRoomEntryOutcome,
+  decideErrorResponse,
+  isCreateError,
+  isSessionCleanupCode,
   isStaleTransportError,
   inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
   noticeAfterEnteringAdmin,
   parseInviteCodeHash,
   restoreDeadlineMs,
+  rotateSessionGeneration,
   shouldAutoRestartRestore,
   shouldPreserveDraftOnEntry,
   shouldResendRestore,
+  trackSessionRequest,
   type PendingRestore,
 } from './entry-flow';
 import { changedFields, draftFromConfig } from './lobby-config';
+import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { canConfirmVote, selfVoteAllowed } from './voting';
@@ -175,6 +182,10 @@ const consumedEntryResponseIds = new Set<string>();
 // would leave "Creando sala…" spinning forever. Mirror the join flow.
 const pendingCreateRequestId = ref<string | null>(null);
 let createTimer: number | null = null;
+// Generación de sesión + requestIds enviados con credenciales: permite saber
+// si una respuesta pertenece a una sesión anterior (p. ej. el room.leave que
+// se envía justo antes de limpiar la sesión local).
+const sessionRequestLog = createSessionRequestLog();
 
 function clearJoinTimer() {
   if (joinTimer !== null) { window.clearTimeout(joinTimer); joinTimer = null; }
@@ -252,7 +263,7 @@ function rebindSessionAfterReconnect() {
   const rid = reqId();
   if (pendingRebindRequestId.value) ignoredEntryRequestIds.add(pendingRebindRequestId.value);
   pendingRebindRequestId.value = rid;
-  const sent = socket.send({
+  const sent = sendSessionRequest({
     v: '1.0',
     type: 'room.reconnect',
     requestId: rid,
@@ -280,8 +291,18 @@ function saveSession() { if (me.value) localStorage.setItem('party.session', JSO
 function loadSession() {
   try { const raw = localStorage.getItem('party.session'); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
-function clearSession() { localStorage.removeItem('party.session'); me.value = null; }
+function clearSession() {
+  // Cualquier respuesta pendiente de la sesión cerrada deja de ser atribuible.
+  rotateSessionGeneration(sessionRequestLog);
+  localStorage.removeItem('party.session');
+  me.value = null;
+}
 function reqId() { return crypto.randomUUID(); }
+/** Envía un comando con credenciales registrando su requestId bajo la sesión vigente. */
+function sendSessionRequest<T extends { requestId: string }>(message: T): boolean {
+  trackSessionRequest(sessionRequestLog, message.requestId);
+  return socket.send(message);
+}
 function joinNames(names: string[]): string {
   if (names.length <= 1) return names[0] ?? '—';
   if (names.length === 2) return `${names[0]} y ${names[1]}`;
@@ -355,7 +376,7 @@ function saveConfig() {
   pendingConfigRequestId.value = rid;
   savingConfig.value = true;
   error.value = null;
-  socket.send({ v: '1.0', type: 'room.update_config', requestId: rid, payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, config: changes } });
+  sendSessionRequest({ v: '1.0', type: 'room.update_config', requestId: rid, payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, config: changes } });
 }
 const round = computed(() => match.value?.round ?? null);
 const phase = computed(() => round.value?.phase ?? null);
@@ -421,7 +442,7 @@ function enterGameView() {
 }
 function refreshMatch() {
   if (!me.value) return;
-  socket.send({ v: '1.0', type: 'match.get_state', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  sendSessionRequest({ v: '1.0', type: 'match.get_state', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
 }
 
 socket.onStatus((online) => {
@@ -508,6 +529,9 @@ socket.on((msg) => {
       notice.value = outcome.notice;
       return;
     }
+    // Sesión confirmada (nueva entrada o re-vinculación): lo enviado antes
+    // pertenece a la generación anterior y ya no puede alterar esta sesión.
+    rotateSessionGeneration(sessionRequestLog);
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || me.value?.alias || '' };
     room.value = msg.payload.room;
     saveSession();
@@ -599,6 +623,24 @@ socket.on((msg) => {
         : typeof msg.payload?.requestId === 'string'
           ? (msg.payload.requestId as string)
           : null;
+    // La decisión sobre la sesión se toma ANTES de clasificar o tocar estado
+    // visible: una respuesta tardía no modifica error/loading/actionLoading,
+    // room, match ni me, y no puede borrar una sesión posterior.
+    if (decideErrorResponse({
+      log: sessionRequestLog,
+      requestId: errRequestId,
+      code,
+      ignored: ignoredEntryRequestIds,
+      consumed: consumedEntryResponseIds,
+      pendingRestoreRequestId: pendingRestoreRequestId.value,
+      pendingRebindRequestId: pendingRebindRequestId.value,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      pendingCreateRequestId: pendingCreateRequestId.value,
+    }) === 'ignore') {
+      // Solo se descarta el intento interno que originó la respuesta.
+      if (errRequestId === pendingRebindRequestId.value) pendingRebindRequestId.value = null;
+      return;
+    }
     const outcome = classifyRoomError({
       restoring: restoringSession.value,
       restoreRequestId: pendingRestoreRequestId.value,
@@ -625,7 +667,7 @@ socket.on((msg) => {
     if (outcome.kind === 'restore-failed') {
       clearPendingRestore();
       loading.value = false; actionLoading.value = false;
-      error.value = msg.payload?.message ?? 'Error inesperado.';
+      error.value = errorText(code, msg.payload?.message);
       view.value = 'home';
       return;
     }
@@ -635,9 +677,22 @@ socket.on((msg) => {
       clearJoinTimer();
       pendingJoinRequestId.value = null;
       loading.value = false; actionLoading.value = false;
-      error.value = msg.payload?.message ?? 'No se pudo entrar en la sala.';
+      error.value = errorText(code, msg.payload?.message);
       view.value = 'home';
       return;
+    }
+    if (isCreateError({
+      requestId: errRequestId,
+      pendingCreateRequestId: pendingCreateRequestId.value,
+      pendingJoinRequestId: pendingJoinRequestId.value,
+      restoring: restoringSession.value,
+      view: view.value,
+      loading: loading.value,
+    })) {
+      // La petición ya respondió: cancela el timeout para que no sustituya
+      // el error real por uno de transporte 10 s después.
+      clearCreateTimer();
+      pendingCreateRequestId.value = null;
     }
     loading.value = false; actionLoading.value = false;
     if (typeof errRequestId === 'string' && errRequestId === pendingConfigRequestId.value) {
@@ -647,8 +702,8 @@ socket.on((msg) => {
       savingConfig.value = false;
       if (room.value) Object.assign(configDraft, draftFromConfig(room.value.config));
     }
-    error.value = msg.payload?.message ?? 'Error inesperado.';
-    if (msg.payload?.code === 'SESSION_EXPIRED' || msg.payload?.code === 'INVALID_SESSION') {
+    error.value = errorText(code, msg.payload?.message);
+    if (isSessionCleanupCode(code)) {
       clearPendingRestore();
       pendingRebindRequestId.value = null;
       clearSession(); room.value = null; match.value = null; view.value = 'home';
@@ -885,12 +940,12 @@ function cancelJoin() {
 }
 function acceptAdultInLobby() {
   if (!me.value) return;
-  socket.send({ v: '1.0', type: 'room.accept_adult', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  sendSessionRequest({ v: '1.0', type: 'room.accept_adult', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
   flashNotice('Aviso +18 aceptado.');
 }
 function leaveRoom() {
   if (me.value) {
-    socket.send({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+    sendSessionRequest({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
   }
   // Detach this client from the current match completely. Any subsequent
   // match broadcasts are data-only and cannot restore the previous screen.
@@ -923,13 +978,13 @@ function copyCode() {
 function startMatch() {
   if (!me.value) return;
   error.value = null; actionLoading.value = true;
-  socket.send({ v: '1.0', type: 'match.start', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  sendSessionRequest({ v: '1.0', type: 'match.start', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
   setTimeout(() => { actionLoading.value = false; }, 3000);
 }
 function requestRematch() {
   if (!me.value || actionLoading.value) return;
   error.value = null; actionLoading.value = true;
-  socket.send({ v: '1.0', type: 'match.rematch', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
+  sendSessionRequest({ v: '1.0', type: 'match.rematch', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
   setTimeout(() => { actionLoading.value = false; }, 3000);
 }
 function sendAnswer() {
@@ -938,12 +993,12 @@ function sendAnswer() {
   // La unidad siempre ofrece elegir carta; el texto libre solo si lo permite.
   // Elegir carta tiene prioridad si hay selección (el servidor valida).
   if (selectedAnswer.value) {
-    socket.send({
+    sendSessionRequest({
       v: '1.0', type: 'match.submit_answer', requestId: reqId(),
       payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'card', cardId: selectedAnswer.value },
     });
   } else {
-    socket.send({
+    sendSessionRequest({
       v: '1.0', type: 'match.submit_answer', requestId: reqId(),
       payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, kind: 'free_text', text: freeText.value.trim() },
     });
@@ -953,7 +1008,7 @@ function sendAnswer() {
 function sendVote() {
   if (!me.value || !votedId.value || iVoted.value) return;
   error.value = null; voteLoading.value = true;
-  socket.send({
+  sendSessionRequest({
     v: '1.0', type: 'match.cast_vote', requestId: reqId(),
     payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, anonymousAnswerId: votedId.value },
   });
@@ -964,7 +1019,7 @@ function sendVote() {
 function sendRating(value: RatingValue) {
   if (!me.value || !showRating.value || ratingLoading.value) return;
   error.value = null; ratingLoading.value = true;
-  const sent = socket.send({
+  const sent = sendSessionRequest({
     v: '1.0', type: 'match.rate_question', requestId: reqId(),
     payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, value },
   });
@@ -973,7 +1028,7 @@ function sendRating(value: RatingValue) {
 }
 function queryMyRating() {
   if (!me.value) return;
-  socket.send({
+  sendSessionRequest({
     v: '1.0', type: 'match.my_rating', requestId: reqId(),
     payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken },
   });
