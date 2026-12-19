@@ -17,7 +17,10 @@ naturales y coherentes con cada modo al leerlas en voz alta.
 ## 1. Requisitos previos
 
 - App levantada en local (`npm run dev:server` en :3002 y `npm run dev:web` en
-  :5173) o entorno QA aislado (`npm run qa:server -w @party/server`).
+  :5173) o backend QA aislado. `npm run qa:server -w @party/server` levanta
+  **solo el servidor**: sirve el frontend apuntándolo a él (desde `apps/web`):
+  `VITE_WS_URL=ws://localhost:3200/ws VITE_API_URL=http://localhost:3200 npx vite --port 5174`.
+  El procedimiento completo está en `docs/qa-local.md`.
 - **Contenido publicado suficiente:** al menos tantas unidades `published` del
   modo elegido como rondas se vayan a jugar. El servidor rechaza el inicio si
   faltan. Cada unidad debe tener 5–10 respuestas propias.

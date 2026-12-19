@@ -113,9 +113,13 @@ npm run dev:server   # :3002 (MongoDB según .env; MONGODB_DB=<tu-base>)
 npm run dev:web      # :5173
 ```
 
-Abrir http://localhost:5173 en 3 ventanas/pestañas (o móviles en la misma
-red con `VITE_WS_URL`/`VITE_API_URL` apuntando al host): crear sala en una,
-unirse con el código en las otras, empezar y jugar.
+Abrir http://localhost:5173 en **3 perfiles de navegador independientes** (o
+navegadores distintos; una ventana privada vale como jugador extra cuando el
+navegador no comparte almacenamiento entre ventanas privadas; también móviles
+en la misma red con `VITE_WS_URL`/`VITE_API_URL` apuntando al host): crear sala
+en una, unirse con el código en las otras, empezar y jugar. No sirven tres
+pestañas normales del mismo perfil: comparten sesión y la coordinación
+multi-pestaña deja solo una como jugador (ver `docs/qa-local.md`).
 Prototipo aislado (mock): http://localhost:5173/prototype.
 
 QA de protocolo con 3 clientes y base en memoria (no toca Atlas):

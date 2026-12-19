@@ -31,9 +31,9 @@ Leyenda:
 Configuración leída por `apps/server/src/config.ts`. Los valores por defecto
 están en código; en producción se fijan explícitamente.
 
-- [ ] **[O]** `MONGODB_URI` apunta a la base de producción (Atlas u otra). Sin
-      URI válida el servidor no arranca: falla con un error explícito, sin
-      fallback local.
+- [ ] **[O]** `MONGODB_URI` apunta a MongoDB Atlas, la única base de datos de
+      producción aprobada (ADR 0002). Sin URI válida el servidor no arranca:
+      falla con un error explícito, sin fallback local.
 - [ ] **[O]** `MONGODB_DB` fijada y distinta de la de desarrollo.
 - [ ] **[O]** `ALLOWED_ORIGINS` contiene los orígenes exactos del frontend
       (esquema + dominio + puerto si lo hay, separados por comas, sin `*`). El
@@ -44,19 +44,21 @@ están en código; en producción se fijan explícitamente.
 - [ ] **[O]** `ADMIN_COOKIE_SAMESITE=none` si el frontend y la API están en
       sitios distintos (por ejemplo, Vercel + Render); `lax` si comparten sitio.
       Con `none`, `ADMIN_COOKIE_SECURE=true` es obligatorio.
-- [ ] **[O]** `TRUST_PROXY=true` detrás de Render o de cualquier proxy TLS:
-      afecta a `req.ip` (y por tanto al rate limit del login) y al protocolo
-      visto por Fastify.
+- [ ] **[R]** `TRUST_PROXY=true` detrás de Render o de cualquier proxy TLS.
+      Afecta a `req.ip` y al rate limit del login: sin él, los clientes pueden
+      compartir la IP del proxy y los límites se aplican al conjunto.
 - [ ] **[R]** `ADMIN_COOKIE_NAME` (por defecto `qm_admin`),
       `ADMIN_SESSION_TTL_MS` (12 h por defecto), `ADMIN_LOGIN_MAX_ATTEMPTS` (10) y
       `ADMIN_LOGIN_WINDOW_MS` (15 min) revisados.
-- [ ] **[R]** `LOG_LEVEL=info` (o `warn`), `PORT` según el alojamiento y
-      `HOST=0.0.0.0` si el alojamiento lo requiere.
+- [ ] **[R]** `LOG_LEVEL=info` (o `warn`) y `PORT` según el alojamiento.
+      `HOST` ya vale `0.0.0.0` por defecto: fíjalo solo si el alojamiento lo
+      sobrescribe.
 - [ ] **[R]** `RECONNECT_GRACE_MS` (120 s por defecto),
       `EXPIRY_SWEEP_MS` (30 s) y `WS_MAX_PAYLOAD_BYTES` (16 KB) revisados.
 - [ ] **[P]** Arranque comprobado: logs `Server listening` y
       `match decks loaded from published studio cards`.
-- [ ] **[P]** `GET /health` responde `{"status":"ok","checks":{"db":"ok",...}}`.
+- [ ] **[P]** `GET /health` responde
+      `{"status":"ok","service":"party-server","checks":{"db":"ok","mongo":{"version":"<versión>"}}}`.
 - [ ] **[P]** Los logs no muestran tokens, sesiones, contraseñas ni URIs
       (las URIs se redactan como `***@host`).
 
@@ -128,13 +130,16 @@ con Argon2id y los tokens de sesión como hash.
 
 - [ ] **[O]** `VITE_API_URL` apunta al backend de producción
       (`https://…`) y `VITE_WS_URL` al WebSocket (`wss://…/ws`). Se incrustan en el
-      build: configúralas **antes** de compilar. Vite las carga desde
-      `apps/web` (por ejemplo `apps/web/.env.local`), no desde el `.env` de la
-      raíz.
+      build: deben estar disponibles en el **contexto de build de `apps/web`**
+      (por ejemplo `apps/web/.env.local` o el entorno del job de build). El
+      `.env` de la raíz lo lee el servidor; **no** es la ubicación válida para
+      configurar el frontend.
 - [ ] **[R]** `VITE_SITE_URL` con el dominio público del frontend (canonical y
       Open Graph). Si falta, `vite.config.ts` usa la URL por defecto del repo.
 - [ ] **[O]** Verificar que el build servido no apunta a `localhost`
       (abrir la app y crear una sala de prueba).
+- [ ] **[R]** Servir el frontend por HTTPS en el dominio incluido en
+      `ALLOWED_ORIGINS`.
 - [ ] **[R]** Referencia local: `apps/web/.env.example` (solo ejemplos, sin
       secretos).
 - [ ] **[P]** Configuración del proyecto Vercel revisada: directorio del
@@ -164,6 +169,8 @@ detalles sensibles.
 - [ ] **[O]** Cada unidad tiene 5–10 respuestas propias y cumple
       `docs/EDITORIAL_GUIDELINES.md`. El modo Adulto solo usa contenido adulto y el
       Familiar nunca lo recibe.
+- [ ] **[R]** Vista previa de cada unidad en Content Studio antes de publicarla
+      (ver `docs/EDITORIAL_GUIDELINES.md` §6).
 - [ ] **[P]** Comprobado en Content Studio (filtro `published`) o en la pista
       «Mazo X: N unidades publicadas» de la pantalla de crear sala.
 - [ ] **[R]** Margen suficiente para no repetir preguntas durante una sesión.
@@ -226,7 +233,9 @@ mongorestore --uri="<uri-de-la-base-aislada>" --gzip \
 - Sin rate limiting en `room.create` / `room.join`: vigilar creación masiva; la
   decisión de límites sigue pendiente.
 - La identidad de jugador vive en `localStorage`: dos pestañas del mismo
-  navegador comparten jugador (por diseño, coordinadas con Web Locks).
+  navegador comparten jugador. `tab-session.ts` coordina cuando el navegador
+  ofrece Web Locks/BroadcastChannel y tiene fallbacks si faltan; en el peor
+  caso el servidor cierra el socket duplicado (4001) y no se reconecta en bucle.
 - `match.deck_info` es público (conteos del mazo) y `/health` muestra la
   versión de Mongo: huella mínima aceptada.
 - No hay TTL ni limpieza automática de salas/partidas/histórico antiguos.
