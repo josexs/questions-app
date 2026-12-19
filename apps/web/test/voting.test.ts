@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canConfirmVote, selfVoteAllowed, votesLabel } from '../src/voting.js';
+import { canConfirmVote, selfVoteAllowed, voteCountsVisible, votesLabel } from '../src/voting.js';
 
 test('autovoto permitido solo con 2 votantes elegibles', () => {
   assert.equal(selfVoteAllowed(1), false);
@@ -21,4 +21,11 @@ test('recuento de votos: singular con 1 y plural con el resto', () => {
   assert.equal(votesLabel(1), '1 voto');
   assert.equal(votesLabel(2), '2 votos');
   assert.equal(votesLabel(12), '12 votos');
+});
+
+test('recuentos de voto: ocultos solo mientras la votación está abierta', () => {
+  assert.equal(voteCountsVisible('voting'), false);
+  assert.equal(voteCountsVisible('votes_closed'), true);
+  assert.equal(voteCountsVisible('results'), true);
+  assert.equal(voteCountsVisible(null), true);
 });

@@ -14,6 +14,8 @@ import {
   markPlayerConnection,
   markPlayerLeft,
   projectMatchPublic,
+  projectMatchSummary,
+  projectRoundPublic,
   resolveRound,
   revealAnswers,
   startMatch,
@@ -486,12 +488,38 @@ test('public projection exposes unit options without authors and hides voter ide
     assert.equal('playerId' in a, false);
     assert.equal('alias' in a, false);
   }
-  // votes exposed only as counts and who-voted list, not mapping
+  // participación expuesta, recuentos ocultos mientras la votación sigue abierta
   assert.deepEqual(round.votedPlayerIds, ['p1']);
-  assert.equal(typeof round.voteCountsByAnonymousId[p2Anon], 'number');
+  assert.deepEqual(round.voteCountsByAnonymousId, {});
   // no voter->answer map exposed
   assert.equal((round as any).votesByVoterPlayerId, undefined);
   assert.equal((round as any).anonymousToPlayerId, undefined);
+});
+
+test('revelación de votos: ocultos en voting y disponibles al cerrar la fase', () => {
+  let s = toVoting(started());
+  const r = s.rounds[0]!;
+  const p2Anon = Object.entries(r.anonymousToPlayerId).find(([, pid]) => pid === 'p2')![0];
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: p2Anon, nowMs: 2000 });
+
+  // Fase abierta: sin claves por respuesta (ni siquiera a cero).
+  const voting = projectRoundPublic(s.rounds[0]!);
+  assert.deepEqual(voting.voteCountsByAnonymousId, {});
+  assert.deepEqual(voting.votedPlayerIds, ['p1']);
+  assert.equal(voting.result, null);
+
+  // Cerrada la votación se revela el recuento, aún sin resultado oficial.
+  const closedState = closeVotes(s, { nowMs: 99999 });
+  const closed = projectRoundPublic(closedState.rounds[0]!);
+  assert.equal(closed.voteCountsByAnonymousId[p2Anon], 1);
+  assert.equal(closed.result, null);
+
+  // Resultados: ganadora, votos y puntuación intactos.
+  const resolved = projectRoundPublic(resolveRound(closedState, { nowMs: 99999 }).rounds[0]!);
+  assert.equal(resolved.result!.votesByAnonymousAnswerId[p2Anon], 1);
+  assert.deepEqual(resolved.result!.winningAnonymousIds, [p2Anon]);
+  assert.deepEqual(resolved.result!.winnerPlayerIds, ['p2']);
+  assert.equal(resolved.result!.pointsByPlayerId['p2'], 3);
 });
 
 test('timer boundaries: exact deadline allows submit, after rejects; close allowed at deadline', () => {
@@ -527,4 +555,66 @@ test('timer limits are exposed for documentation/validation', () => {
   assert.equal(limits.minAnswerSeconds, 15);
   assert.equal(limits.maxAnswerSeconds, 180);
   assert.equal(limits.maxFreeTextLength, 280);
+});
+
+test('summary: solo en partida terminada, con rondas, ganadoras y posiciones compartidas', () => {
+  let s = started();
+  assert.equal(projectMatchPublic(s).summary, null);
+  const anon = (state: MatchState, pid: string) =>
+    Object.entries(state.rounds[state.currentRoundIndex]!.anonymousToPlayerId).find(([, p]) => p === pid)![0];
+
+  // Ronda 1: gana p2 (Bruno) con 2 votos.
+  s = submittedAll(s);
+  s = closeResponses(s, { nowMs: 3000 });
+  s = revealAnswers(s, { nowMs: 3000, rng, anonymousIdFactory: (i) => `a${i}` });
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: anon(s, 'p2'), nowMs: 4000 });
+  s = castVote(s, { voterPlayerId: 'p2', anonymousAnswerId: anon(s, 'p1'), nowMs: 4000 });
+  s = castVote(s, { voterPlayerId: 'p3', anonymousAnswerId: anon(s, 'p2'), nowMs: 4000 });
+  s = resolveRound(closeVotes(s, { nowMs: 5000 }), { nowMs: 5000 });
+  assert.equal(projectMatchPublic(s).summary, null); // aún en la ronda 2
+
+  // Ronda 2: gana p1 (Ana) con 2 votos.
+  s = advanceRound(s, { nowMs: 11000, question: questionHybrid });
+  s = submittedAll(s);
+  s = closeResponses(s, { nowMs: 12000 });
+  s = revealAnswers(s, { nowMs: 12000, rng, anonymousIdFactory: (i) => `b${i}` });
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: anon(s, 'p2'), nowMs: 13000 });
+  s = castVote(s, { voterPlayerId: 'p2', anonymousAnswerId: anon(s, 'p1'), nowMs: 13000 });
+  s = castVote(s, { voterPlayerId: 'p3', anonymousAnswerId: anon(s, 'p1'), nowMs: 13000 });
+  s = resolveRound(closeVotes(s, { nowMs: 14000 }), { nowMs: 14000 });
+  s = advanceRound(s, { nowMs: 20000 });
+  assert.equal(s.status, 'finished');
+
+  const summary = projectMatchPublic(s).summary!;
+  assert.equal(summary.rounds.length, 2);
+  assert.equal(summary.rounds[0]!.roundIndex, 0);
+  assert.equal(summary.rounds[0]!.winningAnswers.length, 1);
+  assert.equal(summary.rounds[0]!.winningAnswers[0]!.votes, 2);
+  assert.ok(summary.rounds[0]!.winningAnswers[0]!.text.length > 0);
+  // p1 y p2 empatan a 3 puntos: #1, #1 y p3 #3.
+  assert.deepEqual(Object.fromEntries(summary.standings.map((x) => [x.playerId, x.position])), { p1: 1, p2: 1, p3: 3 });
+  assert.deepEqual(summary.standings.map((x) => x.score), [3, 3, 0]);
+  // Determinista y sin datos privados.
+  assert.deepEqual(projectMatchSummary(s), summary);
+  assert.equal(JSON.stringify(summary).includes('votesByVoterPlayerId'), false);
+  assert.equal(JSON.stringify(summary).includes('anonymousToPlayerId'), false);
+  assert.equal(JSON.stringify(summary).includes('sessionToken'), false);
+});
+
+test('summary: todas las respuestas empatadas aparecen como ganadoras', () => {
+  let s = startedTwo();
+  s = submittedAll(s);
+  s = closeResponses(s, { nowMs: 3000 });
+  s = revealAnswers(s, { nowMs: 3000, rng, anonymousIdFactory: (i) => `t${i}` });
+  const anon = (state: MatchState, pid: string) =>
+    Object.entries(state.rounds[state.currentRoundIndex]!.anonymousToPlayerId).find(([, p]) => p === pid)![0];
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: anon(s, 'p2'), nowMs: 4000 });
+  s = castVote(s, { voterPlayerId: 'p2', anonymousAnswerId: anon(s, 'p1'), nowMs: 4000 });
+  s = resolveRound(closeVotes(s, { nowMs: 5000 }), { nowMs: 5000 });
+  s = advanceRound(s, { nowMs: 12000 });
+
+  const summary = projectMatchPublic(s).summary!;
+  assert.equal(summary.rounds[0]!.winningAnswers.length, 2);
+  assert.deepEqual(summary.rounds[0]!.winningAnswers.map((a) => a.votes), [1, 1]);
+  assert.deepEqual(summary.standings.map((x) => x.position), [1, 1]);
 });

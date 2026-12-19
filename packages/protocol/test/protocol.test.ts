@@ -89,7 +89,7 @@ test('builds match.state and match.hand events', () => {
       match: {
         id: 'm1', roomId: 'r1', status: 'in_progress' as const,
         config: { rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 8, mode: 'familiar' as const },
-        players: [], scoresByPlayerId: {}, currentRoundIndex: 0, round: null,
+        players: [], scoresByPlayerId: {}, currentRoundIndex: 0, round: null, summary: null,
       },
     },
   });
@@ -123,7 +123,7 @@ test('match.state round carries unit options without authors', () => {
       match: {
         id: 'm1', roomId: 'r1', status: 'in_progress' as const,
         config: { rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 8, mode: 'familiar' as const },
-        players: [], scoresByPlayerId: {}, currentRoundIndex: 0, round,
+        players: [], scoresByPlayerId: {}, currentRoundIndex: 0, round, summary: null,
       },
     },
   });
@@ -162,4 +162,40 @@ test('every declared error code is accepted by the error payload schema', async 
     assert.equal(parsed.success, true, code);
   }
   assert.equal(ServerErrorPayloadSchema.safeParse({ code: 'NOT_A_CODE', message: 'x' }).success, false);
+});
+
+test('match.state summary: válido solo con la forma pública y nullable', async () => {
+  const { ServerEventSchema } = await import('../src/index.ts');
+  const room = {
+    id: 'r1', code: 'ABC123', status: 'finished' as const, hostPlayerId: 'p1',
+    config: { maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 8, mode: 'familiar' as const, adultHostConfirmed: false },
+    players: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const withSummary = (summary: unknown) => ({
+    v: '1.0', type: 'match.state' as const,
+    payload: {
+      room,
+      match: {
+        id: 'm1', roomId: 'r1', status: 'finished' as const,
+        config: { rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 8, mode: 'familiar' as const },
+        players: [], scoresByPlayerId: { p1: 3 }, currentRoundIndex: 0, round: null, summary,
+      },
+    },
+  });
+  assert.equal(ServerEventSchema.safeParse(withSummary(null)).success, true);
+  const summary = {
+    rounds: [{ roundIndex: 0, questionText: '¿Qué hay?', winningAnswers: [{ anonymousId: 'a1', text: 'Un tupper', votes: 2 }] }],
+    standings: [{ playerId: 'p1', alias: 'Ana', score: 3, position: 1 }],
+  };
+  assert.equal(ServerEventSchema.safeParse(withSummary(summary)).success, true);
+  // Claves privadas extras: zod las descarta, no se propagan.
+  const leaked = { ...summary, rounds: [{ ...summary.rounds[0], votesByVoterPlayerId: { p1: 'a1' } }] };
+  const parsed = ServerEventSchema.safeParse(withSummary(leaked));
+  assert.equal(parsed.success, true);
+  if (parsed.success && parsed.data.type === 'match.state') {
+    assert.equal('votesByVoterPlayerId' in (parsed.data.payload.match!.summary!.rounds[0] as object), false);
+  }
+  // Forma inválida: falta standings. Y summary es obligatorio (nullable, no opcional).
+  assert.equal(ServerEventSchema.safeParse(withSummary({ rounds: [] })).success, false);
+  assert.equal(ServerEventSchema.safeParse(withSummary(undefined)).success, false);
 });
