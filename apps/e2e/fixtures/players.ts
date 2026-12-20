@@ -41,15 +41,31 @@ async function expectAppReady(page: Page): Promise<void> {
  * compartir sesión (a diferencia de varias pestañas del mismo perfil).
  */
 export const test = base.extend<{
-  newPlayer: (alias: string) => Promise<Player>;
+  newPlayer: (
+    alias: string,
+    opts?: { clockOffsetMs?: number },
+  ) => Promise<Player>;
 }>({
   newPlayer: async ({ browser }, use) => {
     const players: Player[] = [];
-    await use(async (alias) => {
+    await use(async (alias, opts) => {
       const context = await browser.newContext();
       await blockExternalFonts(context);
       const diagnostics: PageDiagnostics = { errors: [] };
       const page = await context.newPage();
+      if (opts?.clockOffsetMs !== undefined) {
+        // Simula un reloj de dispositivo desajustado sin tocar el entorno global.
+        // El offset es mutable para poder probar saltos de reloj en el mismo test.
+        await page.addInitScript((offset: number) => {
+          const realNow = Date.now.bind(Date);
+          (window as unknown as { __clockOffsetMs: number }).__clockOffsetMs =
+            offset;
+          Date.now = () =>
+            realNow() +
+            ((window as unknown as { __clockOffsetMs?: number })
+              .__clockOffsetMs ?? 0);
+        }, opts.clockOffsetMs);
+      }
       watchPage(page, diagnostics);
       await page.goto('/');
       await expectAppReady(page);

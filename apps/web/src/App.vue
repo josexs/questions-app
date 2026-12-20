@@ -50,6 +50,7 @@ import {
   type PendingRestore,
 } from './entry-flow';
 import { formatCountdown } from './countdown';
+import { ClockSync } from './server-clock';
 import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
 import { navigationKey } from './navigation';
@@ -171,6 +172,14 @@ const createAdultConfirmed = ref(false);
 const createMode = ref<'familiar' | 'adult' | 'chaos'>('familiar');
 const deckInfo = ref<Array<{ mode: string; questions: number; answers: number }>>([]);
 const now = ref(Date.now());
+// Reloj del servidor: única fuente temporal de las cuentas atrás.
+const clockSync = new ClockSync({
+  send: (message) => socket.send(message),
+  now: () => Date.now(),
+  mono: () => performance.now(),
+  requestId: () => reqId(),
+});
+let clockPingTimer: number | null = null;
 
 const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
 const socket = new RoomSocket();
@@ -568,11 +577,11 @@ const canSubmit = computed(() => {
 });
 const responseRemainingMs = computed(() => {
   if (!round.value || phase.value !== 'collecting_responses') return null;
-  return Math.max(0, round.value.responseDeadlineAtMs - now.value);
+  return clockSync.remaining(round.value.responseDeadlineAtMs, now.value);
 });
 const voteRemainingMs = computed(() => {
-  if (!round.value || phase.value !== 'voting' || round.value.voteDeadlineAtMs === null) return null;
-  return Math.max(0, round.value.voteDeadlineAtMs - now.value);
+  if (!round.value || phase.value !== 'voting') return null;
+  return clockSync.remaining(round.value.voteDeadlineAtMs, now.value);
 });
 
 function enterGameView() {
@@ -590,6 +599,7 @@ socket.onStatus((online) => {
     // La conexión real (WS OPEN) es la fuente de verdad: reconcilia el boot
     // incluso si waitForBackend ya agotó su presupuesto.
     bootPhase.value = reconcileBootPhaseOnStatus(bootPhase.value, true);
+    clockSync.ping();
     if (isStaleTransportError(error.value)) error.value = null;
     // Reintenta una sola vez el restore enviado al vacío durante el cold start,
     // o re-vincula la sesión en mitad de partida. Nunca ambas a la vez.
@@ -614,6 +624,7 @@ socket.onStatus((online) => {
 });
 
 socket.on((msg) => {
+  if (clockSync.handleMessage(msg)) return;
   if (msg.type === 'room.created' || msg.type === 'room.joined') {
     const incomingRequestId = (msg as { requestId?: unknown }).requestId;
     // Clasifica por requestId: ignorados/consumidos, entrada en curso,
@@ -671,6 +682,7 @@ socket.on((msg) => {
     // Sesión confirmada (nueva entrada o re-vinculación): lo enviado antes
     // pertenece a la generación anterior y ya no puede alterar esta sesión.
     rotateSessionGeneration(sessionRequestLog);
+    if (successKind === 'restore') clockSync.ping();
     tabConflictDismissed.value = true;
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || (msg.payload.room as Room).players.find((p) => p.id === s.playerId)?.alias || me.value?.alias || '' };
     room.value = msg.payload.room;
@@ -681,6 +693,7 @@ socket.on((msg) => {
       // sin borrar el borrador local ni forzar la vista.
       if (msg.payload.room.status === 'in_progress' && view.value === 'lobby') enterGameView();
       refreshMatch();
+      clockSync.ping();
       return;
     }
     match.value = null; selectedAnswer.value = null; votedId.value = null;
@@ -1004,7 +1017,11 @@ function startRestoreFromSaved(): boolean {
 async function resumeGameSession() {
   // Idempotente: seguro en cada regreso del Content Studio y en la entrada normal.
   applyInviteHash();
-  gameResources.ensureClock(() => { now.value = Date.now(); });
+  gameResources.ensureClock(() => {
+    now.value = Date.now();
+    // Un salto del reloj de pared invalida las muestras: pedir una nueva.
+    if (clockSync.checkClock(now.value, performance.now())) clockSync.ping();
+  });
   gameResources.ensureHashListener(applyInviteHash);
   const action = decideGameResume({
     view: view.value,
@@ -1029,6 +1046,7 @@ async function resumeGameSession() {
 }
 
 onMounted(async () => {
+  clockPingTimer = window.setInterval(() => clockSync.ping(), 25_000);
   // Aceptar también la ruta /admin (además del hash #/admin): los
   // despliegues estáticos y el dev server sirven index.html aquí.
   if (window.location.pathname.replace(/\/+$/, '').endsWith('/admin')) {
@@ -1043,6 +1061,7 @@ onMounted(async () => {
   await resumeGameSession();
 });
 onUnmounted(() => {
+  if (clockPingTimer !== null) { window.clearInterval(clockPingTimer); clockPingTimer = null; }
   releaseZoomLock?.();
   releaseZoomLock = null;
   gameResources.dispose();
