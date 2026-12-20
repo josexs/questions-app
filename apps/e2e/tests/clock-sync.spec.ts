@@ -62,3 +62,51 @@ test('E2E-CLOCK · reconexión resincroniza el reloj', async ({ newPlayer }) => 
   expect(shown).not.toBeNull();
   expect(Math.abs((shown ?? 0) - expected)).toBeLessThanOrEqual(2);
 });
+
+for (const jump of [60_000, -60_000]) {
+  const label = jump > 0 ? '+60 s' : '−60 s';
+  test(`E2E-CLOCK · salto de reloj local ${label} se corrige sin esperar caducidad`, async ({
+    newPlayer,
+  }) => {
+    const ana = await newPlayer('Ana', { clockOffsetMs: 0 });
+    const beto = await newPlayer('Beto');
+    await createAndStartMatch([ana, beto], CONFIG);
+    const startedAt = Date.now();
+
+    // Sincronización inicial válida antes del salto.
+    await expect
+      .poll(() => readTimer(ana.page), { timeout: 8_000, intervals: [200] })
+      .toBeLessThan(30);
+
+    const before = await readTimer(ana.page);
+    expect(before).not.toBeNull();
+
+    // Salto del reloj de pared solo en esta página (el monotónico no salta).
+    await ana.page.evaluate((delta) => {
+      (window as unknown as { __clockOffsetMs: number }).__clockOffsetMs =
+        delta;
+    }, jump);
+
+    // Esperar a que el tick de 500 ms aplique el salto antes de medir.
+    await expect
+      .poll(() => readTimer(ana.page), { timeout: 8_000, intervals: [200] })
+      .not.toBe(before);
+    // Sin detección, un salto negativo deja el timer clavado en el máximo.
+    await expect
+      .poll(() => readTimer(ana.page), { timeout: 8_000, intervals: [200] })
+      .toBeLessThan(30);
+
+    // Se corrige con una muestra nueva, no al caducar las muestras (2 min).
+    await expect
+      .poll(
+        async () => {
+          const shown = await readTimer(ana.page);
+          if (shown === null) return null;
+          const expected = 30 - (Date.now() - startedAt) / 1000;
+          return Math.abs(shown - expected);
+        },
+        { timeout: 8_000, intervals: [200] },
+      )
+      .toBeLessThanOrEqual(2);
+  });
+}

@@ -1017,7 +1017,11 @@ function startRestoreFromSaved(): boolean {
 async function resumeGameSession() {
   // Idempotente: seguro en cada regreso del Content Studio y en la entrada normal.
   applyInviteHash();
-  gameResources.ensureClock(() => { now.value = Date.now(); });
+  gameResources.ensureClock(() => {
+    now.value = Date.now();
+    // Un salto del reloj de pared invalida las muestras: pedir una nueva.
+    if (clockSync.checkClock(now.value, performance.now())) clockSync.ping();
+  });
   gameResources.ensureHashListener(applyInviteHash);
   const action = decideGameResume({
     view: view.value,

@@ -53,11 +53,17 @@ export const test = base.extend<{
       await blockExternalFonts(context);
       const diagnostics: PageDiagnostics = { errors: [] };
       const page = await context.newPage();
-      if (opts?.clockOffsetMs) {
+      if (opts?.clockOffsetMs !== undefined) {
         // Simula un reloj de dispositivo desajustado sin tocar el entorno global.
+        // El offset es mutable para poder probar saltos de reloj en el mismo test.
         await page.addInitScript((offset: number) => {
           const realNow = Date.now.bind(Date);
-          Date.now = () => realNow() + offset;
+          (window as unknown as { __clockOffsetMs: number }).__clockOffsetMs =
+            offset;
+          Date.now = () =>
+            realNow() +
+            ((window as unknown as { __clockOffsetMs?: number })
+              .__clockOffsetMs ?? 0);
         }, opts.clockOffsetMs);
       }
       watchPage(page, diagnostics);

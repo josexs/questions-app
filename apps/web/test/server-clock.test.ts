@@ -251,3 +251,113 @@ test('ClockSync: los mensajes ajenos no se consumen', () => {
   assert.equal(f.sync.handleMessage({ type: 'room.state' }), false);
   assert.equal(f.sync.handleMessage({ type: 'match.state' }), false);
 });
+
+test('ClockSync: avance normal del reloj no invalida muestras', () => {
+  const f = fakeSync();
+  f.sync.checkClock(1000, 0); // referencia inicial
+  f.sync.handleMessage({
+    type: 'server.welcome',
+    payload: { serverTime: new Date(9000).toISOString() },
+  });
+  const offset = f.sync.offsetMs;
+  assert.equal(f.sync.checkClock(1500, 500), false);
+  assert.equal(f.sync.offsetMs, offset);
+});
+
+test('ClockSync: salto hacia delante invalida muestras y pings pendientes', () => {
+  const f = fakeSync();
+  f.sync.checkClock(1000, 0);
+  f.sync.ping();
+  f.setWall(1200);
+  f.setMono(70);
+  f.sync.handleMessage({
+    type: 'server.pong',
+    requestId: 'req-1',
+    payload: { serverTime: new Date(5000).toISOString() },
+  });
+  assert.notEqual(f.sync.offsetMs, 0);
+
+  assert.equal(f.sync.checkClock(61_200, 100), true);
+  assert.equal(f.sync.offsetMs, 0, 'sin offset antiguo tras el salto');
+
+  // Pong del ping invalidado: no recupera la muestra vieja.
+  f.sync.handleMessage({
+    type: 'server.pong',
+    requestId: 'req-1',
+    payload: { serverTime: new Date(5000).toISOString() },
+  });
+  assert.equal(f.sync.offsetMs, 0);
+});
+
+test('ClockSync: salto hacia atrás invalida la estimación', () => {
+  const f = fakeSync();
+  f.sync.checkClock(1000, 0);
+  f.sync.handleMessage({
+    type: 'server.welcome',
+    payload: { serverTime: new Date(9000).toISOString() },
+  });
+  assert.equal(f.sync.offsetMs, 8000);
+  assert.equal(f.sync.checkClock(-59_000, 100), true);
+  assert.equal(f.sync.offsetMs, 0);
+});
+
+test('ClockSync: ruido normal por debajo del umbral no invalida', () => {
+  const f = fakeSync();
+  f.sync.checkClock(1000, 0);
+  assert.equal(f.sync.checkClock(1500, 400), false); // drift 100 ms
+  assert.equal(f.sync.checkClock(2000, 800), false);
+});
+
+test('ClockSync: umbral explícito de 2 s', () => {
+  const f = fakeSync();
+  f.sync.checkClock(1000, 0);
+  assert.equal(f.sync.checkClock(2999, 0), false);
+  assert.equal(f.sync.checkClock(4999, 0), true);
+});
+
+test('ClockSync: la muestra nueva corrige aunque la vieja tuviera menor RTT', () => {
+  const f = fakeSync();
+  f.sync.checkClock(1000, 0);
+  f.sync.ping();
+  f.setWall(1100);
+  f.setMono(20);
+  f.sync.handleMessage({
+    type: 'server.pong',
+    requestId: 'req-1',
+    payload: { serverTime: new Date(5000).toISOString() },
+  });
+  const oldOffset = f.sync.offsetMs;
+
+  f.sync.checkClock(61_100, 100);
+  f.sync.ping();
+  f.setWall(61_400);
+  f.setMono(300); // RTT mayor
+  f.sync.handleMessage({
+    type: 'server.pong',
+    requestId: 'req-2',
+    payload: { serverTime: new Date(59_000).toISOString() },
+  });
+  assert.notEqual(f.sync.offsetMs, oldOffset);
+  // remaining coherente con el nuevo offset:
+  const local = 61_400;
+  assert.equal(f.sync.remaining(f.sync.serverNow(local) + 500, local), 500);
+});
+
+test('ClockSync: el salto no rompe el fallback ni la reconexión del welcome', () => {
+  const f = fakeSync();
+  f.sync.checkClock(1000, 0);
+  f.sync.handleMessage({
+    type: 'server.welcome',
+    payload: { serverTime: new Date(9000).toISOString() },
+  });
+  f.setWall(61_000);
+  f.sync.checkClock(61_000, 100);
+  assert.equal(f.sync.offsetMs, 0);
+  // Nueva conexión: welcome vuelve a fijar el fallback.
+  f.sync.handleMessage({
+    type: 'server.welcome',
+    payload: { serverTime: new Date(70_000).toISOString() },
+  });
+  assert.equal(f.sync.offsetMs, 70_000 - 61_000);
+  assert.equal(f.sync.handleMessage({ type: 'room.state' }), false);
+});

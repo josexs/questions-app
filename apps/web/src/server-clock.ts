@@ -31,6 +31,12 @@ export interface ClockSample {
 export const MAX_CLOCK_SAMPLES = 8;
 /** Antigüedad máxima de una muestra respecto a la más reciente. */
 export const MAX_CLOCK_SAMPLE_AGE_MS = 120_000;
+/**
+ * Diferencia mínima entre el avance del reloj de pared y el monotónico para
+ * considerar que el reloj local saltó. 2 s deja margen a la precisión normal de
+ * los timers y al ajuste gradual (slew) de NTP, y detecta cambios reales.
+ */
+export const CLOCK_JUMP_THRESHOLD_MS = 2_000;
 
 export function makeClockSample(input: {
   sentAt: number;
@@ -135,8 +141,36 @@ export class ClockSync {
   private samples: ClockSample[] = [];
   private welcomeOffset: number | null = null;
   private pending = new Map<string, { sentAt: number; sentMono: number }>();
+  private lastWall: number | null = null;
+  private lastMono: number | null = null;
 
   constructor(private deps: ClockSyncDeps) {}
+
+  /**
+   * Compara el avance del reloj de pared con el monotónico. Si difieren más de
+   * `CLOCK_JUMP_THRESHOLD_MS`, invalida muestras y pings anteriores (sus
+   * estimaciones usan el reloj viejo) y limpia el fallback del welcome.
+   * Devuelve true si hubo salto: el llamador debe pedir un ping nuevo.
+   *
+   * Se actualiza la referencia en cada llamada: un salto solo se detecta una
+   * vez y un desfase gradual no se acumula hasta disparar en falso.
+   */
+  checkClock(
+    localNowMs: number = this.deps.now(),
+    monoNowMs: number = this.deps.mono(),
+  ): boolean {
+    const previousWall = this.lastWall;
+    const previousMono = this.lastMono;
+    this.lastWall = localNowMs;
+    this.lastMono = monoNowMs;
+    if (previousWall === null || previousMono === null) return false;
+    const drift = localNowMs - previousWall - (monoNowMs - previousMono);
+    if (Math.abs(drift) < CLOCK_JUMP_THRESHOLD_MS) return false;
+    this.samples = [];
+    this.pending.clear();
+    this.welcomeOffset = null;
+    return true;
+  }
 
   /** Envía un ping y registra su instante local y monotónico. */
   ping(): void {
