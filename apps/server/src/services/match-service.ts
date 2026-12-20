@@ -30,6 +30,7 @@ import type { ProtocolErrorCode } from '@party/protocol';
 import type { GameStore, PlayerDoc, RoomDoc, SessionDoc } from '../db/store.js';
 import { KeyedMutex } from './mutex.js';
 import { authenticateSession } from './session-auth.js';
+import type { RoomDiagnostics } from './room-diagnostics.js';
 
 export class MatchServiceError extends Error {
   code: ProtocolErrorCode;
@@ -123,12 +124,15 @@ export class MatchService {
   constructor(
     private store: GameStore,
     packs: ContentPack[],
-    opts?: { rng?: () => number; now?: () => number },
+    opts?: { rng?: () => number; now?: () => number; diagnostics?: RoomDiagnostics },
   ) {
     this.rng = opts?.rng ?? Math.random;
     this.now = opts?.now ?? Date.now;
+    this.diagnostics = opts?.diagnostics ?? null;
     this.setDecks(collectPackCards(packs));
   }
+
+  private diagnostics: RoomDiagnostics | null;
 
   /**
    * Fuente de contenido del runtime: unidades publicadas de MongoDB
@@ -484,6 +488,12 @@ export class MatchService {
             persistIfChanged(next);
             if (next.status === 'finished') {
               await this.setRoomStatus(room._id, 'finished');
+              this.diagnostics?.roomClosed({
+                roomCode: code,
+                roomStatus: 'finished',
+                phase: 'results',
+                playerCount: next.players.length,
+              });
             }
             continue;
           } catch { break; }

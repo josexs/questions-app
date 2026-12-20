@@ -61,7 +61,7 @@ test('abrupt crash: orphaned connected sessions are reconciled on startup and ca
     const config = {
       host: '127.0.0.1', port: 0, logLevel: 'silent',
       mongodbUri: ${JSON.stringify(base.mongodbUri)}, mongodbDb: ${JSON.stringify(base.mongodbDb)},
-      reconnectGraceMs: 60000, expirySweepMs: 60000, wsMaxPayloadBytes: 16384,
+      reconnectGraceMs: 60000, expirySweepMs: 60000, wsMaxPayloadBytes: 16384, wsHeartbeatMs: 0, appVersion: 'test',
       allowedOrigins: ['http://localhost:5173'], allowNoOrigin: true, adminToken: '',
       adminAuth: { cookieName: 'qm_admin', cookieSecure: false, cookieSameSite: 'lax', sessionTtlMs: 43200000, loginMaxAttempts: 10, loginWindowMs: 900000, trustProxy: false },
     };

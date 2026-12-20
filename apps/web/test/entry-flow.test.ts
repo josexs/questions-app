@@ -17,6 +17,9 @@ import {
   deadRoomEntryOutcome,
   isLateRestoreResponse,
   isRestoreExpired,
+  isRestoreDetached,
+  staleRestoreNotice,
+  setRestoreDetached,
   isStaleRestoreCode,
   isCreateError,
   isLateSessionError,
@@ -26,6 +29,7 @@ import {
   markRestoreSent,
   noticeAfterEnteringAdmin,
   restoreDeadlineMs,
+  retryRestoreAction,
   parseInviteCodeHash,
   rotateSessionGeneration,
   shouldAutoRestartRestore,
@@ -50,6 +54,37 @@ test('sesión válida: ningún código de sala llena/alias/duplicado se trata co
   for (const code of ['ROOM_FULL', 'ROOM_NOT_AVAILABLE', 'INVALID_ALIAS', 'DUPLICATE_ALIAS', 'INVALID_COMMAND']) {
     assert.equal(isStaleRestoreCode(code), false, code);
   }
+});
+
+test('reintento de transporte: solo restaura si ya hubo consentimiento', () => {
+  const base = { connected: true, detached: false, authorized: false, pendingEntry: false, hasSavedSession: true };
+  assert.equal(retryRestoreAction(base), 'offer');
+  assert.equal(retryRestoreAction({ ...base, authorized: true }), 'restore');
+  assert.equal(retryRestoreAction({ ...base, detached: true }), 'none');
+  assert.equal(retryRestoreAction({ ...base, pendingEntry: true }), 'none');
+  assert.equal(retryRestoreAction({ ...base, connected: false }), 'none');
+  assert.equal(retryRestoreAction({ ...base, hasSavedSession: false }), 'none');
+});
+
+test('aviso de restauración: distingue sala inexistente, sesión expirada e inválida', () => {
+  assert.match(staleRestoreNotice('ROOM_NOT_FOUND'), /sala guardada ya no existe/);
+  assert.match(staleRestoreNotice('SESSION_EXPIRED'), /expirado/);
+  assert.match(staleRestoreNotice('INVALID_SESSION'), /ya no es válida/);
+  assert.equal(staleRestoreNotice('OTRO'), STALE_RESTORE_NOTICE);
+});
+
+test('detached por pestaña: se guarda, se lee y se limpia', () => {
+  const data = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => { data.set(k, v); },
+    removeItem: (k: string) => { data.delete(k); },
+  };
+  assert.equal(isRestoreDetached(storage), false);
+  setRestoreDetached(storage, true);
+  assert.equal(isRestoreDetached(storage), true);
+  setRestoreDetached(storage, false);
+  assert.equal(isRestoreDetached(storage), false);
 });
 
 test('restauración con sesión inválida: los 3 códigos stale activan limpieza silenciosa', () => {

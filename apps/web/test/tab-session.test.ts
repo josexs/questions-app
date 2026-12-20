@@ -216,6 +216,14 @@ test('transiciones puras y textos de UI', () => {
   assert.deepEqual(state, { role: 'owner', replaced: false });
   assert.equal(tabConflictText('Marta'), 'Ya estás en esta sala como Marta en otra pestaña.');
   assert.equal(tabConflictText(null), 'Ya estás en esta sala como tu personaje en otra pestaña.');
+  assert.equal(
+    tabConflictText('Marta', true),
+    'Esta identidad (Marta) está activa en otra pestaña o conexión.',
+  );
+  assert.equal(
+    tabConflictText(null, true),
+    'Esta identidad (tu personaje) está activa en otra pestaña o conexión.',
+  );
 });
 
 test('identificador de pestaña estable en sessionStorage', () => {

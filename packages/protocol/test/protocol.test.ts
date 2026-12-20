@@ -155,6 +155,26 @@ test('builds match.deck_info event', () => {
   assert.equal(event.type, 'match.deck_info');
 });
 
+test('builds room.join_rejected event without player identity', () => {
+  const event = makeServerEvent({
+    v: PROTOCOL_VERSION,
+    type: 'room.join_rejected',
+    payload: { roomCode: 'ABC123', code: 'ROOM_FULL', message: 'La sala está llena.' },
+  });
+  assert.equal(event.type, 'room.join_rejected');
+  assert.equal(event.payload.roomCode, 'ABC123');
+  assert.equal(event.payload.code, 'ROOM_FULL');
+  // Solo el motivo: nada de alias ni identidad del invitado.
+  assert.deepEqual(Object.keys(event.payload).sort(), ['code', 'message', 'roomCode']);
+  assert.throws(() =>
+    makeServerEvent({
+      v: PROTOCOL_VERSION,
+      type: 'room.join_rejected',
+      payload: { roomCode: 'ABC123', code: 'NOT_A_CODE', message: 'x' },
+    }),
+  );
+});
+
 test('every declared error code is accepted by the error payload schema', async () => {
   const { PROTOCOL_ERROR_CODES, ServerErrorPayloadSchema } = await import('../src/index.ts');
   for (const code of Object.values(PROTOCOL_ERROR_CODES)) {

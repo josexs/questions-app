@@ -9,7 +9,7 @@
     "dev:server": "npm run dev -w @party/server",
     "dev:web": "npm run dev -w @party/web",
     "build": "npm run build -w @party/domain && npm run build -w @party/protocol && npm run build -w @party/content && npm run build -w @party/server && npm run build -w @party/web && npm run build -w @party/playtest-bots",
-    "typecheck": "npm run typecheck -w @party/domain && npm run typecheck -w @party/protocol && npm run typecheck -w @party/content && npm run typecheck -w @party/server && npm run typecheck -w @party/web && npm run typecheck -w @party/playtest-bots",
+    "typecheck": "npm run typecheck -w @party/domain && npm run typecheck -w @party/protocol && npm run typecheck -w @party/content && npm run typecheck -w @party/server && npm run typecheck -w @party/web && npm run typecheck -w @party/playtest-bots && npm run typecheck -w @party/e2e",
     "test": "npm run test -w @party/domain && npm run test -w @party/protocol && npm run test -w @party/content && npm run test -w @party/server && npm run test -w @party/web && npm run test -w @party/playtest-bots",
     "test:e2e": "npm run test -w @party/e2e",
     "playtest:bots": "npm run start -w @party/playtest-bots --",

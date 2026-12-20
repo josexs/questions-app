@@ -8,9 +8,11 @@ import {
   type ProtocolErrorCode,
 } from '@party/protocol';
 import type { RoomHub } from './room-hub.js';
+import { startSocketHeartbeat } from './heartbeat.js';
 
 export interface WsSecurityConfig {
   maxPayloadBytes: number;
+  heartbeatMs: number;
   allowedOrigins: string[];
   allowNoOrigin: boolean;
 }
@@ -63,6 +65,8 @@ export const wsPlugin = (hub: RoomHub, security: WsSecurityConfig): FastifyPlugi
       payload: { serverTime: new Date().toISOString(), protocolVersion: PROTOCOL_VERSION },
     })));
 
+    const stopHeartbeat = startSocketHeartbeat(socket as unknown as Parameters<typeof startSocketHeartbeat>[0], security.heartbeatMs);
+
     socket.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
       let parsed: unknown;
       try {
@@ -102,6 +106,7 @@ export const wsPlugin = (hub: RoomHub, security: WsSecurityConfig): FastifyPlugi
     });
 
     socket.on('close', () => {
+      stopHeartbeat();
       void hub.handleDisconnect(socket as any);
     });
   });

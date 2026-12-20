@@ -20,6 +20,72 @@ export const JOIN_TIMEOUT_MESSAGE =
 export const STALE_RESTORE_NOTICE =
   'Tu sesión anterior ya no es válida. Crea una sala o únete con un código.';
 
+/**
+ * Aviso específico para una restauración rechazada: el usuario debe saber si
+ * la sala desapareció, si la sesión caducó o si ya no es válida.
+ */
+export function staleRestoreNotice(code: unknown): string {
+  switch (code) {
+    case 'ROOM_NOT_FOUND':
+      return 'La sala guardada ya no existe. Crea una sala o únete con un código.';
+    case 'SESSION_EXPIRED':
+      return 'Tu sesión guardada ha expirado. Crea una sala o únete con un código.';
+    case 'INVALID_SESSION':
+      return 'Tu sesión guardada ya no es válida. Crea una sala o únete con un código.';
+    default:
+      return STALE_RESTORE_NOTICE;
+  }
+}
+
+export type RetryRestoreAction = 'none' | 'offer' | 'restore';
+
+/**
+ * Decisión al recuperar transporte y pulsar «Reintentar»:
+ * - `restore` solo si el usuario ya autorizó una restauración antes;
+ * - `offer` si nunca la autorizó (no se envía `room.reconnect` sin consentimiento);
+ * - `none` si no hay sesión guardada, está desvinculada, hay una entrada en
+ *   curso o el transporte sigue caído.
+ */
+export function retryRestoreAction(opts: {
+  connected: boolean;
+  detached: boolean;
+  authorized: boolean;
+  pendingEntry: boolean;
+  hasSavedSession: boolean;
+}): RetryRestoreAction {
+  if (!opts.connected || opts.detached || opts.pendingEntry || !opts.hasSavedSession) {
+    return 'none';
+  }
+  return opts.authorized ? 'restore' : 'offer';
+}
+
+/**
+ * Marca por pestaña (sessionStorage) para no volver a ofrecer/restaurar la
+ * sesión guardada tras elegir «entrar como otro». No borra la sesión de otras
+ * pestañas: solo afecta a esta.
+ */
+export const RESTORE_DETACHED_KEY = 'party.detached';
+
+export function isRestoreDetached(storage: Pick<Storage, 'getItem'>): boolean {
+  try {
+    return storage.getItem(RESTORE_DETACHED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setRestoreDetached(
+  storage: Pick<Storage, 'setItem' | 'removeItem'>,
+  detached: boolean,
+): void {
+  try {
+    if (detached) storage.setItem(RESTORE_DETACHED_KEY, '1');
+    else storage.removeItem(RESTORE_DETACHED_KEY);
+  } catch {
+    /* almacenamiento no disponible */
+  }
+}
+
 /** Aviso de sesión guardada que apunta a una partida ya terminada o expirada. */
 export const MATCH_FINISHED_NOTICE =
   'Tu partida anterior ya terminó. Crea una sala nueva o únete con un código.';

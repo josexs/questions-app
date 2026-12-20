@@ -21,7 +21,6 @@ import {
   JOIN_TIMEOUT_MS,
   MATCH_FINISHED_NOTICE,
   RESTORE_TRANSPORT_WAIT_MS,
-  STALE_RESTORE_NOTICE,
   canShowMatchNotice,
   classifyEntrySuccess,
   classifyRoomError,
@@ -30,6 +29,7 @@ import {
   deadRoomEntryOutcome,
   decideErrorResponse,
   isCreateError,
+  isRestoreDetached,
   isSessionCleanupCode,
   isStaleTransportError,
   inviteCodeBeforeLeavingAdmin,
@@ -37,11 +37,14 @@ import {
   noticeAfterEnteringAdmin,
   parseInviteCodeHash,
   restoreDeadlineMs,
+  retryRestoreAction,
   ROOM_EXPIRED_NOTICE,
   rotateSessionGeneration,
+  setRestoreDetached,
   shouldAutoRestartRestore,
   shouldPreserveDraftOnEntry,
   shouldResendRestore,
+  staleRestoreNotice,
   terminalRoomAction,
   trackSessionRequest,
   type PendingRestore,
@@ -143,6 +146,9 @@ const actionLoading = ref(false);
 const voteLoading = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
+/** Aviso discreto de una entrada rechazada, visible para el anfitrión. */
+const joinNotice = ref<string | null>(null);
+let joinNoticeTimer: number | null = null;
 const connected = ref(false);
 // Boot phase for cold starts (Render Free sleeps): 'connecting' is quiet,
 // 'waking' shows the non-blocking notice, 'failed' offers a retry. After
@@ -178,6 +184,10 @@ let resumingGame = false;
 // assigned optimistically. `ignoredEntryRequestIds` drops late answers to
 // joins/restores the user already cancelled or that already timed out.
 const restoringSession = ref(false);
+/** Sesión guardada pendiente de que el usuario decida reanudarla o descartarla. */
+const restoreOffer = ref<{ roomCode: string; alias: string } | null>(null);
+/** Ya se intentó restaurar al menos una vez (permite reintentar al recuperar transporte). */
+let restoreAttempted = false;
 const pendingRestoreRequestId = ref<string | null>(null);
 const pendingJoinRequestId = ref<string | null>(null);
 const ignoredEntryRequestIds = new Set<string>();
@@ -246,6 +256,8 @@ function cancelPendingRestoreForEntry() {
     ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
   }
   clearPendingRestore();
+  restoreOffer.value = null;
+  restoreAttempted = false;
 }
 function armRestoreTimeout(requestId: string) {
   clearRestoreTimer();
@@ -322,7 +334,7 @@ function dropPendingCreate() {
   clearCreateTimer();
 }
 
-function saveSession() { if (me.value) localStorage.setItem('party.session', JSON.stringify(me.value)); }
+function saveSession() { if (me.value) { localStorage.setItem('party.session', JSON.stringify(me.value)); setRestoreDetached(sessionStorage, false); restoreAttempted = false; } }
 function loadSession() {
   try { const raw = localStorage.getItem('party.session'); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
@@ -372,13 +384,6 @@ async function useThisTab() {
   await resumeAfterTakeover();
 }
 
-/** «Salir» en una pestaña no propietaria: no revoca ni borra la sesión compartida. */
-function dismissTabConflict() {
-  tabConflictDismissed.value = true;
-  socket.close();
-  me.value = null; room.value = null; match.value = null;
-  view.value = 'home';
-}
 
 /** Sala terminal (expired/finished) sin partida viva en pantalla. */
 function handleTerminalRoom(status: string) {
@@ -399,6 +404,7 @@ function handleTerminalRoom(status: string) {
 function handleTabMessage(message: TabMessage) {
   if (message.type === 'takeover-request' || message.type === 'owner-claimed') {
     // Otra pestaña toma el control: esta deja de reconectar y vuelve al inicio.
+    cancelPendingSessionWork();
     socket.close();
     me.value = null; room.value = null; match.value = null;
     tabConflictAlias.value = tabConflictAlias.value ?? loadSession()?.alias ?? null;
@@ -418,7 +424,9 @@ function handleTabMessage(message: TabMessage) {
 
 socket.onClose((code) => {
   if (code !== REPLACED_CLOSE_CODE) return;
-  // Otra pestaña o dispositivo tomó el socket: conflicto visible, sin bucle.
+  // Otra pestaña o dispositivo tomó la conexión: invalida lo pendiente de esta
+  // antes de limpiar, para que una respuesta tardía no la recupere por detrás.
+  cancelPendingSessionWork();
   tabCoordinator.markReplaced();
   tabState.value = tabCoordinator.tabState;
   tabConflictAlias.value = loadSession()?.alias ?? me.value?.alias ?? null;
@@ -432,6 +440,11 @@ function joinNames(names: string[]): string {
   return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
 }
 function flashNotice(msg: string) { notice.value = msg; setTimeout(() => { notice.value = null; }, 4000); }
+function flashJoinNotice(msg: string) {
+  joinNotice.value = msg;
+  if (joinNoticeTimer !== null) window.clearTimeout(joinNoticeTimer);
+  joinNoticeTimer = window.setTimeout(() => { joinNotice.value = null; joinNoticeTimer = null; }, 5000);
+}
 
 // Enlace de invitación `#/join/CODIGO`: pre-rellena el código para que el
 // invitado solo tenga que escribir su alias y unirse. Nunca hay auto-join
@@ -583,7 +596,7 @@ socket.onStatus((online) => {
     rebindSessionAfterReconnect();
     // Tras un timeout de transporte la sesión se conserva: relanza la
     // restauración en el siguiente transporte útil (sin recarga).
-    if (shouldAutoRestartRestore({
+    if (restoreAttempted && shouldAutoRestartRestore({
       online: true,
       view: view.value,
       hasSavedSession: (() => { try { const s = loadSession(); return !!(s?.roomCode && s?.sessionToken); } catch { return false; } })(),
@@ -709,6 +722,13 @@ socket.on((msg) => {
     }
     return;
   }
+  if (msg.type === 'room.join_rejected') {
+    if (!room.value || msg.payload?.roomCode !== room.value.code) return;
+    const code = typeof msg.payload?.code === 'string' ? msg.payload.code : null;
+    const message = typeof msg.payload?.message === 'string' ? msg.payload.message : '';
+    flashJoinNotice(`Entrada rechazada: ${errorText(code, message)}`);
+    return;
+  }
   if (msg.type === 'match.state') {
     if (!me.value) return;
     if (msg.payload?.room) room.value = msg.payload.room;
@@ -798,7 +818,7 @@ socket.on((msg) => {
       clearPendingRestore();
       clearSession(); room.value = null; match.value = null;
       loading.value = false; error.value = null; view.value = 'home';
-      notice.value = STALE_RESTORE_NOTICE;
+      notice.value = staleRestoreNotice(code);
       return;
     }
     if (outcome.kind === 'restore-failed') {
@@ -872,13 +892,88 @@ function retryConnection() {
   if (bootPhase.value === 'connecting' || bootPhase.value === 'waking') return;
   error.value = null;
   void ensureSocket().then(() => {
-    // Reintento manual: si hay sesión guardada y aún no hay sesión viva,
-    // relanza la restauración (no se pierde por un timeout de transporte).
-    if (socket.connected) startRestoreFromSaved();
+    let hasSavedSession = false;
+    try {
+      const saved = loadSession();
+      hasSavedSession = !!(saved?.roomCode && saved?.sessionToken);
+    } catch { /* almacenamiento no disponible */ }
+    const action = retryRestoreAction({
+      connected: socket.connected,
+      detached: isRestoreDetached(sessionStorage),
+      authorized: restoreAttempted,
+      pendingEntry: pendingJoinRequestId.value !== null || pendingCreateRequestId.value !== null,
+      hasSavedSession,
+    });
+    if (action === 'restore') startRestoreFromSaved();
+    else if (action === 'offer') offerRestoreFromSaved();
   });
 }
 
+/**
+ * Ofrece reanudar la sesión guardada en lugar de restaurarla en silencio.
+ * Devuelve true si hay algo que ofrecer.
+ */
+function offerRestoreFromSaved(): boolean {
+  if (view.value === 'admin') return false;
+  if (me.value || restoringSession.value) return false;
+  if (pendingJoinRequestId.value || pendingCreateRequestId.value) return false;
+  if (tabState.value.role !== 'owner') return false;
+  if (isRestoreDetached(sessionStorage)) return false;
+  const saved = loadSession();
+  if (!saved?.roomCode || !saved?.sessionToken) return false;
+  restoreOffer.value = { roomCode: saved.roomCode, alias: saved.alias || '?' };
+  return true;
+}
+
+async function resumeOfferedSession() {
+  restoreOffer.value = null;
+  if (!socket.connected) await ensureSocket();
+  if (socket.connected) startRestoreFromSaved();
+}
+
+function discardOfferedSession() {
+  restoreOffer.value = null;
+  restoreAttempted = false;
+  // Esta pestaña ya no quiere la sesión guardada: no se borra la de otras.
+  setRestoreDetached(sessionStorage, true);
+  clearSession();
+  room.value = null; match.value = null;
+  view.value = 'home';
+}
+
+/**
+ * Invalida intentos de sesión en vuelo de esta pestaña. Se usa al perder la
+ * conexión frente a otra pestaña/dispositivo: una respuesta tardía de restore o
+ * rebind no debe recuperar la sesión por detrás de la conexión nueva.
+ */
+function cancelPendingSessionWork() {
+  if (pendingRestoreRequestId.value) ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
+  if (pendingRebindRequestId.value) ignoredEntryRequestIds.add(pendingRebindRequestId.value);
+  clearPendingRestore();
+  pendingRebindRequestId.value = null;
+  restoreOffer.value = null;
+  restoreAttempted = false;
+  rotateSessionGeneration(sessionRequestLog);
+}
+
+/**
+ * «Entrar como otro»: esta pestaña deja de usar la sesión guardada y vuelve al
+ * inicio. No revoca ni cierra la sesión de la otra pestaña: solo se desvincula
+ * aquí (la marca `party.detached` es de sessionStorage, por pestaña).
+ */
+function enterAsAnotherIdentity() {
+  setRestoreDetached(sessionStorage, true);
+  restoreOffer.value = null;
+  restoreAttempted = false;
+  socket.close();
+  me.value = null; room.value = null; match.value = null;
+  tabConflictDismissed.value = true;
+  view.value = 'home';
+}
+
 function startRestoreFromSaved(): boolean {
+  restoreOffer.value = null;
+  restoreAttempted = true;
   // Mientras el usuario sigue en Content Studio no se restaura nada: la
   // conexión puede terminar de establecerse allí y no debe cambiar su vista.
   if (view.value === 'admin') return false;
@@ -920,7 +1015,7 @@ async function resumeGameSession() {
   // tiene la sesión, se muestra el aviso sin reconectar (no hay expulsión).
   const saved = loadSession();
   if (saved?.roomCode && saved?.sessionToken && !(await claimTabForSession())) return;
-  if (action === 'restore') { startRestoreFromSaved(); return; }
+  if (action === 'restore') { offerRestoreFromSaved(); return; }
   // Una sola orquestación de waitForBackend: connect() ya es single-flight,
   // pero dos esperas en paralelo duplicarían la orquestación.
   resumingGame = true;
@@ -929,7 +1024,7 @@ async function resumeGameSession() {
   } finally {
     resumingGame = false;
   }
-  if (socket.connected) startRestoreFromSaved();
+  if (socket.connected) offerRestoreFromSaved();
 }
 
 onMounted(async () => {
@@ -1102,6 +1197,8 @@ function leaveRoom() {
   }
   if (pendingRestoreRequestId.value) ignoredEntryRequestIds.add(pendingRestoreRequestId.value);
   clearPendingRestore();
+  restoreOffer.value = null;
+  restoreAttempted = false;
   clearSession();
   error.value = null;
   dropPendingCreate();
@@ -1200,11 +1297,19 @@ function queryMyRating() {
     <p v-else-if="bootPhase === 'waking'" class="banner info-banner" role="status">{{ WAKING_MESSAGE }}</p>
     <p v-else-if="!connected && !showTabConflict && bootPhase !== 'connecting'" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
     <p v-if="notice" class="banner ok-banner" role="status">{{ notice }}</p>
+    <p v-if="joinNotice" class="banner warn-banner" role="status">{{ joinNotice }} <button class="link-btn" @click="joinNotice = null">cerrar</button></p>
+    <div v-if="restoreOffer && view === 'home'" class="banner info-banner restore-offer" role="status">
+      <span>Sesión guardada: sala {{ restoreOffer.roomCode }} como {{ restoreOffer.alias }}.</span>
+      <span class="tab-conflict-actions">
+        <button class="link-btn" @click="resumeOfferedSession">Reanudar</button>
+        <button class="link-btn" @click="discardOfferedSession">Empezar de cero</button>
+      </span>
+    </div>
     <div v-if="showTabConflict" class="banner warn-banner tab-conflict" role="status">
-      <span>{{ tabConflictText(tabConflictAlias ?? me?.alias ?? null) }}</span>
+      <span>{{ tabConflictText(tabConflictAlias ?? me?.alias ?? null, tabState.replaced) }}</span>
       <span class="tab-conflict-actions">
         <button class="link-btn" @click="useThisTab">Usar esta pestaña</button>
-        <button class="link-btn" @click="dismissTabConflict">Salir</button>
+        <button class="link-btn" @click="enterAsAnotherIdentity">Entrar como otro</button>
       </span>
     </div>
 

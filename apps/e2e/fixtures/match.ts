@@ -1,6 +1,6 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import type { Player } from './players';
-import { createRoom, expectPlayerCount, joinRoom } from './room';
+import { createRoom, expectPlayerCount, joinRoom, setSlider } from './room';
 
 export interface MatchConfig {
   rounds: number;
@@ -13,22 +13,6 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Ajusta un slider con teclado (interacción real, sin fijar el valor por DOM). */
-async function setRange(locator: Locator, target: number): Promise<void> {
-  const current = Number(await locator.inputValue());
-  const step = Number((await locator.getAttribute('step')) ?? '1');
-  const delta = target - current;
-  if (delta === 0) return;
-  if (delta % step !== 0) {
-    throw new Error(
-      `No se puede pasar de ${current} a ${target} con step ${step}`,
-    );
-  }
-  const key = delta > 0 ? 'ArrowRight' : 'ArrowLeft';
-  for (let i = 0; i < Math.abs(delta) / step; i++) await locator.press(key);
-  await expect(locator).toHaveValue(String(target));
-}
-
 /** Configura la sala desde el lobby (solo el anfitrión). */
 export async function configureRoom(
   page: Page,
@@ -37,13 +21,13 @@ export async function configureRoom(
   await page.getByRole('button', { name: 'Editar configuración' }).click();
   // El máximo de rondas depende del mazo publicado: esperar a que llegue.
   await expect(page.getByText(/unidades publicadas/)).toBeVisible();
-  await setRange(page.getByLabel('Rondas'), config.rounds);
-  await setRange(
+  await setSlider(page.getByLabel('Rondas'), config.rounds);
+  await setSlider(
     page.getByLabel('Tiempo para responder'),
     config.answerSeconds,
   );
-  await setRange(page.getByLabel('Tiempo para votar'), config.voteSeconds);
-  await setRange(
+  await setSlider(page.getByLabel('Tiempo para votar'), config.voteSeconds);
+  await setSlider(
     page.getByLabel('Tiempo de resultados'),
     config.resultsSeconds,
   );
