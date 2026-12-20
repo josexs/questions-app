@@ -15,3 +15,32 @@ export function formatCountdown(ms: number | null, maxSeconds?: number): string 
   const totalSeconds = Math.max(0, Math.ceil(cappedMs / 1000));
   return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, '0')}`;
 }
+
+/**
+ * Texto del temporizador durante la fase de resultados. `null` si no hay
+ * deadline: el llamador no debe inventar una cifra.
+ */
+export function resultsTimerText(
+  remaining: number | null,
+  maxSeconds?: number,
+): string | null {
+  if (remaining === null) return null;
+  return formatCountdown(remaining, maxSeconds);
+}
+
+/**
+ * Texto del panel «Siguiente» en resultados. Usa el deadline real del servidor
+ * y distingue si la partida termina o empieza otra ronda.
+ */
+export function resultsNextText(
+  remaining: number | null,
+  finalRound: boolean,
+): string {
+  if (remaining === null) {
+    return finalRound
+      ? 'La partida termina sola en unos segundos.'
+      : 'La ronda avanza sola en unos segundos.';
+  }
+  if (remaining <= 0) return 'Avanzando…';
+  return `${finalRound ? 'Final' : 'Siguiente ronda'} en ${formatCountdown(remaining)}`;
+}

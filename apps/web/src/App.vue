@@ -49,7 +49,7 @@ import {
   trackSessionRequest,
   type PendingRestore,
 } from './entry-flow';
-import { formatCountdown } from './countdown';
+import { formatCountdown, resultsNextText, resultsTimerText } from './countdown';
 import { ClockSync } from './server-clock';
 import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
@@ -583,6 +583,11 @@ const voteRemainingMs = computed(() => {
   if (!round.value || phase.value !== 'voting') return null;
   return clockSync.remaining(round.value.voteDeadlineAtMs, now.value);
 });
+const resultsRemainingMs = computed(() => {
+  if (!round.value || phase.value !== 'results') return null;
+  return clockSync.remaining(round.value.resultsDeadlineAtMs, now.value);
+});
+const isFinalRound = computed(() => !!match.value && match.value.currentRoundIndex + 1 >= match.value.config.rounds);
 
 function enterGameView() {
   selectedAnswer.value = null; votedId.value = null; freeText.value = ''; showAnswerForm.value = false;
@@ -1680,7 +1685,11 @@ function queryMyRating() {
           <span class="timer-label">VOTA</span>
           <strong>{{ formatCountdown(voteRemainingMs, match.config.voteSeconds) }}</strong>
         </div>
-        <div v-else class="timer done"><span class="timer-label">FASE</span><strong>{{ phase === 'results' ? '🏁' : '…' }}</strong></div>
+        <div v-else-if="phase === 'results' && resultsTimerText(resultsRemainingMs, match.config.resultsSeconds) !== null" class="timer done">
+          <span class="timer-label">{{ isFinalRound ? 'FINAL' : 'SIGUIENTE' }}</span>
+          <strong>{{ resultsTimerText(resultsRemainingMs, match.config.resultsSeconds) }}</strong>
+        </div>
+        <div v-else class="timer done"><span class="timer-label">FASE</span><strong>…</strong></div>
       </div>
 
       <!-- FINISHED -->
@@ -1872,7 +1881,7 @@ function queryMyRating() {
           <div class="panel next-panel">
             <p class="eyebrow">Siguiente</p>
             <h3>{{ match.currentRoundIndex + 1 >= match.config.rounds ? 'Final de la partida' : `Ronda ${match.currentRoundIndex + 2} de ${match.config.rounds}` }}</h3>
-            <p class="muted-note">La ronda avanza sola en unos segundos. Si alguien se cae, la partida sigue.</p>
+            <p class="muted-note">{{ resultsNextText(resultsRemainingMs, isFinalRound) }}</p>
           </div>
         </div>
       </template>
