@@ -2139,12 +2139,12 @@ function queryMyRating() {
 .sticky-label { display: block; color: var(--muted); font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 4px; }
 .sticky-text { display: block; font-size: .98rem; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .action-btn { width: 100%; }
-.vote-grid { display: grid; gap: 12px; margin: 18px 0 8px; }
-.vote-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 22px; padding: 18px; text-align: left; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,.18); transition: transform .14s; width: 100%; }
+.vote-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 18px 0 8px; }
+.vote-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 22px; padding: 18px; text-align: left; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,.18); transition: transform .14s; min-width: 0; width: 100%; }
 .vote-card:hover:not(:disabled) { transform: translateY(-2px); }
 .vote-card.selected { border-color: var(--acid); box-shadow: 0 0 0 4px rgba(255,210,31,.2), 0 16px 26px rgba(0,0,0,.24); background: #fffdf5; }
 .vote-card:disabled { cursor: default; opacity: .85; }
-.vote-card p { font-size: 1.05rem; line-height: 1.4; font-weight: 700; margin: 12px 0 0; }
+.vote-card p { font-size: 1.05rem; line-height: 1.4; font-weight: 700; margin: 12px 0 0; overflow-wrap: anywhere; }
 .vote-card-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; min-height: 26px; }
 .vote-card-foot { margin-top: 10px; }
 .vote-count { color: #6f6783; font-weight: 700; font-size: .85rem; }
@@ -2152,7 +2152,7 @@ function queryMyRating() {
 .winner-title { margin-bottom: 20px; }
 .winner-card-wrap { position: relative; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .winner-card { background: var(--acid); color: #121018; padding: 26px 20px; border-radius: 30px; box-shadow: 10px 10px 0 rgba(251,43,129,.5); transform: rotate(-1deg); position: relative; z-index: 2; text-align: left; }
-.winner-card p { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(1.7rem, 5.5vw, 3.2rem); line-height: 1.06; font-weight: 800; margin: 14px 0 0; }
+.winner-card p { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(1.7rem, 5.5vw, 3.2rem); line-height: 1.06; font-weight: 800; margin: 14px 0 0; overflow-wrap: anywhere; }
 .winner-meta-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 18px; }
 .points-badge { background: #121018; color: var(--acid); padding: 10px 16px; border-radius: 999px; font-weight: 800; white-space: nowrap; }
 .confetti { position: absolute; inset: -20px 0 auto 0; height: 100%; pointer-events: none; z-index: 1; overflow: visible; }
