@@ -36,15 +36,37 @@ export interface StandingRow extends SummaryStanding {
   tied: boolean;
 }
 
+/** Marca las filas que comparten posición (empate). */
+function tiedPositions<T extends { position: number }>(rows: T[]): Array<T & { tied: boolean }> {
+  const perPosition = new Map<number, number>();
+  for (const row of rows) perPosition.set(row.position, (perPosition.get(row.position) ?? 0) + 1);
+  return rows.map((row) => ({ ...row, tied: (perPosition.get(row.position) ?? 0) > 1 }));
+}
+
+/**
+ * Posición por competición (1, 1, 3...) a partir de puntuaciones.
+ * Conserva el orden de entrada; el llamador decide el orden de presentación.
+ */
+export function rankByScore<T extends { score: number }>(
+  rows: T[],
+): Array<T & { position: number; tied: boolean }> {
+  const scores = rows.map((row) => row.score);
+  return tiedPositions(
+    rows.map((row) => ({
+      ...row,
+      position: 1 + scores.filter((score) => score > row.score).length,
+    })),
+  );
+}
+
 /** Filas de clasificación con empate visible y marca de jugador propio. */
 export function standingRows(summary: MatchSummaryLike, mePlayerId: string | null): StandingRow[] {
-  const perPosition = new Map<number, number>();
-  for (const row of summary.standings) perPosition.set(row.position, (perPosition.get(row.position) ?? 0) + 1);
-  return summary.standings.map((row) => ({
-    ...row,
-    you: mePlayerId !== null && row.playerId === mePlayerId,
-    tied: (perPosition.get(row.position) ?? 0) > 1,
-  }));
+  return tiedPositions(
+    summary.standings.map((row) => ({
+      ...row,
+      you: mePlayerId !== null && row.playerId === mePlayerId,
+    })),
+  );
 }
 
 /** Primera posición (puede ser un empate múltiple). */
