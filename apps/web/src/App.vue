@@ -55,7 +55,7 @@ import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
-import { canConfirmVote, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
+import { activeEligibleIds, activeVoteProgress, canConfirmVote, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
@@ -569,6 +569,10 @@ const winningTexts = computed(() => {
 });
 const iSubmitted = computed(() => !!me.value && (round.value?.submittedPlayerIds.includes(me.value.playerId) ?? false));
 const iVoted = computed(() => !!me.value && (round.value?.votedPlayerIds.includes(me.value.playerId) ?? false));
+// El servidor decide con elegibles que siguen activos; la sala es la fuente
+// de quién sigue presente (los desconectados en gracia sí cuentan).
+const activeVoterIds = computed(() => activeEligibleIds(round.value?.eligiblePlayerIds ?? [], room.value?.players ?? []));
+const voteProgress = computed(() => activeVoteProgress(round.value?.votedPlayerIds ?? [], activeVoterIds.value));
 const canSubmit = computed(() => {
   if (!round.value || phase.value !== 'collecting_responses' || iSubmitted.value) return false;
   // La unidad siempre ofrece elegir carta; el texto libre es opcional.
@@ -1808,7 +1812,7 @@ function queryMyRating() {
       <template v-else-if="round && (phase === 'voting' || phase === 'votes_closed')">
         <div class="section-head narrow center compact-head">
           <h1 class="display small">¿Cuál merece <span class="pink">la gloria?</span></h1>
-          <p v-if="round && selfVoteAllowed(round.eligiblePlayerIds.length)" class="lede">Voto anónimo: nadie sabe quién escribió qué. Con 2 jugadores también puedes votar tu propia respuesta.</p>
+          <p v-if="round && selfVoteAllowed(activeVoterIds.length)" class="lede">Voto anónimo: nadie sabe quién escribió qué. Con 2 jugadores también puedes votar tu propia respuesta.</p>
           <p v-else class="lede">Voto anónimo: nadie sabe quién escribió qué. Tu propia respuesta será rechazada por el servidor.</p>
         </div>
         <div class="vote-grid">
@@ -1829,7 +1833,7 @@ function queryMyRating() {
         <div class="sticky-action">
           <div class="sticky-action-inner">
             <div class="sticky-summary">
-              <span class="sticky-label"><strong>{{ round.votedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }}</strong> han votado</span>
+              <span class="sticky-label"><strong>{{ voteProgress.voted }}/{{ voteProgress.total }}</strong> han votado</span>
               <strong class="sticky-text">{{ iVoted ? 'Voto registrado' : votedId ? 'Voto listo para confirmar' : 'Elige una respuesta' }}</strong>
             </div>
             <button v-if="!iVoted" class="cta big action-btn" :disabled="!canConfirmVote(votedId, voteLoading, iVoted)" @click="sendVote">{{ voteLoading ? 'Votando…' : votedId ? 'Confirmar voto' : 'Elige una respuesta' }}</button>

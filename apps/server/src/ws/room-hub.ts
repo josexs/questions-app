@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { PROTOCOL_VERSION, makeServerEvent, type ProtocolErrorCode, type ServerEvent } from '@party/protocol';
+import { PROTOCOL_VERSION, makeServerEvent, type ProtocolErrorCode, type RoomStatePayload, type ServerEvent } from '@party/protocol';
 import type { RoomService } from '../services/room-service.js';
 import { RoomServiceError } from '../services/room-service.js';
 import { MatchService, MatchServiceError } from '../services/match-service.js';
@@ -139,6 +139,22 @@ export class RoomHub {
     }
   }
 
+  /**
+   * Sesión expirada definitivamente: la sala ya está actualizada en la BD.
+   * Se hace tick para que la partida pueda cerrar la fase si ya no queda nadie
+   * que pueda actuar, y se difunde el estado resultante. Idempotente: tick y
+   * broadcasts repetidos no cambian la partida.
+   */
+  async handleExpiredSession(item: { roomCode: string; room: RoomStatePayload; playerId: string }): Promise<void> {
+    try {
+      await this.matchService?.tick(item.roomCode);
+    } catch {
+      // El deadline sigue siendo la red de seguridad.
+    }
+    this.broadcastRoomEvent(item.roomCode, item.room, item.playerId);
+    await this.broadcastMatch(item.roomCode);
+  }
+
   private scheduleExpiry(roomCode: string, playerId: string, sessionToken: string) {
     const key = `${roomCode}:${playerId}`;
     const prev = this.expiryTimers.get(key);
@@ -149,7 +165,7 @@ export class RoomHub {
         try {
           const expired = await this.roomService.expireSessionIfNeeded(roomCode, sessionToken);
           if (expired) {
-            this.broadcastRoomEvent(roomCode, expired.room, expired.playerId);
+            await this.handleExpiredSession({ roomCode, room: expired.room, playerId: expired.playerId });
           }
         } catch {}
       })();

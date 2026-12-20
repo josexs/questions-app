@@ -113,3 +113,33 @@ test('E2E-02C · durante la votación no se muestran autores ni recuentos', asyn
   // Al cerrar la votación los recuentos sí se revelan.
   await expect(ana.page.getByText(/\d+ votos?/).first()).toBeVisible();
 });
+
+test('E2E-02D · salida durante votación: contador y autovoto usan jugadores activos', async ({
+  newPlayer,
+}) => {
+  const ana = await newPlayer('Ana');
+  const beto = await newPlayer('Beto');
+  const carla = await newPlayer('Carla');
+
+  await createAndStartMatch([ana, beto, carla], CONFIG);
+  await submitFreeText(ana.page, ANSWERS.Ana);
+  await submitFreeText(beto.page, ANSWERS.Beto);
+  await submitFreeText(carla.page, ANSWERS.Carla);
+  await waitForVoting(ana.page);
+
+  await expect(ana.page.getByText('0/3')).toBeVisible();
+
+  // Carla sale de la sala durante la votación.
+  await carla.page.getByRole('button', { name: 'Inicio', exact: true }).click();
+
+  await expect(ana.page.getByText('0/2')).toBeVisible();
+  await expect(
+    ana.page.getByText(
+      /Con 2 jugadores también puedes votar tu propia respuesta/,
+    ),
+  ).toBeVisible();
+
+  await voteFor(ana.page, ANSWERS.Beto);
+  await voteFor(beto.page, ANSWERS.Ana);
+  await waitForResults(ana.page);
+});

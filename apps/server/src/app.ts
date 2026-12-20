@@ -20,6 +20,7 @@ import { MatchService } from './services/match-service.js';
 import { RoomHub } from './ws/room-hub.js';
 import { AdminAuthService } from './services/admin-auth-service.js';
 import { RoomDiagnostics } from './services/room-diagnostics.js';
+import { sweepExpiredSessions } from './services/expiry-sweep.js';
 
 function resolveContentPacksDir(): string {
   // apps/server/src|dist -> repo root -> packages/content/packs
@@ -80,11 +81,7 @@ export async function buildApp(config: ServerConfig) {
   const sweepTimer = setInterval(() => {
     void (async () => {
       try {
-        const expired = await roomService.reconcileExpiredSessions();
-        for (const item of expired) {
-          // No live socket is guaranteed to be in the room after restart; broadcast is best-effort.
-          roomHub.broadcastRoomEvent(item.roomCode, item.room, item.playerId);
-        }
+        await sweepExpiredSessions({ roomService, roomHub });
       } catch (err) {
         app.log.error({ err }, 'expiry sweep failed');
       }
