@@ -5,7 +5,9 @@ import { RoomServiceError } from '../services/room-service.js';
 import { MatchService, MatchServiceError } from '../services/match-service.js';
 import type { RatingsService } from '../services/ratings-service.js';
 import { RatingsServiceError } from '../services/ratings-service.js';
-import type { RoomDiagnostics } from '../services/room-diagnostics.js';
+import { safeErrorCode, type RoomDiagnostics } from '../services/room-diagnostics.js';
+
+export type ExpirySource = 'expiry_timer' | 'expiry_sweep';
 
 type SocketContext = {
   roomCode?: string;
@@ -145,11 +147,27 @@ export class RoomHub {
    * que pueda actuar, y se difunde el estado resultante. Idempotente: tick y
    * broadcasts repetidos no cambian la partida.
    */
-  async handleExpiredSession(item: { roomCode: string; room: RoomStatePayload; playerId: string }): Promise<void> {
+  async handleExpiredSession(
+    item: { roomCode: string; room: RoomStatePayload; playerId: string },
+    source: ExpirySource,
+  ): Promise<void> {
     try {
       await this.matchService?.tick(item.roomCode);
-    } catch {
-      // El deadline sigue siendo la red de seguridad.
+    } catch (err) {
+      // El deadline sigue siendo la red de seguridad, pero el fallo no se oculta.
+      try {
+        this.diagnostics?.expiryTickFailed({
+          roomCode: item.roomCode,
+          playerId: item.playerId,
+          roomStatus: item.room.status,
+          playerCount: item.room.players.length,
+          source,
+          errorName: err instanceof Error ? err.name : 'Unknown',
+          errorCode: safeErrorCode((err as { code?: unknown } | null)?.code),
+        });
+      } catch {
+        // El propio logging no puede romper la expiración.
+      }
     }
     this.broadcastRoomEvent(item.roomCode, item.room, item.playerId);
     await this.broadcastMatch(item.roomCode);
@@ -165,7 +183,7 @@ export class RoomHub {
         try {
           const expired = await this.roomService.expireSessionIfNeeded(roomCode, sessionToken);
           if (expired) {
-            await this.handleExpiredSession({ roomCode, room: expired.room, playerId: expired.playerId });
+            await this.handleExpiredSession({ roomCode, room: expired.room, playerId: expired.playerId }, 'expiry_timer');
           }
         } catch {}
       })();

@@ -12,7 +12,7 @@ export async function sweepExpiredSessions(deps: {
 }): Promise<number> {
   const expired = await deps.roomService.reconcileExpiredSessions();
   for (const item of expired) {
-    await deps.roomHub.handleExpiredSession(item);
+    await deps.roomHub.handleExpiredSession(item, 'expiry_sweep');
   }
   return expired.length;
 }

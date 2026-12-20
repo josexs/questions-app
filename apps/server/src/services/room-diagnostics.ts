@@ -8,6 +8,8 @@ import { createHash } from 'node:crypto';
  */
 export interface DiagnosticLogger {
   info(obj: Record<string, unknown>, msg?: string): void;
+  /** Nivel error opcional: mantiene compatibilidad con loggers simples. */
+  error?(obj: Record<string, unknown>, msg?: string): void;
 }
 
 export interface DiagnosticFields {
@@ -19,6 +21,28 @@ export interface DiagnosticFields {
   phase?: string | undefined;
   playerCount?: number | undefined;
   detail?: string | undefined;
+  /** Origen operativo, p. ej. expiry_timer / expiry_sweep. */
+  source?: string | undefined;
+  errorName?: string | undefined;
+  errorCode?: string | undefined;
+}
+
+/**
+ * Códigos de error operativos permitidos en logs. Lista explícita: cualquier
+ * otro valor se omite para no volcar datos arbitrarios del objeto de error.
+ */
+export const ALLOWED_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+]);
+
+export function safeErrorCode(value: unknown): string | undefined {
+  return typeof value === 'string' && ALLOWED_ERROR_CODES.has(value)
+    ? value
+    : undefined;
 }
 
 /** Identificador estable y no reversible para logs. */
@@ -32,7 +56,11 @@ export class RoomDiagnostics {
     private appVersion: string,
   ) {}
 
-  private emit(event: string, fields: DiagnosticFields): void {
+  private emit(
+    event: string,
+    fields: DiagnosticFields,
+    level: 'info' | 'error' = 'info',
+  ): void {
     const entry: Record<string, unknown> = {
       event,
       appVersion: this.appVersion,
@@ -47,7 +75,11 @@ export class RoomDiagnostics {
     if (fields.playerCount !== undefined)
       entry.playerCount = fields.playerCount;
     if (fields.detail) entry.detail = fields.detail;
-    this.logger.info(entry, event);
+    if (fields.source) entry.source = fields.source;
+    if (fields.errorName) entry.errorName = fields.errorName;
+    if (fields.errorCode) entry.errorCode = fields.errorCode;
+    if (level === 'error' && this.logger.error) this.logger.error(entry, event);
+    else this.logger.info(entry, event);
   }
 
   roomCreated(fields: DiagnosticFields): void {
@@ -85,5 +117,12 @@ export class RoomDiagnostics {
   }
   hostDisconnected(fields: DiagnosticFields): void {
     this.emit('host_disconnected', fields);
+  }
+  expiryTickFailed(fields: DiagnosticFields): void {
+    this.emit(
+      'expiry_tick_failed',
+      { ...fields, errorCode: safeErrorCode(fields.errorCode) },
+      'error',
+    );
   }
 }
