@@ -47,6 +47,20 @@ base se descarta al terminar. No hay contenido de producción.
   cruzados, empate, resumen final y revancha.
 - `voting.spec.ts`: autovoto permitido con exactamente 2 votantes elegibles,
   rechazado con 3, y anonimato/recuento antes y después de cerrar la votación.
+- `reconnect.spec.ts`: recarga del anfitrión en lobby, recarga de invitado en
+  partida (conserva respuesta) y cierre/reapertura de pestaña con la misma
+  sesión.
+- `multi-tab.spec.ts`: pestaña duplicada del anfitrión (desvinculación segura)
+  y del invitado (takeover sin duplicar jugador).
+- `terminal.spec.ts`: sala llena con aviso al lobby, y sala iniciada/terminada
+  rechazando nuevas entradas.
+
+## Integración continua
+
+El job `e2e` de `.github/workflows/ci.yml` ejecuta `npm run test:e2e` en cada
+PR y en `main`, con Chromium instalado y sin secretos. Si falla, sube como
+artefactos (`retention-days: 7`) el informe HTML y `test-results/` (trazas,
+capturas, vídeos y logs).
 
 ## Artefactos
 
@@ -59,5 +73,7 @@ Ambos están ignorados por Git.
 ## Limitaciones
 
 - Solo Chromium.
-- Sin reconexión, multi-pestaña ni CI todavía.
+- La sala expirada no se cubre en navegador (requiere esperar la gracia de
+  reconexión o un hook de servidor); sí está cubierta en tests de servidor.
 - Sin viewport móvil dedicado.
+- La ejecución es serial (`workers: 1`) por compartir un único backend QA.

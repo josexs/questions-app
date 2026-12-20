@@ -19,6 +19,7 @@ import { RoomService } from './services/room-service.js';
 import { MatchService } from './services/match-service.js';
 import { RoomHub } from './ws/room-hub.js';
 import { AdminAuthService } from './services/admin-auth-service.js';
+import { RoomDiagnostics } from './services/room-diagnostics.js';
 
 function resolveContentPacksDir(): string {
   // apps/server/src|dist -> repo root -> packages/content/packs
@@ -40,7 +41,8 @@ export async function buildApp(config: ServerConfig) {
   const gameStore = new MongoGameStore(mongo.db);
   const studioStore = new MongoStudioStore(mongo.db);
   const metricsSettingsStore = new MongoMetricsSettingsStore(mongo.db);
-  const roomService = new RoomService(gameStore, config.reconnectGraceMs);
+  const diagnostics = new RoomDiagnostics(app.log, config.appVersion);
+  const roomService = new RoomService(gameStore, config.reconnectGraceMs, diagnostics);
 
   // Startup reconciliation: clean up expired/disconnected sessions from previous runs.
   const reconciled = await roomService.reconcileOnStartup();
@@ -48,7 +50,7 @@ export async function buildApp(config: ServerConfig) {
     app.log.info({ count: reconciled.length }, 'reconciled expired sessions on startup');
   }
 
-  const roomHub = new RoomHub(roomService, config.reconnectGraceMs);
+  const roomHub = new RoomHub(roomService, config.reconnectGraceMs, diagnostics);
 
   // Valoraciones editoriales: índices de las colecciones nuevas (idempotente).
   const ratingsStore = new MongoRatingsStore(mongo.db);
@@ -62,7 +64,7 @@ export async function buildApp(config: ServerConfig) {
 
   // Server-authoritative match loop. Decks come exclusively from MongoDB
   // published cards (Content Studio); no JSON fallback at runtime.
-  const matchService = new MatchService(gameStore, []);
+  const matchService = new MatchService(gameStore, [], { diagnostics });
   roomHub.setMatchService(matchService);
   matchService.onChange = (roomCode: string) => { void roomHub.broadcastMatch(roomCode); };
 
@@ -98,10 +100,11 @@ export async function buildApp(config: ServerConfig) {
   await app.register(cookie);
   await app.register(wsPlugin(roomHub, {
     maxPayloadBytes: config.wsMaxPayloadBytes,
+    heartbeatMs: config.wsHeartbeatMs,
     allowedOrigins: config.allowedOrigins,
     allowNoOrigin: config.allowNoOrigin,
   }));
-  await app.register(healthRoutes(mongo));
+  await app.register(healthRoutes(mongo, config.appVersion));
 
   // Content Studio: biblioteca editorial + propuestas.
   // Sin file-seed en producción: MongoDB es la única fuente editorial.

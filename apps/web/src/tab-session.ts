@@ -32,8 +32,9 @@ export function shouldAutoReconnectAfterClose(code: number): boolean {
 }
 
 /** Aviso de conflicto, sin detalles técnicos (ni 4001 ni «replaced»). */
-export function tabConflictText(alias: string | null): string {
+export function tabConflictText(alias: string | null, replaced = false): string {
   const who = alias && alias.trim() ? alias.trim() : 'tu personaje';
+  if (replaced) return `Esta identidad (${who}) está activa en otra pestaña o conexión.`;
   return `Ya estás en esta sala como ${who} en otra pestaña.`;
 }
 

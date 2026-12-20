@@ -5,6 +5,7 @@ import { RoomServiceError } from '../services/room-service.js';
 import { MatchService, MatchServiceError } from '../services/match-service.js';
 import type { RatingsService } from '../services/ratings-service.js';
 import { RatingsServiceError } from '../services/ratings-service.js';
+import type { RoomDiagnostics } from '../services/room-diagnostics.js';
 
 type SocketContext = {
   roomCode?: string;
@@ -19,7 +20,11 @@ export class RoomHub {
   private ctx = new WeakMap<WebSocket, SocketContext>();
   private expiryTimers = new Map<string, NodeJS.Timeout>();
 
-  constructor(private roomService: RoomService, private reconnectGraceMs: number = 120_000) {}
+  constructor(
+    private roomService: RoomService,
+    private reconnectGraceMs: number = 120_000,
+    private diagnostics: RoomDiagnostics | null = null,
+  ) {}
 
   private matchService: MatchService | null = null;
 
@@ -46,6 +51,11 @@ export class RoomHub {
       if (other === socket) continue;
       const octx = this.ctx.get(other);
       if (octx?.playerId === info.playerId) {
+        this.diagnostics?.duplicateSessionDetected({
+          roomCode: info.roomCode,
+          playerId: info.playerId,
+          detail: 'socket_replaced',
+        });
         set.delete(other);
         // Invalidate replaced socket context so handleDisconnect ignores it.
         this.ctx.delete(other);
@@ -94,6 +104,20 @@ export class RoomHub {
     try {
       const result = await this.roomService.disconnectBySocket(c.sessionToken, c.roomCode, c.connectionEpoch);
       if (!result) return;
+      this.diagnostics?.playerDisconnected({
+        roomCode: c.roomCode,
+        playerId: result.playerId,
+        roomStatus: result.room.status,
+        playerCount: result.room.players.length,
+      });
+      if (result.room.hostPlayerId === result.playerId) {
+        this.diagnostics?.hostDisconnected({
+          roomCode: c.roomCode,
+          playerId: result.playerId,
+          roomStatus: result.room.status,
+          playerCount: result.room.players.length,
+        });
+      }
       this.broadcast(c.roomCode, makeServerEvent({
         v: PROTOCOL_VERSION,
         type: 'room.player_disconnected',
@@ -285,9 +309,23 @@ export class RoomHub {
   }
 
   private async onJoin(socket: WebSocket, command: any) {
-    const result = await this.roomService.joinRoom(command.payload.code, command.payload.alias, {
-      adultAccepted: command.payload.adultAccepted,
-    });
+    let result: Awaited<ReturnType<RoomService['joinRoom']>>;
+    try {
+      result = await this.roomService.joinRoom(command.payload.code, command.payload.alias, {
+        adultAccepted: command.payload.adultAccepted,
+      });
+    } catch (e) {
+      // Aviso discreto al lobby: sin alias, solo el motivo del rechazo.
+      if (e instanceof RoomServiceError && e.code !== 'ROOM_NOT_FOUND') {
+        const roomCode = String(command.payload.code).trim().toUpperCase();
+        this.broadcast(roomCode, makeServerEvent({
+          v: PROTOCOL_VERSION,
+          type: 'room.join_rejected',
+          payload: { roomCode, code: e.code, message: e.message },
+        }));
+      }
+      throw e;
+    }
     this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId, connectionEpoch: result.connectionEpoch });
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.joined', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.broadcast(result.session.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_joined', payload: { room: result.room, player: result.player } }), socket);
@@ -327,6 +365,12 @@ export class RoomHub {
     const t = this.expiryTimers.get(timerKey);
     if (t) { clearTimeout(t); this.expiryTimers.delete(timerKey); }
     this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId, connectionEpoch: result.connectionEpoch });
+    this.diagnostics?.playerReconnected({
+      roomCode: result.session.roomCode,
+      playerId: result.session.playerId,
+      roomStatus: result.room.status,
+      playerCount: result.room.players.length,
+    });
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.joined', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room: result.room } }));
     // Restore in-progress match view after reconnect (answers/votes survive disconnect).

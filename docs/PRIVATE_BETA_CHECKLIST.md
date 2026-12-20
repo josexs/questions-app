@@ -55,10 +55,13 @@ están en código; en producción se fijan explícitamente.
       sobrescribe.
 - [ ] **[R]** `RECONNECT_GRACE_MS` (120 s por defecto),
       `EXPIRY_SWEEP_MS` (30 s) y `WS_MAX_PAYLOAD_BYTES` (16 KB) revisados.
+- [ ] **[R]** `WS_HEARTBEAT_MS` (30 s por defecto; 0 lo desactiva) y
+      `APP_VERSION` (versión/commit desplegado para los logs de diagnóstico)
+      revisados. Ciclo de vida: `docs/SESSION_LIFECYCLE.md`.
 - [ ] **[P]** Arranque comprobado: logs `Server listening` y
       `match decks loaded from published studio cards`.
 - [ ] **[P]** `GET /health` responde
-      `{"status":"ok","service":"party-server","checks":{"db":"ok","mongo":{"version":"<versión>"}}}`.
+      `{"status":"ok","service":"party-server","version":"<app>","checks":{"db":"ok","mongo":{"version":"<mongo>"}}}`.
 - [ ] **[P]** Los logs no muestran tokens, sesiones, contraseñas ni URIs
       (las URIs se redactan como `***@host`).
 
@@ -239,6 +242,7 @@ mongorestore --uri="<uri-de-la-base-aislada>" --gzip \
 - `match.deck_info` es público (conteos del mazo) y `/health` muestra la
   versión de Mongo: huella mínima aceptada.
 - No hay TTL ni limpieza automática de salas/partidas/histórico antiguos.
-- No hay E2E de navegador en CI; el E2E existente es de protocolo WebSocket.
+- El E2E de navegador corre en CI con Chromium; no cubre dispositivo móvil
+  físico ni sala expirada en navegador.
 - Las cookies de admin cross-site pueden ser bloqueadas por el navegador
   (terceros). Validar en el navegador objetivo.

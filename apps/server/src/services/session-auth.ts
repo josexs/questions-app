@@ -39,8 +39,15 @@ export async function authenticateSession(opts: {
   if (!room) throw makeError('ROOM_NOT_FOUND', 'La sala no existe.');
   const session = await store.findSessionByTokenHash(hashSessionToken(token));
   if (!session || session.roomId !== room._id) throw makeError('INVALID_SESSION', 'Sesión inválida.');
-  if (session.revokedAt) throw makeError('INVALID_SESSION', 'Sesión inválida.');
   const now = opts.now ?? new Date().toISOString();
+  if (session.revokedAt) {
+    // Una sesión revocada por el barrido de expiración conserva su deadline:
+    // se informa como expirada, no como inválida genérica.
+    if (session.expiresAt !== null && session.expiresAt <= now) {
+      throw makeError('SESSION_EXPIRED', 'La sesión ha expirado.');
+    }
+    throw makeError('INVALID_SESSION', 'Sesión inválida.');
+  }
   if (session.expiresAt !== null && session.expiresAt <= now) {
     throw makeError('SESSION_EXPIRED', 'La sesión ha expirado.');
   }

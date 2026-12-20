@@ -35,6 +35,8 @@ export async function makeMongoConfig(adminToken = 'test-admin-token'): Promise<
     reconnectGraceMs: 120_000,
     expirySweepMs: 60_000,
     wsMaxPayloadBytes: 16_384,
+    wsHeartbeatMs: 30_000,
+    appVersion: 'test',
     allowedOrigins: ['http://localhost:5173'],
     allowNoOrigin: true,
     adminToken,

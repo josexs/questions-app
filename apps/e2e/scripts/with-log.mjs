@@ -72,8 +72,8 @@ process.on('SIGTERM', () => stop('SIGTERM'));
 
 child.on('exit', (code, signal) => {
   if (buffer) process.stdout.write(`[${name}] ${buffer}\n`);
-  log.end();
-  if (signal === 'SIGTERM') process.exit(143);
-  if (signal === 'SIGINT') process.exit(130);
-  process.exit(code ?? 0);
+  const exitCode =
+    signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : (code ?? 0);
+  // Esperar a que el log termine de escribirse antes de salir.
+  log.end(() => process.exit(exitCode));
 });

@@ -8,15 +8,27 @@ export interface PageDiagnostics {
   errors: string[];
 }
 
-export function collectPageDiagnostics(page: Page): PageDiagnostics {
-  const errors: string[] = [];
+/**
+ * Engancha la página a un colector existente. Permite reutilizar el mismo
+ * colector cuando una página se recarga o se abre una segunda pestaña.
+ */
+export function watchPage(
+  page: Page,
+  diagnostics: PageDiagnostics = { errors: [] },
+): PageDiagnostics {
   page.on('pageerror', (err) => {
-    errors.push(`pageerror: ${err.message}`);
+    diagnostics.errors.push(`pageerror: ${err.message}`);
   });
   page.on('console', (msg) => {
-    if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    if (msg.type() === 'error') {
+      diagnostics.errors.push(`console.error: ${msg.text()}`);
+    }
   });
-  return { errors };
+  return diagnostics;
+}
+
+export function collectPageDiagnostics(page: Page): PageDiagnostics {
+  return watchPage(page);
 }
 
 export function expectNoPageDiagnostics(

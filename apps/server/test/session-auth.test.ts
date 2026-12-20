@@ -68,6 +68,13 @@ test('sesión expirada -> SESSION_EXPIRED (solo si expiresAt ha pasado)', async 
   assert.deepEqual((await authenticateSession(deps({ session: future }).opts)).session._id, 's1');
 });
 
+test('sesión revocada por el barrido de expiración -> SESSION_EXPIRED, no INVALID_SESSION', async () => {
+  const swept = { ...session, revokedAt: NOW, expiresAt: '2025-12-31T23:59:59.000Z' };
+  const { opts, codes } = deps({ session: swept });
+  await assert.rejects(authenticateSession(opts), /SESSION_EXPIRED/);
+  assert.deepEqual(codes, ['SESSION_EXPIRED']);
+});
+
 test('jugador ausente o de otra sala -> INVALID_SESSION', async () => {
   for (const p of [null, { ...player, roomId: 'other' }]) {
     const { opts, codes } = deps({ player: p });

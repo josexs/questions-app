@@ -22,6 +22,10 @@ export interface ServerConfig {
   reconnectGraceMs: number;
   expirySweepMs: number;
   wsMaxPayloadBytes: number;
+  /** Intervalo del heartbeat ping/pong del WebSocket (0 lo desactiva). */
+  wsHeartbeatMs: number;
+  /** Versión/commit desplegado, solo para diagnóstico. */
+  appVersion: string;
   allowedOrigins: string[];
   allowNoOrigin: boolean;
   /** Token del Content Studio (legado, transición). Vacío = deshabilitado para auth por token. */
@@ -65,6 +69,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if (!Number.isInteger(wsMaxPayloadBytes) || wsMaxPayloadBytes < 1_024) {
     throw new Error('Invalid WS_MAX_PAYLOAD_BYTES');
   }
+  const wsHeartbeatMs = Number(env.WS_HEARTBEAT_MS ?? 30_000);
+  if (!Number.isInteger(wsHeartbeatMs) || (wsHeartbeatMs !== 0 && wsHeartbeatMs < 5_000)) {
+    throw new Error('Invalid WS_HEARTBEAT_MS (0 to disable or >= 5000)');
+  }
   const allowedOrigins = (env.ALLOWED_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173')
     .split(',')
     .map((s) => s.trim())
@@ -107,6 +115,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     reconnectGraceMs,
     expirySweepMs,
     wsMaxPayloadBytes,
+    wsHeartbeatMs,
+    appVersion: env.APP_VERSION ?? env.npm_package_version ?? 'dev',
     allowedOrigins,
     allowNoOrigin,
     adminToken,

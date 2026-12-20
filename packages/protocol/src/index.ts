@@ -330,6 +330,14 @@ export const ServerEventSchema = z.discriminatedUnion('type', [
     payload: z.object({ room: RoomStateSchema }),
   }),
   MessageEnvelopeSchema.extend({
+    type: z.literal('room.join_rejected'),
+    payload: z.object({
+      roomCode: z.string(),
+      code: ServerErrorPayloadSchema.shape.code,
+      message: z.string().min(1),
+    }),
+  }),
+  MessageEnvelopeSchema.extend({
     type: z.literal('match.state'),
     payload: z.object({ room: RoomStateSchema, match: PublicMatchProjectionSchema.nullable() }),
   }),

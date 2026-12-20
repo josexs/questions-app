@@ -18,6 +18,7 @@ import type { GameStore, PlayerDoc, RoomDoc, SessionDoc } from '../db/store.js';
 import { isDuplicateKeyError } from '../db/store.js';
 import { KeyedMutex } from './mutex.js';
 import { authenticateSession } from './session-auth.js';
+import type { RoomDiagnostics } from './room-diagnostics.js';
 
 export class RoomServiceError extends Error {
   code: ProtocolErrorCode;
@@ -61,7 +62,11 @@ type AuthResult = { room: RoomDoc; session: SessionDoc; player: PlayerDoc };
 export class RoomService {
   private locks = new KeyedMutex();
 
-  constructor(private store: GameStore, private reconnectGraceMs: number) {}
+  constructor(
+    private store: GameStore,
+    private reconnectGraceMs: number,
+    private diagnostics: RoomDiagnostics | null = null,
+  ) {}
 
   /**
    * Concurrencia: las operaciones que mutan una sala se serializan por
@@ -105,6 +110,13 @@ export class RoomService {
         await this.compensateCreate(roomId, playerId, sessionId);
         throw e;
       }
+      this.diagnostics?.roomCreated({
+        roomCode: code,
+        playerId,
+        sessionId,
+        roomStatus: 'waiting',
+        playerCount: 1,
+      });
       return { session: { sessionToken: token, playerId, roomCode: code }, room: await this.getRoomStateByCode(code), connectionEpoch: 1 };
     }
     await this.compensateCreate(roomId, playerId, sessionId);
@@ -128,39 +140,63 @@ export class RoomService {
       const sessionId = id();
       const token = makeToken();
       const tokenHash = hashToken(token);
+      let seenRoom: RoomDoc | null = null;
+      let seenCount: number | undefined;
 
-      const room = await this.store.findRoomByCode(code);
-      if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
-      if (room.status !== 'waiting') throw joinRejectionForStatus(room.status);
-
-      const count = await this.store.countActivePlayers(room._id);
-      const joinCheck = canJoinRoom({ status: room.status }, count, room.config.maxPlayers);
-      if (!joinCheck.ok) throw new RoomServiceError(joinCheck.reason, joinCheck.reason === 'ROOM_FULL' ? 'La sala está llena.' : 'La sala no está disponible.');
-
-      const dup = await this.store.findActiveAlias(room._id, aliasResult.normalized);
-      if (dup) throw new RoomServiceError('DUPLICATE_ALIAS', 'Ese alias ya está en uso en la sala.');
-
-      if (room.config.mode === 'adult' && opts?.adultAccepted !== true) {
-        throw new RoomServiceError('INVALID_COMMAND', 'Debes aceptar el aviso de contenido +18 para entrar.');
-      }
       try {
-        await this.store.insertPlayer({
-          _id: playerId, roomId: room._id, alias: aliasResult.display, normalizedAlias: aliasResult.normalized,
-          isHost: false, connectionStatus: 'connected', active: true, joinedAt: ts, lastSeenAt: ts,
-          disconnectedAt: null, adultAccepted: room.config.mode === 'adult', connectionEpoch: 1,
+        const room = await this.store.findRoomByCode(code);
+        seenRoom = room;
+        if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe.');
+        this.diagnostics?.joinAttempt({ roomCode: code, roomStatus: room.status });
+        if (room.status !== 'waiting') throw joinRejectionForStatus(room.status);
+
+        const count = await this.store.countActivePlayers(room._id);
+        seenCount = count;
+        const joinCheck = canJoinRoom({ status: room.status }, count, room.config.maxPlayers);
+        if (!joinCheck.ok) throw new RoomServiceError(joinCheck.reason, joinCheck.reason === 'ROOM_FULL' ? 'La sala está llena.' : 'La sala no está disponible.');
+
+        const dup = await this.store.findActiveAlias(room._id, aliasResult.normalized);
+        if (dup) throw new RoomServiceError('DUPLICATE_ALIAS', 'Ese alias ya está en uso en la sala.');
+
+        if (room.config.mode === 'adult' && opts?.adultAccepted !== true) {
+          throw new RoomServiceError('INVALID_COMMAND', 'Debes aceptar el aviso de contenido +18 para entrar.');
+        }
+        try {
+          await this.store.insertPlayer({
+            _id: playerId, roomId: room._id, alias: aliasResult.display, normalizedAlias: aliasResult.normalized,
+            isHost: false, connectionStatus: 'connected', active: true, joinedAt: ts, lastSeenAt: ts,
+            disconnectedAt: null, adultAccepted: room.config.mode === 'adult', connectionEpoch: 1,
+          });
+          await this.store.insertSession({
+            _id: sessionId, roomId: room._id, playerId, tokenHash, createdAt: ts, expiresAt: null, revokedAt: null,
+          });
+          await this.store.updateRoom(room._id, { updatedAt: ts, lastActivityAt: ts });
+        } catch (e) {
+          if (isDuplicateKeyError(e)) throw new RoomServiceError('DUPLICATE_ALIAS', 'Ese alias ya está en uso en la sala.');
+          throw e;
+        }
+
+        const state = await this.getRoomStateByCode(code);
+        const player = state.players.find((p) => p.id === playerId)!;
+        this.diagnostics?.joinAccepted({
+          roomCode: code,
+          playerId,
+          sessionId,
+          roomStatus: room.status,
+          playerCount: state.players.length,
         });
-        await this.store.insertSession({
-          _id: sessionId, roomId: room._id, playerId, tokenHash, createdAt: ts, expiresAt: null, revokedAt: null,
-        });
-        await this.store.updateRoom(room._id, { updatedAt: ts, lastActivityAt: ts });
+        return { session: { sessionToken: token, playerId, roomCode: code }, room: state, player, connectionEpoch: 1 };
       } catch (e) {
-        if (isDuplicateKeyError(e)) throw new RoomServiceError('DUPLICATE_ALIAS', 'Ese alias ya está en uso en la sala.');
+        if (e instanceof RoomServiceError) {
+          this.diagnostics?.joinRejected({
+            roomCode: code,
+            code: e.code,
+            roomStatus: seenRoom?.status,
+            playerCount: seenCount,
+          });
+        }
         throw e;
       }
-
-      const state = await this.getRoomStateByCode(code);
-      const player = state.players.find((p) => p.id === playerId)!;
-      return { session: { sessionToken: token, playerId, roomCode: code }, room: state, player, connectionEpoch: 1 };
     });
   }
 
@@ -171,8 +207,15 @@ export class RoomService {
       const auth = await this.authenticate(code, token);
       await this.store.updateSession(auth.session._id, { revokedAt: ts });
       await this.store.markPlayerLeft(auth.player._id, ts);
+      this.diagnostics?.sessionInvalidated({
+        roomCode: code,
+        playerId: auth.player._id,
+        sessionId: auth.session._id,
+        code: 'LEFT',
+        roomStatus: auth.room.status,
+      });
       await this.transferHostIfNeeded(auth.room._id, auth.player._id, ts);
-      await this.maybeExpireEmptyRoom(auth.room._id, ts);
+      await this.maybeExpireEmptyRoom(auth.room._id, ts, code);
       await this.touchRoom(auth.room._id, ts);
       return { room: await this.getRoomStateByCode(code), playerId: auth.player._id };
     });
@@ -207,6 +250,12 @@ export class RoomService {
       const connectionEpoch = await this.store.claimPlayerConnection(auth.player._id, ts);
       await this.store.updateSession(auth.session._id, { expiresAt: null });
       await this.touchRoom(auth.room._id, ts);
+      this.diagnostics?.sessionRestored({
+        roomCode: code,
+        playerId: auth.player._id,
+        sessionId: auth.session._id,
+        roomStatus: auth.room.status,
+      });
       return { session: { sessionToken: token, playerId: auth.player._id, roomCode: code }, room: await this.getRoomStateByCode(code), playerId: auth.player._id, connectionEpoch };
     });
   }
@@ -259,8 +308,15 @@ export class RoomService {
       if (!room || normalizeRoomCode(room.code) !== code) return null;
       await this.store.updateSession(fresh._id, { revokedAt: ts });
       await this.store.markPlayerLeft(fresh.playerId, ts);
+      this.diagnostics?.sessionInvalidated({
+        roomCode: code,
+        playerId: fresh.playerId,
+        sessionId: fresh._id,
+        code: 'EXPIRED',
+        roomStatus: room.status,
+      });
       await this.transferHostIfNeeded(fresh.roomId, fresh.playerId, ts);
-      await this.maybeExpireEmptyRoom(fresh.roomId, ts);
+      await this.maybeExpireEmptyRoom(fresh.roomId, ts, code);
       await this.touchRoom(fresh.roomId, ts);
       return { room: await this.getRoomStateByCode(code), playerId: fresh.playerId };
     });
@@ -306,8 +362,14 @@ export class RoomService {
         }
         await this.store.updateSession(fresh._id, { revokedAt: now });
         await this.store.markPlayerLeft(row.session.playerId, now);
+        this.diagnostics?.sessionInvalidated({
+          roomCode: row.roomCode,
+          playerId: row.session.playerId,
+          sessionId: row.session._id,
+          code: 'EXPIRED',
+        });
         await this.transferHostIfNeeded(row.session.roomId, row.session.playerId, now);
-        await this.maybeExpireEmptyRoom(row.session.roomId, now);
+        await this.maybeExpireEmptyRoom(row.session.roomId, now, row.roomCode);
         await this.touchRoom(row.session.roomId, now);
         return { roomCode: row.roomCode, room: await this.getRoomStateByCode(row.roomCode), playerId: row.session.playerId };
       });
@@ -381,10 +443,11 @@ export class RoomService {
     }
   }
 
-  private async maybeExpireEmptyRoom(roomId: string, ts: string): Promise<void> {
+  private async maybeExpireEmptyRoom(roomId: string, ts: string, roomCode?: string): Promise<void> {
     const row = await this.store.countActivePlayers(roomId);
     if (row === 0) {
       await this.store.updateRoom(roomId, { status: 'expired', updatedAt: ts, lastActivityAt: ts });
+      this.diagnostics?.roomExpired({ roomCode, roomStatus: 'expired' });
     }
   }
 

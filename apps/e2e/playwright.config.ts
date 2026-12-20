@@ -30,7 +30,7 @@ export default defineConfig({
   use: {
     baseURL: FRONTEND_URL,
     headless: true,
-    trace: 'on-first-retry',
+    trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
     ...devices['Desktop Chrome'],
@@ -39,16 +39,20 @@ export default defineConfig({
     {
       name: 'backend-qa',
       command:
-        'node apps/e2e/scripts/with-log.mjs backend -- npm run qa:server -w @party/server',
+        'node apps/e2e/scripts/with-log.mjs backend -- node apps/server/scripts/qa/isolated-server.mjs',
       cwd: repoRoot,
       url: `${BACKEND_URL}/health`,
       timeout: 120_000,
       reuseExistingServer: false,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 15_000 },
       stdout: 'pipe',
       stderr: 'pipe',
       env: envWith({
         QA_PORT: '3200',
         ALLOWED_ORIGINS: FRONTEND_ORIGINS,
+        // Valores explícitos: no depender del .env local del desarrollador.
+        RECONNECT_GRACE_MS: '120000',
+        EXPIRY_SWEEP_MS: '30000',
       }),
     },
     {
@@ -59,6 +63,7 @@ export default defineConfig({
       url: FRONTEND_URL,
       timeout: 60_000,
       reuseExistingServer: false,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5_000 },
       stdout: 'pipe',
       stderr: 'pipe',
       env: envWith({
