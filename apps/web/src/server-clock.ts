@@ -98,3 +98,110 @@ export function remainingMs(
   if (deadlineMs === null) return null;
   return Math.max(0, deadlineMs - serverNow);
 }
+
+export interface ClockPingMessage {
+  v: '1.0';
+  type: 'client.ping';
+  requestId: string;
+  payload: { ts: number };
+}
+
+export interface ClockSyncDeps {
+  /** Envía el ping; false si el transporte no está disponible. */
+  send: (message: ClockPingMessage) => boolean;
+  /** Reloj de pared local (epoch ms). */
+  now: () => number;
+  /** Reloj monotónico local (ms). */
+  mono: () => number;
+  requestId: () => string;
+}
+
+export interface ClockMessage {
+  type: string;
+  requestId?: unknown;
+  payload?: unknown;
+}
+
+function serverTimeOf(payload: unknown): number {
+  const raw = (payload as { serverTime?: unknown } | null)?.serverTime;
+  return typeof raw === 'string' ? Date.parse(raw) : NaN;
+}
+
+/**
+ * Estado de sincronización: muestras, pings pendientes y fallback del welcome.
+ * Sin temporizadores propios; el llamador decide cuándo hacer ping.
+ */
+export class ClockSync {
+  private samples: ClockSample[] = [];
+  private welcomeOffset: number | null = null;
+  private pending = new Map<string, { sentAt: number; sentMono: number }>();
+
+  constructor(private deps: ClockSyncDeps) {}
+
+  /** Envía un ping y registra su instante local y monotónico. */
+  ping(): void {
+    const requestId = this.deps.requestId();
+    const sentAt = this.deps.now();
+    const sentMono = this.deps.mono();
+    this.pending.set(requestId, { sentAt, sentMono });
+    const sent = this.deps.send({
+      v: '1.0',
+      type: 'client.ping',
+      requestId,
+      payload: { ts: sentAt },
+    });
+    if (!sent) this.pending.delete(requestId);
+    if (this.pending.size > 20) {
+      const oldest = this.pending.keys().next().value;
+      if (oldest) this.pending.delete(oldest);
+    }
+  }
+
+  /** Procesa welcome/pong; true si el mensaje era del reloj. */
+  handleMessage(message: ClockMessage): boolean {
+    if (message.type === 'server.welcome') {
+      const serverTime = serverTimeOf(message.payload);
+      if (Number.isFinite(serverTime)) {
+        // Conexión nueva: las muestras anteriores pueden ser de otro reloj.
+        this.welcomeOffset = serverTime - this.deps.now();
+        this.samples = [];
+        this.pending.clear();
+      }
+      return true;
+    }
+    if (message.type === 'server.pong') {
+      const requestId =
+        typeof message.requestId === 'string' ? message.requestId : null;
+      const pending = requestId ? this.pending.get(requestId) : null;
+      if (!requestId || !pending) return true;
+      this.pending.delete(requestId);
+      const serverTime = serverTimeOf(message.payload);
+      if (!Number.isFinite(serverTime)) return true;
+      this.samples = addClockSample(
+        this.samples,
+        makeClockSample({
+          sentAt: pending.sentAt,
+          sentMono: pending.sentMono,
+          receivedAt: this.deps.now(),
+          receivedMono: this.deps.mono(),
+          serverTime,
+        }),
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /** Desfase vigente: mejor muestra, fallback del welcome o reloj local. */
+  get offsetMs(): number {
+    return selectBestSample(this.samples)?.offsetMs ?? this.welcomeOffset ?? 0;
+  }
+
+  serverNow(localNowMs: number): number {
+    return serverNowMs(localNowMs, this.offsetMs);
+  }
+
+  remaining(deadlineMs: number | null, localNowMs: number): number | null {
+    return remainingMs(deadlineMs, this.serverNow(localNowMs));
+  }
+}
