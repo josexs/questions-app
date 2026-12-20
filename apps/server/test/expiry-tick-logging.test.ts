@@ -97,6 +97,28 @@ test('errorCode no permitido se omite', async () => {
   assert.equal(events[0]?.errorCode, undefined);
 });
 
+test('errorName arbitrario no aparece en el evento', async () => {
+  const events: Array<Record<string, unknown>> = [];
+  const diagnostics = {
+    expiryTickFailed: (fields: Record<string, unknown>) => events.push(fields),
+  } as unknown as RoomDiagnostics;
+  const hub = new RoomHub({} as never, 1000, diagnostics);
+  hub.setMatchService({
+    tick: async () => {
+      throw Object.assign(new Error('x'), {
+        name: 'MongoServerError: mongodb://user:secret@host',
+        code: 'ECONNRESET',
+      });
+    },
+  } as unknown as MatchService);
+  hub.broadcastRoomEvent = () => {};
+  hub.broadcastMatch = async () => {};
+  await hub.handleExpiredSession(item, 'expiry_sweep');
+  assert.equal(events[0]?.errorName, 'Unknown');
+  assert.equal(events[0]?.errorCode, 'ECONNRESET');
+  assert.ok(!JSON.stringify(events).includes('secret'));
+});
+
 test('barrido repetido: una sesión expirada genera un solo evento', async () => {
   let pending: Array<{
     roomCode: string;

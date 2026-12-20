@@ -5,7 +5,7 @@ import { RoomServiceError } from '../services/room-service.js';
 import { MatchService, MatchServiceError } from '../services/match-service.js';
 import type { RatingsService } from '../services/ratings-service.js';
 import { RatingsServiceError } from '../services/ratings-service.js';
-import { safeErrorCode, type RoomDiagnostics } from '../services/room-diagnostics.js';
+import { safeErrorCode, safeErrorName, type RoomDiagnostics } from '../services/room-diagnostics.js';
 
 export type ExpirySource = 'expiry_timer' | 'expiry_sweep';
 
@@ -162,7 +162,7 @@ export class RoomHub {
           roomStatus: item.room.status,
           playerCount: item.room.players.length,
           source,
-          errorName: err instanceof Error ? err.name : 'Unknown',
+          errorName: safeErrorName((err as { name?: unknown } | null)?.name),
           errorCode: safeErrorCode((err as { code?: unknown } | null)?.code),
         });
       } catch {

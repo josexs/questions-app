@@ -4,6 +4,7 @@ import {
   hashId,
   RoomDiagnostics,
   safeErrorCode,
+  safeErrorName,
 } from '../src/services/room-diagnostics.ts';
 
 test('diagnóstico: anonimiza ids y no registra alias ni tokens', () => {
@@ -110,4 +111,22 @@ test('diagnóstico: sin logger.error el evento cae a info', () => {
   diagnostics.expiryTickFailed({ roomCode: 'ABC123', source: 'expiry_sweep' });
   assert.equal(infos[0]?.msg, 'expiry_tick_failed');
   assert.equal(infos[0]?.obj.source, 'expiry_sweep');
+});
+
+test('diagnóstico: errorName solo acepta nombres permitidos', () => {
+  assert.equal(safeErrorName('Error'), 'Error');
+  assert.equal(safeErrorName('MongoServerError'), 'MongoServerError');
+  assert.equal(
+    safeErrorName('MongoNetworkTimeoutError'),
+    'MongoNetworkTimeoutError',
+  );
+  // Texto arbitrario, URIs, tokens o nombres desconocidos nunca pasan.
+  assert.equal(
+    safeErrorName('MongoServerError: mongodb://user:secret@host'),
+    'Unknown',
+  );
+  assert.equal(safeErrorName('TypeError con token abc'), 'Unknown');
+  assert.equal(safeErrorName(''), 'Unknown');
+  assert.equal(safeErrorName(123), 'Unknown');
+  assert.equal(safeErrorName(undefined), 'Unknown');
 });

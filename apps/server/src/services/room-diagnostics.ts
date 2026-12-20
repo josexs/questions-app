@@ -45,6 +45,21 @@ export function safeErrorCode(value: unknown): string | undefined {
     : undefined;
 }
 
+/** Nombres de error operativos permitidos. Cualquier otro texto -> Unknown. */
+export const ALLOWED_ERROR_NAMES: ReadonlySet<string> = new Set([
+  'Error',
+  'MongoServerError',
+  'MongoNetworkError',
+  'MongoNetworkTimeoutError',
+  'MongoServerSelectionError',
+]);
+
+export function safeErrorName(value: unknown): string {
+  return typeof value === 'string' && ALLOWED_ERROR_NAMES.has(value)
+    ? value
+    : 'Unknown';
+}
+
 /** Identificador estable y no reversible para logs. */
 export function hashId(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
