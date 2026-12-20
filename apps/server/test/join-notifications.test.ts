@@ -2,7 +2,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildApp } from '../src/app.ts';
 import { RoomService } from '../src/services/room-service.ts';
-import { RoomDiagnostics } from '../src/services/room-diagnostics.ts';
+import { hashId, RoomDiagnostics } from '../src/services/room-diagnostics.ts';
 import { makeMongoConfig, closeTestMongo } from './mongo-test.ts';
 
 after(async () => {
@@ -132,7 +132,7 @@ test('diagnóstico: room_created, join_accepted y join_rejected se emiten', asyn
   assert.ok(names.includes('join_accepted'));
   const rejected = events.find((e) => e.msg === 'join_rejected');
   assert.equal(rejected?.obj.code, 'ROOM_FULL');
-  assert.equal(rejected?.obj.roomCode, created.session.roomCode);
+  assert.equal(rejected?.obj.room, hashId(created.session.roomCode));
   assert.equal(rejected?.obj.appVersion, 'test-version');
   assert.ok(
     !JSON.stringify(events).includes('Tres'),

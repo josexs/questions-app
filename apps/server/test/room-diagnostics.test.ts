@@ -21,7 +21,7 @@ test('diagnóstico: anonimiza ids y no registra alias ni tokens', () => {
   const entry = entries[0];
   assert.ok(entry);
   assert.equal(entry.msg, 'join_rejected');
-  assert.equal(entry.obj.roomCode, 'ABC123');
+  assert.equal(entry.obj.room, hashId('ABC123'));
   assert.equal(entry.obj.playerId, hashId('raw-player'));
   assert.equal(entry.obj.sessionId, hashId('raw-session'));
   assert.equal(entry.obj.code, 'ROOM_FULL');
@@ -30,6 +30,7 @@ test('diagnóstico: anonimiza ids y no registra alias ni tokens', () => {
   assert.equal(entry.obj.appVersion, '1.2.3');
 
   const serialized = JSON.stringify(entry);
+  assert.ok(!serialized.includes('ABC123'));
   assert.ok(!serialized.includes('raw-player'));
   assert.ok(!serialized.includes('raw-session'));
   assert.ok(!('alias' in entry.obj));

@@ -84,3 +84,57 @@ test('E2E-R3 · cerrar y reabrir la pestaña del invitado reutiliza la misma ses
   await expectPlayerCount(ana.page, 2);
   await expectPlayerCount(beto.page, 2);
 });
+
+test('E2E-R4 · fallo de conexión inicial: Reintentar ofrece la sesión, no la restaura', async ({
+  newPlayer,
+}) => {
+  test.slow();
+  const ana = await newPlayer('Ana');
+  const code = await createRoom(ana.page, 'Ana');
+
+  const frames: string[] = [];
+  let blockBackend = true;
+  await ana.page.routeWebSocket(/\/ws$/, async (ws) => {
+    if (blockBackend) {
+      await ws.close();
+      return;
+    }
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      const text =
+        typeof message === 'string' ? message : message.toString('utf8');
+      frames.push(text);
+      server.send(message);
+    });
+  });
+
+  // Siguiente arranque sin backend: el boot agota su presupuesto y falla.
+  await ana.page.reload();
+  await expect(
+    ana.page.getByRole('button', { name: 'Crear partida' }).first(),
+  ).toBeVisible();
+  await expect(ana.page.getByText(/Despertando el servidor/)).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(
+    ana.page.getByRole('button', { name: 'Reintentar' }),
+  ).toBeVisible({ timeout: 120_000 });
+
+  // Recuperar transporte: debe ofrecer la sesión, sin enviar room.reconnect.
+  blockBackend = false;
+  await ana.page.getByRole('button', { name: 'Reintentar' }).click();
+  await expect(
+    ana.page.getByText(`Sesión guardada: sala ${code}`),
+  ).toBeVisible();
+  expect(frames.some((f) => f.includes('"room.reconnect"'))).toBe(false);
+
+  // Solo «Reanudar» autoriza el primer intento de restauración.
+  await ana.page.getByRole('button', { name: 'Reanudar' }).click();
+  await expect(
+    ana.page.getByRole('heading', { name: 'La mesa.' }),
+  ).toBeVisible();
+  await expectPlayerCount(ana.page, 1);
+  await expect
+    .poll(() => frames.some((f) => f.includes('"room.reconnect"')))
+    .toBe(true);
+});

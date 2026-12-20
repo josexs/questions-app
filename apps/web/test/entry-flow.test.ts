@@ -29,6 +29,7 @@ import {
   markRestoreSent,
   noticeAfterEnteringAdmin,
   restoreDeadlineMs,
+  retryRestoreAction,
   parseInviteCodeHash,
   rotateSessionGeneration,
   shouldAutoRestartRestore,
@@ -53,6 +54,16 @@ test('sesión válida: ningún código de sala llena/alias/duplicado se trata co
   for (const code of ['ROOM_FULL', 'ROOM_NOT_AVAILABLE', 'INVALID_ALIAS', 'DUPLICATE_ALIAS', 'INVALID_COMMAND']) {
     assert.equal(isStaleRestoreCode(code), false, code);
   }
+});
+
+test('reintento de transporte: solo restaura si ya hubo consentimiento', () => {
+  const base = { connected: true, detached: false, authorized: false, pendingEntry: false, hasSavedSession: true };
+  assert.equal(retryRestoreAction(base), 'offer');
+  assert.equal(retryRestoreAction({ ...base, authorized: true }), 'restore');
+  assert.equal(retryRestoreAction({ ...base, detached: true }), 'none');
+  assert.equal(retryRestoreAction({ ...base, pendingEntry: true }), 'none');
+  assert.equal(retryRestoreAction({ ...base, connected: false }), 'none');
+  assert.equal(retryRestoreAction({ ...base, hasSavedSession: false }), 'none');
 });
 
 test('aviso de restauración: distingue sala inexistente, sesión expirada e inválida', () => {

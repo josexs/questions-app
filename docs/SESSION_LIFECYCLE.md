@@ -87,7 +87,7 @@ Eventos estructurados (logs del servidor, `event` en cada entrada):
 `duplicate_session_detected`, `player_disconnected`, `player_reconnected`,
 `host_disconnected`.
 
-Campos: `appVersion`, `roomCode`, ids anonimizados (SHA-256 corto),
+Campos: `appVersion`, `room` (código de sala hasheado), ids anonimizados (SHA-256 corto),
 `code`, `roomStatus`, `phase`, `playerCount`. Nunca alias, respuestas, tokens,
 cookies ni credenciales.
 

@@ -37,6 +37,28 @@ export function staleRestoreNotice(code: unknown): string {
   }
 }
 
+export type RetryRestoreAction = 'none' | 'offer' | 'restore';
+
+/**
+ * Decisión al recuperar transporte y pulsar «Reintentar»:
+ * - `restore` solo si el usuario ya autorizó una restauración antes;
+ * - `offer` si nunca la autorizó (no se envía `room.reconnect` sin consentimiento);
+ * - `none` si no hay sesión guardada, está desvinculada, hay una entrada en
+ *   curso o el transporte sigue caído.
+ */
+export function retryRestoreAction(opts: {
+  connected: boolean;
+  detached: boolean;
+  authorized: boolean;
+  pendingEntry: boolean;
+  hasSavedSession: boolean;
+}): RetryRestoreAction {
+  if (!opts.connected || opts.detached || opts.pendingEntry || !opts.hasSavedSession) {
+    return 'none';
+  }
+  return opts.authorized ? 'restore' : 'offer';
+}
+
 /**
  * Marca por pestaña (sessionStorage) para no volver a ofrecer/restaurar la
  * sesión guardada tras elegir «entrar como otro». No borra la sesión de otras

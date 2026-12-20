@@ -37,6 +37,7 @@ import {
   noticeAfterEnteringAdmin,
   parseInviteCodeHash,
   restoreDeadlineMs,
+  retryRestoreAction,
   ROOM_EXPIRED_NOTICE,
   rotateSessionGeneration,
   setRestoreDetached,
@@ -333,7 +334,7 @@ function dropPendingCreate() {
   clearCreateTimer();
 }
 
-function saveSession() { if (me.value) { localStorage.setItem('party.session', JSON.stringify(me.value)); setRestoreDetached(sessionStorage, false); } }
+function saveSession() { if (me.value) { localStorage.setItem('party.session', JSON.stringify(me.value)); setRestoreDetached(sessionStorage, false); restoreAttempted = false; } }
 function loadSession() {
   try { const raw = localStorage.getItem('party.session'); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
@@ -891,9 +892,20 @@ function retryConnection() {
   if (bootPhase.value === 'connecting' || bootPhase.value === 'waking') return;
   error.value = null;
   void ensureSocket().then(() => {
-    // Reintento manual: si hay una restauración en curso se relanza; si solo
-    // hay una sesión guardada pendiente de decisión, se respeta la oferta.
-    if (socket.connected && !restoreOffer.value) startRestoreFromSaved();
+    let hasSavedSession = false;
+    try {
+      const saved = loadSession();
+      hasSavedSession = !!(saved?.roomCode && saved?.sessionToken);
+    } catch { /* almacenamiento no disponible */ }
+    const action = retryRestoreAction({
+      connected: socket.connected,
+      detached: isRestoreDetached(sessionStorage),
+      authorized: restoreAttempted,
+      pendingEntry: pendingJoinRequestId.value !== null || pendingCreateRequestId.value !== null,
+      hasSavedSession,
+    });
+    if (action === 'restore') startRestoreFromSaved();
+    else if (action === 'offer') offerRestoreFromSaved();
   });
 }
 
@@ -904,6 +916,8 @@ function retryConnection() {
 function offerRestoreFromSaved(): boolean {
   if (view.value === 'admin') return false;
   if (me.value || restoringSession.value) return false;
+  if (pendingJoinRequestId.value || pendingCreateRequestId.value) return false;
+  if (tabState.value.role !== 'owner') return false;
   if (isRestoreDetached(sessionStorage)) return false;
   const saved = loadSession();
   if (!saved?.roomCode || !saved?.sessionToken) return false;

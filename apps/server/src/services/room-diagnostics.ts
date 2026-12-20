@@ -37,7 +37,8 @@ export class RoomDiagnostics {
       event,
       appVersion: this.appVersion,
     };
-    if (fields.roomCode) entry.roomCode = fields.roomCode;
+    // El código de sala es un código de invitación: se registra hasheado.
+    if (fields.roomCode) entry.room = hashId(fields.roomCode);
     if (fields.playerId) entry.playerId = hashId(fields.playerId);
     if (fields.sessionId) entry.sessionId = hashId(fields.sessionId);
     if (fields.code) entry.code = fields.code;
