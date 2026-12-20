@@ -32,3 +32,32 @@ export function votesLabel(count: number): string {
 export function voteCountsVisible(phase: string | null | undefined): boolean {
   return phase !== 'voting';
 }
+
+export interface RoomMemberLike {
+  id: string;
+}
+
+/**
+ * Elegibles de la ronda que siguen en la sala. `room.players` excluye a los
+ * jugadores `left` e incluye a los desconectados dentro de la gracia, igual
+ * que el criterio `active` del servidor.
+ */
+export function activeEligibleIds(
+  eligiblePlayerIds: readonly string[],
+  roomPlayers: readonly RoomMemberLike[],
+): string[] {
+  const present = new Set(roomPlayers.map((player) => player.id));
+  return eligiblePlayerIds.filter((id) => present.has(id));
+}
+
+/** Progreso de votación contando solo votos de jugadores activos. */
+export function activeVoteProgress(
+  votedPlayerIds: readonly string[],
+  activeIds: readonly string[],
+): { voted: number; total: number } {
+  const active = new Set(activeIds);
+  return {
+    voted: votedPlayerIds.filter((id) => active.has(id)).length,
+    total: activeIds.length,
+  };
+}

@@ -85,11 +85,12 @@ Eventos estructurados (logs del servidor, `event` en cada entrada):
 `room_created`, `room_expired`, `room_closed`, `join_attempt`,
 `join_accepted`, `join_rejected`, `session_restored`, `session_invalidated`,
 `duplicate_session_detected`, `player_disconnected`, `player_reconnected`,
-`host_disconnected`.
+`host_disconnected`, `expiry_tick_failed` (nivel error).
 
 Campos: `appVersion`, `room` (código de sala hasheado), ids anonimizados (SHA-256 corto),
-`code`, `roomStatus`, `phase`, `playerCount`. Nunca alias, respuestas, tokens,
-cookies ni credenciales.
+`code`, `roomStatus`, `phase`, `playerCount`. En `expiry_tick_failed` además
+`source` (`expiry_timer`/`expiry_sweep`), `errorName` y `errorCode` solo si está
+en la lista permitida. Nunca alias, respuestas, tokens, cookies ni credenciales.
 
 `GET /health` incluye `version` (versión de aplicación) además del estado de
 MongoDB.
