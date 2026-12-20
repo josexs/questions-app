@@ -4,6 +4,7 @@ import {
   championRows,
   championTitle,
   featuredRounds,
+  rankByScore,
   roundHasTie,
   standingRows,
   type MatchSummaryLike,
@@ -24,6 +25,31 @@ const summary: MatchSummaryLike = {
     { playerId: 'p3', alias: 'Carla', score: 3, position: 3 },
   ],
 };
+
+test('rankByScore: posición por competición y empate marcado', () => {
+  const rank = (scores: number[]) => rankByScore(scores.map((score, i) => ({ id: `p${i}`, score })));
+  assert.deepEqual(rank([5, 5, 3]).map((r) => r.position), [1, 1, 3]);
+  assert.deepEqual(rank([5, 5, 3]).map((r) => r.tied), [true, true, false]);
+  assert.deepEqual(rank([5, 3, 3]).map((r) => r.position), [1, 2, 2]);
+  assert.deepEqual(rank([5, 3, 3]).map((r) => r.tied), [false, true, true]);
+  assert.deepEqual(rank([5, 4, 3]).map((r) => r.position), [1, 2, 3]);
+  assert.deepEqual(rank([5, 4, 3]).map((r) => r.tied), [false, false, false]);
+  assert.deepEqual(rank([0, 0]).map((r) => r.position), [1, 1]);
+  assert.deepEqual(rankByScore([]), []);
+});
+
+test('rankByScore: conserva el orden de entrada', () => {
+  const rows = rankByScore([
+    { id: 'a', score: 3 },
+    { id: 'b', score: 5 },
+    { id: 'c', score: 5 },
+  ]);
+  assert.deepEqual(rows.map((r) => [r.id, r.position, r.tied]), [
+    ['a', 3, false],
+    ['b', 1, true],
+    ['c', 1, true],
+  ]);
+});
 
 test('clasificación: posiciones compartidas y empate marcado', () => {
   const rows = standingRows(summary, 'p2');

@@ -20,6 +20,9 @@ const CONFIG: MatchConfig = {
   resultsSeconds: 3,
 };
 
+// Más margen para inspeccionar la clasificación intermedia antes del final.
+const TIE_CONFIG: MatchConfig = { ...CONFIG, resultsSeconds: 8 };
+
 const ANSWERS = {
   Ana: 'Una tortilla con cebolla',
   Beto: 'El mando desaparecido',
@@ -32,7 +35,7 @@ test('E2E-02A · con exactamente 2 votantes elegibles se permite el autovoto y h
   const ana = await newPlayer('Ana');
   const beto = await newPlayer('Beto');
 
-  await createAndStartMatch([ana, beto], CONFIG);
+  await createAndStartMatch([ana, beto], TIE_CONFIG);
   await submitFreeText(ana.page, ANSWERS.Ana);
   await submitFreeText(beto.page, ANSWERS.Beto);
   await waitForVoting(ana.page);
@@ -43,6 +46,17 @@ test('E2E-02A · con exactamente 2 votantes elegibles se permite el autovoto y h
   await voteFor(beto.page, ANSWERS.Beto);
 
   await expectRoundResults(ana.page, ['Ana', 'Beto']);
+
+  // La clasificación intermedia también comparte posición en el empate.
+  const rows = ana.page.locator('.results-bottom .leaderboard .score-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).locator('.rank')).toHaveText('#1');
+  await expect(rows.nth(1).locator('.rank')).toHaveText('#1');
+  await expect(
+    ana.page.locator('.results-bottom .leaderboard .tie-badge'),
+  ).toHaveCount(2);
+  await expect(ana.page.getByText('#2', { exact: true })).toHaveCount(0);
+
   await waitForFinal(ana.page);
   await expectFinalTie(ana.page, ['Ana', 'Beto'], 3);
 });

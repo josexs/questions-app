@@ -56,7 +56,7 @@ import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { canConfirmVote, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
-import { championTitle, championRows, featuredRounds, roundHasTie, standingRows } from './results';
+import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
 import {
   REPLACED_CLOSE_CODE,
@@ -528,9 +528,10 @@ const aliasById = computed(() => {
 });
 const leaderboard = computed(() => {
   const scores = match.value?.scoresByPlayerId ?? {};
-  return Object.entries(scores)
+  const rows = Object.entries(scores)
     .map(([playerId, score]) => ({ playerId, alias: aliasById.value.get(playerId) ?? '?', score, you: playerId === me.value?.playerId }))
     .sort((a, b) => b.score - a.score || a.alias.localeCompare(b.alias));
+  return rankByScore(rows);
 });
 const matchWinners = computed(() => {
   if (!leaderboard.value.length) return [];
@@ -1839,10 +1840,10 @@ function queryMyRating() {
           <div class="panel leaderboard">
             <div class="panel-head"><h2>Clasificación</h2><span class="muted-note">Ronda {{ match.currentRoundIndex + 1 }} de {{ match.config.rounds }}</span></div>
             <div class="score-list">
-              <div v-for="(p, i) in leaderboard" :key="p.playerId" class="score-row" :class="{ top: i === 0, you: p.you }">
-                <span class="rank">#{{ i + 1 }}</span>
+              <div v-for="p in leaderboard" :key="p.playerId" class="score-row" :class="{ top: p.position === 1, you: p.you }">
+                <span class="rank">#{{ p.position }}</span>
                 <div class="score-name-wrap">
-                  <strong class="score-name">{{ p.alias }}</strong>
+                  <strong class="score-name">{{ p.alias }} <span v-if="p.tied" class="tie-badge">empate</span></strong>
                   <div class="score-bar-wrap"><div class="score-bar" :style="{ width: Math.max(8, p.score * 10) + '%' }"></div></div>
                 </div>
                 <span class="score-pts">{{ p.score }}</span>
