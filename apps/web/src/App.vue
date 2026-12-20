@@ -50,6 +50,7 @@ import {
   type PendingRestore,
 } from './entry-flow';
 import { formatCountdown } from './countdown';
+import { addClockSample, makeClockSample, remainingMs, selectBestSample, serverNowMs, type ClockSample } from './server-clock';
 import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
 import { navigationKey } from './navigation';
@@ -171,6 +172,14 @@ const createAdultConfirmed = ref(false);
 const createMode = ref<'familiar' | 'adult' | 'chaos'>('familiar');
 const deckInfo = ref<Array<{ mode: string; questions: number; answers: number }>>([]);
 const now = ref(Date.now());
+// Reloj del servidor: una sola fuente temporal para las cuentas atrás. Antes de
+// la primera muestra se usa el serverTime del welcome; sin ninguno, el reloj local.
+const clockSamples = ref<ClockSample[]>([]);
+const welcomeOffsetMs = ref<number | null>(null);
+const pendingClockPings = new Map<string, { sentAt: number; sentMono: number }>();
+let clockPingTimer: number | null = null;
+const serverOffsetMs = computed(() => selectBestSample(clockSamples.value)?.offsetMs ?? welcomeOffsetMs.value ?? 0);
+const serverNow = computed(() => serverNowMs(now.value, serverOffsetMs.value));
 
 const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
 const socket = new RoomSocket();
@@ -351,6 +360,23 @@ function clearSession() {
   me.value = null;
 }
 function reqId() { return crypto.randomUUID(); }
+/**
+ * Envía un ping de aplicación y guarda el instante local y monotónico para
+ * estimar el desfase cuando llegue el pong correlacionado por requestId.
+ */
+function sendClockPing() {
+  if (!socket.connected) return;
+  const requestId = reqId();
+  const sentAt = Date.now();
+  const sentMono = performance.now();
+  pendingClockPings.set(requestId, { sentAt, sentMono });
+  const sent = socket.send({ v: '1.0', type: 'client.ping', requestId, payload: { ts: sentAt } });
+  if (!sent) pendingClockPings.delete(requestId);
+  if (pendingClockPings.size > 20) {
+    const oldest = pendingClockPings.keys().next().value;
+    if (oldest) pendingClockPings.delete(oldest);
+  }
+}
 /** Envía un comando con credenciales registrando su requestId bajo la sesión vigente. */
 function sendSessionRequest<T extends { requestId: string }>(message: T): boolean {
   trackSessionRequest(sessionRequestLog, message.requestId);
@@ -568,11 +594,11 @@ const canSubmit = computed(() => {
 });
 const responseRemainingMs = computed(() => {
   if (!round.value || phase.value !== 'collecting_responses') return null;
-  return Math.max(0, round.value.responseDeadlineAtMs - now.value);
+  return remainingMs(round.value.responseDeadlineAtMs, serverNow.value);
 });
 const voteRemainingMs = computed(() => {
-  if (!round.value || phase.value !== 'voting' || round.value.voteDeadlineAtMs === null) return null;
-  return Math.max(0, round.value.voteDeadlineAtMs - now.value);
+  if (!round.value || phase.value !== 'voting') return null;
+  return remainingMs(round.value.voteDeadlineAtMs, serverNow.value);
 });
 
 function enterGameView() {
@@ -590,6 +616,7 @@ socket.onStatus((online) => {
     // La conexión real (WS OPEN) es la fuente de verdad: reconcilia el boot
     // incluso si waitForBackend ya agotó su presupuesto.
     bootPhase.value = reconcileBootPhaseOnStatus(bootPhase.value, true);
+    sendClockPing();
     if (isStaleTransportError(error.value)) error.value = null;
     // Reintenta una sola vez el restore enviado al vacío durante el cold start,
     // o re-vincula la sesión en mitad de partida. Nunca ambas a la vez.
@@ -614,6 +641,34 @@ socket.onStatus((online) => {
 });
 
 socket.on((msg) => {
+  if (msg.type === 'server.welcome') {
+    const serverTime = typeof msg.payload?.serverTime === 'string' ? Date.parse(msg.payload.serverTime) : NaN;
+    if (Number.isFinite(serverTime)) {
+      // Conexión nueva: las muestras anteriores pueden ser de otro reloj.
+      welcomeOffsetMs.value = serverTime - Date.now();
+      clockSamples.value = [];
+      pendingClockPings.clear();
+    }
+    return;
+  }
+  if (msg.type === 'server.pong') {
+    const requestId = typeof msg.requestId === 'string' ? msg.requestId : null;
+    const pending = requestId ? pendingClockPings.get(requestId) : null;
+    if (!requestId || !pending) return;
+    pendingClockPings.delete(requestId);
+    const serverTime = typeof msg.payload?.serverTime === 'string' ? Date.parse(msg.payload.serverTime) : NaN;
+    if (!Number.isFinite(serverTime)) return;
+    const sample = makeClockSample({
+      sentAt: pending.sentAt,
+      sentMono: pending.sentMono,
+      receivedAt: Date.now(),
+      receivedMono: performance.now(),
+      serverTime,
+    });
+    clockSamples.value = addClockSample(clockSamples.value, sample);
+    now.value = Date.now();
+    return;
+  }
   if (msg.type === 'room.created' || msg.type === 'room.joined') {
     const incomingRequestId = (msg as { requestId?: unknown }).requestId;
     // Clasifica por requestId: ignorados/consumidos, entrada en curso,
@@ -671,6 +726,7 @@ socket.on((msg) => {
     // Sesión confirmada (nueva entrada o re-vinculación): lo enviado antes
     // pertenece a la generación anterior y ya no puede alterar esta sesión.
     rotateSessionGeneration(sessionRequestLog);
+    if (successKind === 'restore') sendClockPing();
     tabConflictDismissed.value = true;
     me.value = { playerId: s.playerId, roomCode: s.roomCode, sessionToken: s.sessionToken, alias: form.alias || (msg.payload.room as Room).players.find((p) => p.id === s.playerId)?.alias || me.value?.alias || '' };
     room.value = msg.payload.room;
@@ -681,6 +737,7 @@ socket.on((msg) => {
       // sin borrar el borrador local ni forzar la vista.
       if (msg.payload.room.status === 'in_progress' && view.value === 'lobby') enterGameView();
       refreshMatch();
+      sendClockPing();
       return;
     }
     match.value = null; selectedAnswer.value = null; votedId.value = null;
@@ -1029,6 +1086,7 @@ async function resumeGameSession() {
 }
 
 onMounted(async () => {
+  clockPingTimer = window.setInterval(sendClockPing, 25_000);
   // Aceptar también la ruta /admin (además del hash #/admin): los
   // despliegues estáticos y el dev server sirven index.html aquí.
   if (window.location.pathname.replace(/\/+$/, '').endsWith('/admin')) {
@@ -1043,6 +1101,8 @@ onMounted(async () => {
   await resumeGameSession();
 });
 onUnmounted(() => {
+  if (clockPingTimer !== null) { window.clearInterval(clockPingTimer); clockPingTimer = null; }
+  pendingClockPings.clear();
   releaseZoomLock?.();
   releaseZoomLock = null;
   gameResources.dispose();
