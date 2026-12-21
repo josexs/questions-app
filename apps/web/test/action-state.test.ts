@@ -127,6 +127,7 @@ import {
   answerSubmissionMessage,
   createSubmissionTimers,
   MAX_SUPERSEDED,
+  SUBMISSION_REQUEST_PREFIX,
   idleSubmissions,
   resetSubmissions,
   submissionDisconnected,
@@ -134,6 +135,8 @@ import {
   submissionError,
   submissionSent,
   submissionStateReceived,
+  isSubmissionRequestId,
+  submissionRequestId,
   voteSubmissionMessage,
   type SubmissionOutcome,
   type SubmissionState,
@@ -405,4 +408,86 @@ test('mensajes: el voto solo lleva el id anónimo de la respuesta', () => {
     sessionToken: 'tok',
     anonymousAnswerId: 'anon-1',
   });
+});
+
+test('namespace: los ids de envío se reconocen y los ajenos no', () => {
+  const id = submissionRequestId('abc');
+  assert.equal(id.startsWith(SUBMISSION_REQUEST_PREFIX), true);
+  assert.equal(isSubmissionRequestId(id), true);
+  assert.equal(isSubmissionRequestId(crypto.randomUUID()), false);
+  assert.equal(isSubmissionRequestId('room:abc'), false);
+});
+
+test('namespace: un error de otra operación con id fuera del namespace es foreign', () => {
+  const state = submissionSent(
+    idleSubmissions(),
+    'answer',
+    submissionRequestId('a1'),
+  ).state;
+  assert.equal(
+    submissionError(state, crypto.randomUUID(), 'x').kind,
+    'foreign',
+  );
+  assert.equal(
+    submissionError(state, 'room:update_config', 'x').kind,
+    'foreign',
+  );
+});
+
+test('namespace: un id expulsado del registro acotado sigue siendo stale', () => {
+  let state = idleSubmissions();
+  const ids: string[] = [];
+  for (let i = 0; i < MAX_SUPERSEDED + 5; i += 1) {
+    const id = submissionRequestId(`r${i}`);
+    ids.push(id);
+    state = submissionSent(state, 'vote', id).state;
+  }
+  assert.equal(state.superseded.length, MAX_SUPERSEDED);
+  assert.equal(state.superseded.includes(ids[0]!), false);
+  assert.equal(submissionError(state, ids[0]!, 'Ya votaste.').kind, 'stale');
+});
+
+test('namespace: sustituir respuesta y voto no cruza sus errores', () => {
+  let state = submissionSent(
+    idleSubmissions(),
+    'answer',
+    submissionRequestId('a1'),
+  ).state;
+  state = submissionSent(state, 'vote', submissionRequestId('v1')).state;
+  state = submissionSent(state, 'answer', submissionRequestId('a2')).state;
+  assert.equal(
+    submissionError(state, submissionRequestId('v1'), 'x').kind,
+    'current',
+  );
+  assert.equal(
+    submissionError(state, submissionRequestId('a1'), 'x').kind,
+    'stale',
+  );
+  state = submissionSent(state, 'vote', submissionRequestId('v2')).state;
+  assert.equal(
+    submissionError(state, submissionRequestId('a2'), 'x').kind,
+    'current',
+  );
+  assert.equal(
+    submissionError(state, submissionRequestId('v1'), 'x').kind,
+    'stale',
+  );
+});
+
+test('namespace: un error tardío no altera el intento nuevo ni pide reconciliación', () => {
+  let state = submissionSent(
+    idleSubmissions(),
+    'answer',
+    submissionRequestId('a1'),
+  ).state;
+  state = submissionExpired(state, 'answer', submissionRequestId('a1')).state;
+  state = submissionSent(state, 'answer', submissionRequestId('a2')).state;
+  const before = structuredClone(state);
+  const result = submissionError(
+    state,
+    submissionRequestId('a1'),
+    'El tiempo de respuesta terminó.',
+  );
+  assert.equal(result.kind, 'stale');
+  assert.deepEqual(state, before);
 });

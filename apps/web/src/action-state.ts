@@ -110,6 +110,26 @@ export interface SubmissionState {
 /** Máximo de intentos anteriores recordados. */
 export const MAX_SUPERSEDED = 20;
 
+/**
+ * Prefijo exclusivo de los requestId de respuesta y voto.
+ *
+ * El resto de operaciones usa UUID sin prefijo, así que un id con este
+ * namespace solo puede pertenecer a un envío de esta funcionalidad. Permite
+ * reconocer un error tardío aunque su id ya haya salido del registro acotado.
+ * El protocolo no impone formato al requestId: se devuelve tal cual.
+ */
+export const SUBMISSION_REQUEST_PREFIX = 'submission:';
+
+/** requestId de un envío: namespace propio + id único del intento. */
+export function submissionRequestId(base: string): string {
+  return `${SUBMISSION_REQUEST_PREFIX}${base}`;
+}
+
+/** ¿El requestId pertenece a un envío de respuesta/voto? */
+export function isSubmissionRequestId(requestId: string): boolean {
+  return requestId.startsWith(SUBMISSION_REQUEST_PREFIX);
+}
+
 /** Resultado de una transición: nuevo estado y efectos para la UI. */
 export interface SubmissionOutcome {
   state: SubmissionState;
@@ -252,6 +272,9 @@ export function submissionError(
     };
   }
   if (state.superseded.includes(requestId)) return { kind: 'stale' };
+  // Fuera del registro acotado, el namespace sigue identificándolo como un
+  // envío nuestro: se descarta, nunca se confunde con una operación ajena.
+  if (isSubmissionRequestId(requestId)) return { kind: 'stale' };
   return { kind: 'foreign' };
 }
 

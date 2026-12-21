@@ -56,7 +56,7 @@ import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
-import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, resetSubmissions, submissionDisconnected, submissionExpired, submissionError, submissionSent, submissionStateReceived, voteSubmissionMessage, type SubmissionOutcome, type SubmissionState } from './action-state';
+import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, resetSubmissions, submissionDisconnected, submissionExpired, submissionError, submissionRequestId, submissionSent, submissionStateReceived, voteSubmissionMessage, type SubmissionOutcome, type SubmissionState } from './action-state';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
@@ -1286,7 +1286,7 @@ function requestRematch() {
 function sendAnswer() {
   if (!me.value || !canSubmit.value || submissions.value.answer.status === 'sending') return;
   error.value = null;
-  const rid = reqId();
+  const rid = submissionRequestId(reqId());
   const message = answerSubmissionMessage({
     requestId: rid,
     roomCode: me.value.roomCode,
@@ -1302,7 +1302,7 @@ function sendAnswer() {
 function sendVote() {
   if (!me.value || !votedId.value || iVoted.value || submissions.value.vote.status === 'sending') return;
   error.value = null;
-  const rid = reqId();
+  const rid = submissionRequestId(reqId());
   const message = voteSubmissionMessage({
     requestId: rid,
     roomCode: me.value.roomCode,
