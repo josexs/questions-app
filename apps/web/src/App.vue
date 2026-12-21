@@ -56,7 +56,7 @@ import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
-import { attemptAction, confirmAction, failAction, idleAction, markActionDisconnected, markActionUnknown, type ActionState } from './action-state';
+import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, resetSubmissions, submissionDisconnected, submissionExpired, submissionFailed, submissionSent, submissionStateReceived, voteSubmissionMessage, type SubmissionOutcome, type SubmissionState } from './action-state';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
@@ -161,15 +161,14 @@ const votedId = ref<string | null>(null);
 // Estado explícito de los envíos de respuesta y voto (action-state.ts).
 // Un requestId local identifica cada intento: callbacks o timeouts viejos
 // nunca modifican uno posterior. La confirmación siempre viene del servidor.
-const answerAction = ref<ActionState>(idleAction());
-const voteAction = ref<ActionState>(idleAction());
-/** Error del servidor pendiente de reconciliar con el estado autoritativo. */
-const answerActionError = ref<{ requestId: string; message: string } | null>(null);
-const voteActionError = ref<{ requestId: string; message: string } | null>(null);
-let answerTimer: number | null = null;
-let voteTimer: number | null = null;
-/** Límite de espera de interfaz; no cancela la operación del servidor. */
-const SUBMISSION_TIMEOUT_MS = 3000;
+const submissions = ref<SubmissionState>(idleSubmissions());
+/** Límite de espera de interfaz (3 s); no cancela la operación del servidor. */
+const submissionTimers = createSubmissionTimers({
+  timeoutMs: 3000,
+  setTimer: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimer: (id) => window.clearTimeout(id),
+  onExpire: (kind, requestId) => applySubmission(submissionExpired(submissions.value, kind, requestId)),
+});
 // Valoración editorial de la pregunta (👍/👎): nunca agregados, solo la propia.
 const myRating = ref<RatingValue | null>(null);
 const ratingLoading = ref(false);
@@ -619,10 +618,8 @@ socket.onStatus((online) => {
   connected.value = online;
   if (!online) {
     // Lo enviado sin veredicto queda sin confirmar: no se reenvía solo.
-    answerAction.value = markActionDisconnected(answerAction.value);
-    voteAction.value = markActionDisconnected(voteAction.value);
-    clearAnswerTimer();
-    clearVoteTimer();
+    applySubmission(submissionDisconnected(submissions.value));
+    submissionTimers.clear();
   }
   if (online) {
     // La conexión real (WS OPEN) es la fuente de verdad: reconcilia el boot
@@ -1287,146 +1284,64 @@ function requestRematch() {
   setTimeout(() => { actionLoading.value = false; }, 3000);
 }
 function sendAnswer() {
-  if (!me.value || !canSubmit.value) return;
-  // Un envío en vuelo no se repite; `unknown` sí permite reintento manual.
-  if (answerAction.value.status === 'sending') return;
+  if (!me.value || !canSubmit.value || submissions.value.answer.status === 'sending') return;
   error.value = null;
   const rid = reqId();
-  const result = attemptAction(answerAction.value, rid, socket.connected, () => {
-    // La unidad siempre ofrece elegir carta; el texto libre solo si lo permite.
-    // Elegir carta tiene prioridad si hay selección (el servidor valida).
-    if (selectedAnswer.value) {
-      return sendSessionRequest({
-        v: '1.0', type: 'match.submit_answer', requestId: rid,
-        payload: { roomCode: me.value!.roomCode, sessionToken: me.value!.sessionToken, kind: 'card', cardId: selectedAnswer.value },
-      });
-    }
-    return sendSessionRequest({
-      v: '1.0', type: 'match.submit_answer', requestId: rid,
-      payload: { roomCode: me.value!.roomCode, sessionToken: me.value!.sessionToken, kind: 'free_text', text: freeText.value.trim() },
-    });
+  const message = answerSubmissionMessage({
+    requestId: rid,
+    roomCode: me.value.roomCode,
+    sessionToken: me.value.sessionToken,
+    selectedAnswerId: selectedAnswer.value,
+    freeText: freeText.value,
   });
-  if (!result.sent) {
-    // Sin transporte la operación no existe: aviso inmediato, sin spinner.
-    error.value = OFFLINE_ACTION_MESSAGE;
-    return;
-  }
-  answerAction.value = result.state;
-  answerActionError.value = null;
-  armAnswerTimer(rid);
+  // Sin transporte la operación no existe: aviso inmediato, sin spinner.
+  if (!socket.connected || !sendSessionRequest(message)) { error.value = OFFLINE_ACTION_MESSAGE; return; }
+  applySubmission(submissionSent(submissions.value, 'answer', rid));
+  submissionTimers.arm('answer', rid);
 }
 function sendVote() {
-  if (!me.value || !votedId.value || iVoted.value) return;
-  if (voteAction.value.status === 'sending') return;
+  if (!me.value || !votedId.value || iVoted.value || submissions.value.vote.status === 'sending') return;
   error.value = null;
   const rid = reqId();
-  const target = votedId.value;
-  const result = attemptAction(voteAction.value, rid, socket.connected, () => sendSessionRequest({
-    v: '1.0', type: 'match.cast_vote', requestId: rid,
-    payload: { roomCode: me.value!.roomCode, sessionToken: me.value!.sessionToken, anonymousAnswerId: target },
-  }));
-  if (!result.sent) {
-    error.value = OFFLINE_ACTION_MESSAGE;
-    return;
-  }
-  voteAction.value = result.state;
-  voteActionError.value = null;
-  armVoteTimer(rid);
+  const message = voteSubmissionMessage({
+    requestId: rid,
+    roomCode: me.value.roomCode,
+    sessionToken: me.value.sessionToken,
+    anonymousAnswerId: votedId.value,
+  });
+  if (!socket.connected || !sendSessionRequest(message)) { error.value = OFFLINE_ACTION_MESSAGE; return; }
+  applySubmission(submissionSent(submissions.value, 'vote', rid));
+  submissionTimers.arm('vote', rid);
 }
-function clearAnswerTimer() {
-  if (answerTimer !== null) { window.clearTimeout(answerTimer); answerTimer = null; }
-}
-function clearVoteTimer() {
-  if (voteTimer !== null) { window.clearTimeout(voteTimer); voteTimer = null; }
-}
-/** Timeout de interfaz identificado por intento: nunca toca uno posterior. */
-function armAnswerTimer(requestId: string) {
-  clearAnswerTimer();
-  answerTimer = window.setTimeout(() => {
-    answerTimer = null;
-    answerAction.value = markActionUnknown(answerAction.value, requestId);
-  }, SUBMISSION_TIMEOUT_MS);
-}
-function armVoteTimer(requestId: string) {
-  clearVoteTimer();
-  voteTimer = window.setTimeout(() => {
-    voteTimer = null;
-    voteAction.value = markActionUnknown(voteAction.value, requestId);
-  }, SUBMISSION_TIMEOUT_MS);
+function applySubmission(outcome: SubmissionOutcome) {
+  submissions.value = outcome.state;
+  if (outcome.refresh) refreshMatch();
+  if (outcome.error) error.value = outcome.error;
 }
 /** Vuelve a idle al salir de la sala o al empezar ronda: sin callbacks viejos. */
 function resetSubmissionActions() {
-  clearAnswerTimer(); clearVoteTimer();
-  answerAction.value = idleAction(); voteAction.value = idleAction();
-  answerActionError.value = null; voteActionError.value = null;
+  submissionTimers.clear();
+  submissions.value = resetSubmissions().state;
 }
-/**
- * Reconcilia los envíos con el estado autoritativo en cada `match.state`.
- * La confirmación (o el veredicto negativo) solo puede venir del servidor.
- */
+/** Reconcilia los envíos con el estado autoritativo en cada `match.state`. */
 function syncSubmissionActions() {
-  if (iSubmitted.value) {
-    answerAction.value = confirmAction(answerAction.value);
-    answerActionError.value = null;
-    clearAnswerTimer();
-  }
-  if (iVoted.value) {
-    voteAction.value = confirmAction(voteAction.value);
-    voteActionError.value = null;
-    clearVoteTimer();
-  }
-  // Error del servidor sin confirmación: la operación no quedó registrada.
-  if (answerActionError.value && answerAction.value.status === 'unknown') {
-    error.value = answerActionError.value.message;
-    answerAction.value = failAction(answerAction.value, answerActionError.value.requestId);
-    answerActionError.value = null;
-  }
-  if (voteActionError.value && voteAction.value.status === 'unknown') {
-    error.value = voteActionError.value.message;
-    voteAction.value = failAction(voteAction.value, voteActionError.value.requestId);
-    voteActionError.value = null;
-  }
-  // La fase avanzó: lo que ya no puede confirmarse deja de mostrarse. Un
-  // error pendiente se muestra en vez de perderse.
-  if (phase.value !== 'collecting_responses' && answerAction.value.status !== 'confirmed') {
-    if (answerActionError.value) {
-      error.value = answerActionError.value.message;
-      answerActionError.value = null;
-    }
-    answerAction.value = idleAction();
-    clearAnswerTimer();
-  }
-  if (phase.value !== 'voting' && voteAction.value.status !== 'confirmed') {
-    if (voteActionError.value) {
-      error.value = voteActionError.value.message;
-      voteActionError.value = null;
-    }
-    voteAction.value = idleAction();
-    clearVoteTimer();
-  }
+  applySubmission(submissionStateReceived(submissions.value, {
+    submitted: iSubmitted.value,
+    voted: iVoted.value,
+    answerPhase: phase.value === 'collecting_responses',
+    votePhase: phase.value === 'voting',
+  }));
 }
 /**
  * Difiere un error de envío hasta tener el estado del servidor: solo así se
  * distingue un rechazo real de un duplicado que ya estaba registrado.
- * Devuelve true si el error queda en manos de la reconciliación.
  */
 function reconcileSubmissionError(requestId: string | null, code: string | null, message: string): boolean {
   if (!requestId || (code && isSessionCleanupCode(code))) return false;
-  if (answerAction.value.requestId === requestId && answerAction.value.status !== 'confirmed') {
-    answerAction.value = markActionUnknown(answerAction.value, requestId);
-    answerActionError.value = { requestId, message };
-    clearAnswerTimer();
-    refreshMatch();
-    return true;
-  }
-  if (voteAction.value.requestId === requestId && voteAction.value.status !== 'confirmed') {
-    voteAction.value = markActionUnknown(voteAction.value, requestId);
-    voteActionError.value = { requestId, message };
-    clearVoteTimer();
-    refreshMatch();
-    return true;
-  }
-  return false;
+  const outcome = submissionFailed(submissions.value, requestId, message);
+  if (!outcome.refresh) return false;
+  applySubmission(outcome);
+  return true;
 }
 // Valoración editorial (👍/👎): no toca votos ni resultados. El servidor
 // deriva la pregunta del estado autoritativo; aquí solo viaja el valor.
@@ -1940,7 +1855,7 @@ function queryMyRating() {
         <section v-else class="answer-area">
           <p class="sent-msg">✅ Respuesta enviada. Ahora finge tranquilidad. ({{ round.submittedPlayerIds.length }}/{{ round.eligiblePlayerIds.length }})</p>
         </section>
-        <p v-if="answerAction.status === 'unknown'" class="muted-note submit-note">
+        <p v-if="submissions.answer.status === 'unknown'" class="muted-note submit-note">
           No hemos podido confirmar si se ha registrado.
           <button class="link-btn" @click="refreshMatch">Comprobar estado</button>
         </p>
@@ -1948,9 +1863,9 @@ function queryMyRating() {
           <div class="sticky-action-inner">
             <div class="sticky-summary">
               <span class="sticky-label">{{ iSubmitted ? 'Enviada' : 'Tu elección' }}</span>
-              <strong class="sticky-text">{{ answerAction.status === 'sending' ? 'Enviando tu respuesta…' : iSubmitted ? 'Esperando al resto…' : selectedAnswer ? (round.offeredAnswers.find((o) => o.id === selectedAnswer)?.text ?? '') : freeText.trim() ? 'Texto libre listo' : 'Toca una respuesta o escribe' }}</strong>
+              <strong class="sticky-text">{{ submissions.answer.status === 'sending' ? 'Enviando tu respuesta…' : iSubmitted ? 'Esperando al resto…' : selectedAnswer ? (round.offeredAnswers.find((o) => o.id === selectedAnswer)?.text ?? '') : freeText.trim() ? 'Texto libre listo' : 'Toca una respuesta o escribe' }}</strong>
             </div>
-            <button v-if="!iSubmitted" class="cta big action-btn" :disabled="!canSubmit || answerAction.status === 'sending'" @click="sendAnswer">{{ answerAction.status === 'sending' ? 'Enviando…' : answerAction.status === 'unknown' ? 'Reintentar envío' : 'Enviar respuesta' }}</button>
+            <button v-if="!iSubmitted" class="cta big action-btn" :disabled="!canSubmit || submissions.answer.status === 'sending'" @click="sendAnswer">{{ submissions.answer.status === 'sending' ? 'Enviando…' : submissions.answer.status === 'unknown' ? 'Reintentar envío' : 'Enviar respuesta' }}</button>
           </div>
         </div>
       </template>
@@ -1989,7 +1904,7 @@ function queryMyRating() {
         <p v-if="round.revealedAnswers.length === 0" class="muted-note">Nadie respondió esta ronda. Pasamos a resultados…</p>
         <p v-else-if="!voteCountsVisible(phase)" class="muted-note">Los votos se revelan al cerrar la votación.</p>
         <p v-if="iSubmitted" class="muted-note">Tu respuesta está registrada.</p>
-        <p v-if="voteAction.status === 'unknown'" class="muted-note submit-note">
+        <p v-if="submissions.vote.status === 'unknown'" class="muted-note submit-note">
           No hemos podido confirmar si se ha registrado.
           <button class="link-btn" @click="refreshMatch">Comprobar estado</button>
         </p>
@@ -1997,9 +1912,9 @@ function queryMyRating() {
           <div class="sticky-action-inner">
             <div class="sticky-summary">
               <span class="sticky-label"><strong>{{ voteProgress.voted }}/{{ voteProgress.total }}</strong> han votado</span>
-              <strong class="sticky-text">{{ voteAction.status === 'sending' ? 'Enviando tu voto…' : iVoted ? 'Tu voto está registrado' : votedId ? 'Voto listo para confirmar' : 'Elige una respuesta' }}</strong>
+              <strong class="sticky-text">{{ submissions.vote.status === 'sending' ? 'Enviando tu voto…' : iVoted ? 'Tu voto está registrado' : votedId ? 'Voto listo para confirmar' : 'Elige una respuesta' }}</strong>
             </div>
-            <button v-if="!iVoted" class="cta big action-btn" :disabled="!canConfirmVote(votedId, voteAction.status === 'sending', iVoted)" @click="sendVote">{{ voteAction.status === 'sending' ? 'Votando…' : voteAction.status === 'unknown' ? 'Reintentar voto' : votedId ? 'Confirmar voto' : 'Elige una respuesta' }}</button>
+            <button v-if="!iVoted" class="cta big action-btn" :disabled="!canConfirmVote(votedId, submissions.vote.status === 'sending', iVoted)" @click="sendVote">{{ submissions.vote.status === 'sending' ? 'Votando…' : submissions.vote.status === 'unknown' ? 'Reintentar voto' : votedId ? 'Confirmar voto' : 'Elige una respuesta' }}</button>
           </div>
         </div>
       </template>
