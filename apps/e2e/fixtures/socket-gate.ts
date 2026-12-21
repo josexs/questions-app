@@ -33,6 +33,8 @@ export interface SocketGate {
   unblock(): void;
   /** Corta la conexión actual sin impedir la reconexión automática. */
   close(): void;
+  /** Inyecta un frame servidor→cliente (para simular respuestas tardías). */
+  sendToClient(text: string): void;
 }
 
 export async function installSocketGate(page: Page): Promise<SocketGate> {
@@ -119,6 +121,9 @@ export async function installSocketGate(page: Page): Promise<SocketGate> {
     },
     close() {
       void active?.close();
+    },
+    sendToClient(text) {
+      active?.send(text);
     },
   };
 }

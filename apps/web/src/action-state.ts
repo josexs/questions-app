@@ -13,6 +13,8 @@
  *   error sin verificación). La operación del servidor NO se cancela.
  * - `confirmed`: el estado del servidor confirma que está registrada.
  */
+import { createActionTimers, type ActionTimers } from './action-timers';
+
 export type ActionStatus = 'idle' | 'sending' | 'unknown' | 'confirmed';
 
 export interface ActionState {
@@ -119,6 +121,17 @@ export const MAX_SUPERSEDED = 20;
  * El protocolo no impone formato al requestId: se devuelve tal cual.
  */
 export const SUBMISSION_REQUEST_PREFIX = 'submission:';
+
+/** Alias histórico de la fábrica compartida, tipado a los envíos. */
+export type SubmissionTimers = ActionTimers<SubmissionKind>;
+export function createSubmissionTimers(opts: {
+  timeoutMs: number;
+  setTimer: (fn: () => void, ms: number) => number;
+  clearTimer: (id: number) => void;
+  onExpire: (kind: SubmissionKind, requestId: string) => void;
+}): SubmissionTimers {
+  return createActionTimers(opts);
+}
 
 /** requestId de un envío: namespace propio + id único del intento. */
 export function submissionRequestId(base: string): string {
@@ -404,44 +417,5 @@ export function voteSubmissionMessage(input: {
       sessionToken: input.sessionToken,
       anonymousAnswerId: input.anonymousAnswerId,
     },
-  };
-}
-
-// --- Temporizadores con identidad de intento -------------------------------
-
-export interface SubmissionTimers {
-  /** Arma el límite de espera del intento; reemplaza cualquier anterior. */
-  arm(kind: SubmissionKind, requestId: string): void;
-  /** Cancela todos los límites pendientes. */
-  clear(): void;
-}
-
-/**
- * Temporizadores de interfaz ligados a un requestId. Un callback viejo nunca
- * altera un intento posterior: `onExpire` recibe la identidad y la transición
- * la comprueba.
- */
-export function createSubmissionTimers(opts: {
-  timeoutMs: number;
-  setTimer: (fn: () => void, ms: number) => number;
-  clearTimer: (id: number) => void;
-  onExpire: (kind: SubmissionKind, requestId: string) => void;
-}): SubmissionTimers {
-  const pending = new Map<SubmissionKind, number>();
-  const clear = () => {
-    for (const id of pending.values()) opts.clearTimer(id);
-    pending.clear();
-  };
-  return {
-    arm(kind, requestId) {
-      const previous = pending.get(kind);
-      if (previous !== undefined) opts.clearTimer(previous);
-      const id = opts.setTimer(() => {
-        pending.delete(kind);
-        opts.onExpire(kind, requestId);
-      }, opts.timeoutMs);
-      pending.set(kind, id);
-    },
-    clear,
   };
 }
