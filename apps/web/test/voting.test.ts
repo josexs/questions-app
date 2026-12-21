@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeEligibleIds, activeVoteProgress, canConfirmVote, selfVoteAllowed, voteCountsVisible, votesLabel } from '../src/voting.js';
+import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoterIds, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from '../src/voting.js';
 
 test('autovoto permitido solo con 2 votantes elegibles', () => {
   assert.equal(selfVoteAllowed(1), false);
@@ -53,4 +53,86 @@ test('progreso: solo cuenta votos de jugadores activos', () => {
   assert.deepEqual(activeVoteProgress(['a', 'b', 'c'], ['a', 'b', 'c']), { voted: 3, total: 3 });
   assert.deepEqual(activeVoteProgress(['a', 'c'], ['a', 'b']), { voted: 1, total: 2 });
   assert.deepEqual(activeVoteProgress(['a', 'b', 'c'], ['a']), { voted: 1, total: 1 });
+});
+
+const ROOM = [
+  { id: 'a', alias: 'Ana', connectionStatus: 'connected' as const },
+  { id: 'b', alias: 'Beto', connectionStatus: 'connected' as const },
+  { id: 'c', alias: 'Carla', connectionStatus: 'connected' as const },
+];
+
+test('pendientes: tres elegibles sin votos aparecen los tres', () => {
+  assert.deepEqual(pendingVoterIds(['a', 'b', 'c'], []), ['a', 'b', 'c']);
+  assert.deepEqual(
+    pendingVoters(['a', 'b', 'c'], [], ROOM).map((p) => p.alias),
+    ['Ana', 'Beto', 'Carla'],
+  );
+});
+
+test('pendientes: al votar un jugador desaparece', () => {
+  assert.deepEqual(pendingVoterIds(['a', 'b', 'c'], ['a']), ['b', 'c']);
+});
+
+test('pendientes: con dos votos queda solo el tercero', () => {
+  assert.deepEqual(pendingVoterIds(['a', 'b', 'c'], ['a', 'b']), ['c']);
+});
+
+test('pendientes: todos votaron deja la lista vacía', () => {
+  assert.deepEqual(pendingVoterIds(['a', 'b', 'c'], ['a', 'b', 'c']), []);
+  assert.deepEqual(pendingVoters(['a', 'b', 'c'], ['a', 'b', 'c'], ROOM), []);
+});
+
+test('pendientes: desconectado en gracia sin votar sigue pendiente y marcado', () => {
+  const room = ROOM.map((p) => (p.id === 'b' ? { ...p, connectionStatus: 'disconnected' as const } : p));
+  const pending = pendingVoters(['a', 'b', 'c'], [], room);
+  assert.deepEqual(pending, [
+    { playerId: 'a', alias: 'Ana', disconnected: false },
+    { playerId: 'b', alias: 'Beto', disconnected: true },
+    { playerId: 'c', alias: 'Carla', disconnected: false },
+  ]);
+});
+
+test('pendientes: desconectado en gracia que ya votó no aparece', () => {
+  const room = ROOM.map((p) => (p.id === 'b' ? { ...p, connectionStatus: 'disconnected' as const } : p));
+  assert.deepEqual(pendingVoterIds(['a', 'b', 'c'], ['b']), ['a', 'c']);
+  assert.deepEqual(
+    pendingVoters(['a', 'b', 'c'], ['b'], room).map((p) => p.playerId),
+    ['a', 'c'],
+  );
+});
+
+test('pendientes: el jugador que sale definitivamente deja de aparecer', () => {
+  // room.players excluye a los `left`, igual que activeEligibleIds.
+  const present = ROOM.filter((p) => p.id !== 'c');
+  const active = activeEligibleIds(['a', 'b', 'c'], present);
+  assert.deepEqual(active, ['a', 'b']);
+  assert.deepEqual(
+    pendingVoters(active, [], present).map((p) => p.playerId),
+    ['a', 'b'],
+  );
+});
+
+test('pendientes: alias largos se conservan completos', () => {
+  const longAlias = 'La persona del alias larguísimo';
+  const room = [{ id: 'a', alias: longAlias, connectionStatus: 'connected' as const }];
+  assert.equal(pendingVoters(['a'], [], room)[0]?.alias, longAlias);
+});
+
+test('pendientes: coherencia con los activos de P1-D', () => {
+  const eligible = ['a', 'b', 'c', 'd'];
+  const present = [ROOM[0]!, ROOM[1]!, ROOM[2]!];
+  const active = activeEligibleIds(eligible, present);
+  assert.deepEqual(active, ['a', 'b', 'c']);
+  const pending = pendingVoters(active, ['a', 'b'], present);
+  assert.deepEqual(pending.map((p) => p.playerId), pendingVoterIds(active, ['a', 'b']));
+  assert.deepEqual(pending.map((p) => p.playerId), ['c']);
+});
+
+test('pendientes: la salida solo contiene id, alias y conexión (sin datos del voto)', () => {
+  const pending = pendingVoters(['a'], [], ROOM);
+  assert.deepEqual(Object.keys(pending[0]!).sort(), ['alias', 'disconnected', 'playerId']);
+  const serialized = JSON.stringify(pending);
+  for (const forbidden of ['anonymous', 'vote', 'answer', 'choice']) {
+    assert.equal(serialized.includes(forbidden), false);
+  }
 });

@@ -37,6 +37,19 @@ export interface RoomMemberLike {
   id: string;
 }
 
+/** Miembro de la sala tal como lo expone la proyección pública. */
+export interface RoomMemberState extends RoomMemberLike {
+  alias: string;
+  connectionStatus: 'connected' | 'disconnected' | 'left';
+}
+
+/** Pendiente por votar, sin ningún dato del voto emitido. */
+export interface PendingVoter {
+  playerId: string;
+  alias: string;
+  disconnected: boolean;
+}
+
 /**
  * Elegibles de la ronda que siguen en la sala. `room.players` excluye a los
  * jugadores `left` e incluye a los desconectados dentro de la gracia, igual
@@ -60,4 +73,35 @@ export function activeVoteProgress(
     voted: votedPlayerIds.filter((id) => active.has(id)).length,
     total: activeIds.length,
   };
+}
+
+/** Ids de elegibles activos que aún no han votado, en el orden de la ronda. */
+export function pendingVoterIds(
+  activeIds: readonly string[],
+  votedIds: readonly string[],
+): string[] {
+  const voted = new Set(votedIds);
+  return activeIds.filter((id) => !voted.has(id));
+}
+
+/**
+ * Pendientes con alias y estado de conexión para la lista pública.
+ *
+ * Solo consume participación (`votedPlayerIds`), alias y `connectionStatus`:
+ * nunca recibe respuestas, recuentos ni a quién votó cada jugador.
+ */
+export function pendingVoters(
+  activeIds: readonly string[],
+  votedIds: readonly string[],
+  roomPlayers: readonly RoomMemberState[],
+): PendingVoter[] {
+  const byId = new Map(roomPlayers.map((player) => [player.id, player]));
+  return pendingVoterIds(activeIds, votedIds).map((playerId) => {
+    const player = byId.get(playerId);
+    return {
+      playerId,
+      alias: player?.alias ?? '?',
+      disconnected: player?.connectionStatus === 'disconnected',
+    };
+  });
 }

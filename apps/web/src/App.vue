@@ -55,7 +55,7 @@ import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
-import { activeEligibleIds, activeVoteProgress, canConfirmVote, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
+import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
@@ -573,6 +573,9 @@ const iVoted = computed(() => !!me.value && (round.value?.votedPlayerIds.include
 // de quién sigue presente (los desconectados en gracia sí cuentan).
 const activeVoterIds = computed(() => activeEligibleIds(round.value?.eligiblePlayerIds ?? [], room.value?.players ?? []));
 const voteProgress = computed(() => activeVoteProgress(round.value?.votedPlayerIds ?? [], activeVoterIds.value));
+// Misma información pública para todos: quién falta por votar (participación),
+// nunca a quién votó. Un desconectado en gracia sigue pendiente si no votó.
+const pendingVotersList = computed(() => pendingVoters(activeVoterIds.value, round.value?.votedPlayerIds ?? [], room.value?.players ?? []));
 const canSubmit = computed(() => {
   if (!round.value || phase.value !== 'collecting_responses' || iSubmitted.value) return false;
   // La unidad siempre ofrece elegir carta; el texto libre es opcional.
@@ -1815,6 +1818,17 @@ function queryMyRating() {
           <p v-if="round && selfVoteAllowed(activeVoterIds.length)" class="lede">Voto anónimo: nadie sabe quién escribió qué. Con 2 jugadores también puedes votar tu propia respuesta.</p>
           <p v-else class="lede">Voto anónimo: nadie sabe quién escribió qué. Tu propia respuesta será rechazada por el servidor.</p>
         </div>
+        <div class="pending-voters" aria-live="polite" data-testid="pending-voters">
+          <template v-if="pendingVotersList.length">
+            <span class="pending-label">Faltan por votar</span>
+            <ul class="pending-list">
+              <li v-for="p in pendingVotersList" :key="p.playerId" class="pending-chip" :class="{ offline: p.disconnected }">
+                {{ p.alias }}<span v-if="p.disconnected" class="pending-offline"> · Desconectado</span>
+              </li>
+            </ul>
+          </template>
+          <p v-else class="pending-done">Todos han votado</p>
+        </div>
         <div class="vote-grid">
           <button v-for="(ans, i) in round.revealedAnswers" :key="ans.anonymousId" class="vote-card"
             :class="{ selected: votedId === ans.anonymousId }"
@@ -2171,6 +2185,13 @@ function queryMyRating() {
 .sticky-label { display: block; color: var(--muted); font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 4px; }
 .sticky-text { display: block; font-size: .98rem; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .action-btn { width: 100%; }
+.pending-voters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; max-width: 100%; min-width: 0; }
+.pending-label { color: var(--muted); font-size: .74rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+.pending-list { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; min-width: 0; }
+.pending-chip { background: rgba(255,255,255,.07); border: 2px solid rgba(255,255,255,.2); border-radius: 999px; padding: 4px 10px; font-size: .82rem; font-weight: 700; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.pending-chip.offline { border-style: dashed; opacity: .7; }
+.pending-offline { color: var(--muted); font-weight: 600; }
+.pending-done { margin: 0; color: var(--muted); font-size: .86rem; }
 .vote-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 18px 0 8px; }
 .vote-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 22px; padding: 18px; text-align: left; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,.18); transition: transform .14s; min-width: 0; width: 100%; }
 .vote-card:hover:not(:disabled) { transform: translateY(-2px); }
