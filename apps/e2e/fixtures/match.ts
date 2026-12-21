@@ -116,7 +116,7 @@ export async function voteFor(page: Page, answerText: string): Promise<void> {
   // El último votante puede pasar directo a resultados sin ver el estado previo.
   await expect(
     page
-      .getByText('Voto registrado')
+      .getByText('Tu voto está registrado')
       .or(page.getByText(/La más votada · ronda/)),
   ).toBeVisible();
 }
