@@ -126,15 +126,30 @@ test('secuencia de reintento: el timeout viejo no toca el intento nuevo', () => 
 import {
   answerSubmissionMessage,
   createSubmissionTimers,
+  MAX_SUPERSEDED,
   idleSubmissions,
   resetSubmissions,
   submissionDisconnected,
   submissionExpired,
-  submissionFailed,
+  submissionError,
   submissionSent,
   submissionStateReceived,
   voteSubmissionMessage,
+  type SubmissionOutcome,
+  type SubmissionState,
 } from '../src/action-state.js';
+
+/** Error del intento vigente, ya clasificado como `current`. */
+function currentOutcome(
+  state: SubmissionState,
+  requestId: string,
+  message: string,
+): SubmissionOutcome {
+  const result = submissionError(state, requestId, message);
+  assert.equal(result.kind, 'current');
+  if (result.kind !== 'current') throw new Error('no reconciliable');
+  return result.outcome;
+}
 
 test('submissions: envío abre la espera solo para su operación', () => {
   const outcome = submissionSent(idleSubmissions(), 'answer', 'r1');
@@ -165,30 +180,85 @@ test('submissions: desconexión marca ambos envíos pendientes como unknown', ()
   assert.equal(outcome.refresh, false);
 });
 
-test('submissions: error del servidor se difiere y pide estado', () => {
+test('submissions: error del intento vigente se difiere y pide estado', () => {
   const state = submissionSent(idleSubmissions(), 'answer', 'r1').state;
-  const outcome = submissionFailed(state, 'r1', 'Ya enviaste una respuesta.');
-  assert.equal(outcome.state.answer.status, 'unknown');
-  assert.equal(outcome.state.answerError, 'Ya enviaste una respuesta.');
-  assert.equal(outcome.refresh, true);
-  assert.equal(outcome.error, null);
+  const result = submissionError(state, 'r1', 'Ya enviaste una respuesta.');
+  assert.equal(result.kind, 'current');
+  if (result.kind !== 'current') return;
+  assert.equal(result.outcome.state.answer.status, 'unknown');
+  assert.equal(result.outcome.state.answerError, 'Ya enviaste una respuesta.');
+  assert.equal(result.outcome.refresh, true);
+  assert.equal(result.outcome.error, null);
 });
 
-test('submissions: error de otro intento o ya confirmado no se difiere', () => {
+test('submissions: un error ajeno no se consume', () => {
   const state = submissionSent(idleSubmissions(), 'vote', 'r1').state;
-  assert.equal(submissionFailed(state, 'r0', 'x').refresh, false);
+  assert.equal(submissionError(state, 'otra-operacion', 'x').kind, 'foreign');
+});
+
+test('submissions: A unknown, B en curso y error tardío de A no toca B', () => {
+  let state = submissionSent(idleSubmissions(), 'vote', 'A').state;
+  state = submissionExpired(state, 'vote', 'A').state;
+  state = submissionSent(state, 'vote', 'B').state;
+  const result = submissionError(state, 'A', 'Ya votaste.');
+  assert.equal(result.kind, 'stale');
+  assert.deepEqual(state.vote, { status: 'sending', requestId: 'B' });
+  // B sigue confirmándose con normalidad.
   const confirmed = submissionStateReceived(state, {
     submitted: false,
     voted: true,
-    answerPhase: true,
+    answerPhase: false,
+    votePhase: true,
+  });
+  assert.equal(confirmed.state.vote.status, 'confirmed');
+});
+
+test('submissions: error tardío de A después de confirmar B tampoco se muestra', () => {
+  let state = submissionSent(idleSubmissions(), 'vote', 'A').state;
+  state = submissionExpired(state, 'vote', 'A').state;
+  state = submissionSent(state, 'vote', 'B').state;
+  state = submissionStateReceived(state, {
+    submitted: false,
+    voted: true,
+    answerPhase: false,
     votePhase: true,
   }).state;
-  assert.equal(submissionFailed(confirmed, 'r1', 'x').refresh, false);
+  assert.equal(submissionError(state, 'A', 'Ya votaste.').kind, 'stale');
+});
+
+test('submissions: error tardío de A tras cambiar de ronda no resucita nada', () => {
+  let state = submissionSent(idleSubmissions(), 'answer', 'A').state;
+  state = submissionExpired(state, 'answer', 'A').state;
+  state = resetSubmissions(state).state;
+  assert.equal(
+    submissionError(state, 'A', 'El tiempo de respuesta terminó.').kind,
+    'stale',
+  );
+  assert.deepEqual(state.answer, { status: 'idle', requestId: null });
+});
+
+test('submissions: error tardío de A tras abandonar la sala tampoco se muestra', () => {
+  let state = submissionSent(idleSubmissions(), 'vote', 'A').state;
+  state = resetSubmissions(state).state;
+  assert.equal(submissionError(state, 'A', 'Ya votaste.').kind, 'stale');
+});
+
+test('submissions: el registro de intentos anteriores está acotado', () => {
+  let state = idleSubmissions();
+  for (let i = 0; i < MAX_SUPERSEDED + 5; i += 1) {
+    state = submissionSent(state, 'vote', `r${i}`).state;
+  }
+  assert.equal(state.superseded.length, MAX_SUPERSEDED);
+  // El más antiguo se olvidó; el más reciente sigue protegido.
+  assert.equal(state.superseded.includes('r0'), false);
+  // El último id sustituido sigue protegido; el vigente no está en la lista.
+  assert.equal(state.superseded.includes(`r${MAX_SUPERSEDED + 3}`), true);
+  assert.equal(state.superseded.includes(`r${MAX_SUPERSEDED + 4}`), false);
 });
 
 test('submissions: estado autoritativo confirma lo registrado y limpia su error', () => {
   let state = submissionSent(idleSubmissions(), 'answer', 'r1').state;
-  state = submissionFailed(state, 'r1', 'Ya enviaste una respuesta.').state;
+  state = currentOutcome(state, 'r1', 'Ya enviaste una respuesta.').state;
   const outcome = submissionStateReceived(state, {
     submitted: true,
     voted: false,
@@ -202,11 +272,7 @@ test('submissions: estado autoritativo confirma lo registrado y limpia su error'
 
 test('submissions: sin registro previo el error pendiente se muestra y vuelve a idle', () => {
   let state = submissionSent(idleSubmissions(), 'answer', 'r1').state;
-  state = submissionFailed(
-    state,
-    'r1',
-    'El tiempo de respuesta terminó.',
-  ).state;
+  state = currentOutcome(state, 'r1', 'El tiempo de respuesta terminó.').state;
   const outcome = submissionStateReceived(state, {
     submitted: false,
     voted: false,
@@ -230,7 +296,7 @@ test('submissions: cambio de fase retira acciones que ya no aplican', () => {
 
 test('submissions: un error pendiente no se pierde al cambiar de fase', () => {
   let state = submissionSent(idleSubmissions(), 'vote', 'r1').state;
-  state = submissionFailed(state, 'r1', 'Ya votaste.').state;
+  state = currentOutcome(state, 'r1', 'Ya votaste.').state;
   const outcome = submissionStateReceived(state, {
     submitted: false,
     voted: false,

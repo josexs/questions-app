@@ -99,7 +99,16 @@ export interface SubmissionState {
   /** Error del servidor pendiente de reconciliar con el estado real. */
   answerError: string | null;
   voteError: string | null;
+  /**
+   * requestIds de intentos ya sustituidos o cerrados (cambio de ronda, salida).
+   * Un error tardío de estos intentos se descarta sin tocar la UI actual.
+   * Acotado a `MAX_SUPERSEDED` para no crecer indefinidamente.
+   */
+  superseded: string[];
 }
+
+/** Máximo de intentos anteriores recordados. */
+export const MAX_SUPERSEDED = 20;
 
 /** Resultado de una transición: nuevo estado y efectos para la UI. */
 export interface SubmissionOutcome {
@@ -115,7 +124,21 @@ export function idleSubmissions(): SubmissionState {
     vote: idleAction(),
     answerError: null,
     voteError: null,
+    superseded: [],
   };
+}
+
+/** Añade ids al registro acotado, sin duplicados y descartando los más viejos. */
+function rememberSuperseded(
+  superseded: readonly string[],
+  ids: Array<string | null>,
+): string[] {
+  const next = [...superseded];
+  for (const id of ids) {
+    if (!id || next.includes(id)) continue;
+    next.push(id);
+  }
+  return next.length > MAX_SUPERSEDED ? next.slice(-MAX_SUPERSEDED) : next;
 }
 
 function withAction(
@@ -135,7 +158,11 @@ export function submissionSent(
   requestId: string,
 ): SubmissionOutcome {
   return {
-    state: withAction(state, kind, beginAction(requestId)),
+    state: {
+      ...withAction(state, kind, beginAction(requestId)),
+      // El intento anterior ya no puede contaminar el actual.
+      superseded: rememberSuperseded(state.superseded, [state[kind].requestId]),
+    },
     refresh: false,
     error: null,
   };
@@ -172,42 +199,60 @@ export function submissionDisconnected(
 }
 
 /**
+ * Clasificación de un error del servidor respecto a los envíos:
+ * - `current`: pertenece al intento vigente y se reconcilia con el estado.
+ * - `stale`: pertenece a un intento anterior o ya cerrado; se descarta.
+ * - `foreign`: no es de esta funcionalidad; lo trata el manejador general.
+ */
+export type SubmissionErrorResult =
+  | { kind: 'current'; outcome: SubmissionOutcome }
+  | { kind: 'stale' }
+  | { kind: 'foreign' };
+
+/**
  * Error del servidor para un intento: no se muestra todavía.
  *
  * El servidor puede rechazar por duplicado algo que ya está registrado; solo
  * el estado autoritativo lo distingue. Se marca `unknown` y se pide estado.
+ * Un error de un intento anterior nunca toca el estado del actual.
  */
-export function submissionFailed(
+export function submissionError(
   state: SubmissionState,
   requestId: string,
   message: string,
-): SubmissionOutcome {
-  if (
-    state.answer.requestId === requestId &&
-    state.answer.status !== 'confirmed'
-  ) {
+): SubmissionErrorResult {
+  if (state.answer.requestId === requestId) {
+    if (state.answer.status === 'confirmed') return { kind: 'stale' };
     return {
-      state: {
-        ...state,
-        answer: markActionUnknown(state.answer, requestId),
-        answerError: message,
+      kind: 'current',
+      outcome: {
+        state: {
+          ...state,
+          answer: markActionUnknown(state.answer, requestId),
+          answerError: message,
+        },
+        refresh: true,
+        error: null,
       },
-      refresh: true,
-      error: null,
     };
   }
-  if (state.vote.requestId === requestId && state.vote.status !== 'confirmed') {
+  if (state.vote.requestId === requestId) {
+    if (state.vote.status === 'confirmed') return { kind: 'stale' };
     return {
-      state: {
-        ...state,
-        vote: markActionUnknown(state.vote, requestId),
-        voteError: message,
+      kind: 'current',
+      outcome: {
+        state: {
+          ...state,
+          vote: markActionUnknown(state.vote, requestId),
+          voteError: message,
+        },
+        refresh: true,
+        error: null,
       },
-      refresh: true,
-      error: null,
     };
   }
-  return { state, refresh: false, error: null };
+  if (state.superseded.includes(requestId)) return { kind: 'stale' };
+  return { kind: 'foreign' };
 }
 
 /**
@@ -263,9 +308,20 @@ export function submissionStateReceived(
   return { state: next, refresh: false, error };
 }
 
-/** Nueva ronda o salida de la sala: sin callbacks de intentos anteriores. */
-export function resetSubmissions(): SubmissionOutcome {
-  return { state: idleSubmissions(), refresh: false, error: null };
+/**
+ * Nueva ronda o salida de la sala: sin callbacks de intentos anteriores.
+ * Los requestIds abiertos se recuerdan para descartar sus respuestas tardías.
+ */
+export function resetSubmissions(state?: SubmissionState): SubmissionOutcome {
+  const superseded = rememberSuperseded(state?.superseded ?? [], [
+    state?.answer.requestId ?? null,
+    state?.vote.requestId ?? null,
+  ]);
+  return {
+    state: { ...idleSubmissions(), superseded },
+    refresh: false,
+    error: null,
+  };
 }
 
 // --- Mensajes de envío (misma forma que el protocolo actual) ---------------

@@ -56,7 +56,7 @@ import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
-import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, resetSubmissions, submissionDisconnected, submissionExpired, submissionFailed, submissionSent, submissionStateReceived, voteSubmissionMessage, type SubmissionOutcome, type SubmissionState } from './action-state';
+import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, resetSubmissions, submissionDisconnected, submissionExpired, submissionError, submissionSent, submissionStateReceived, voteSubmissionMessage, type SubmissionOutcome, type SubmissionState } from './action-state';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
@@ -1321,7 +1321,7 @@ function applySubmission(outcome: SubmissionOutcome) {
 /** Vuelve a idle al salir de la sala o al empezar ronda: sin callbacks viejos. */
 function resetSubmissionActions() {
   submissionTimers.clear();
-  submissions.value = resetSubmissions().state;
+  submissions.value = resetSubmissions(submissions.value).state;
 }
 /** Reconcilia los envíos con el estado autoritativo en cada `match.state`. */
 function syncSubmissionActions() {
@@ -1338,10 +1338,11 @@ function syncSubmissionActions() {
  */
 function reconcileSubmissionError(requestId: string | null, code: string | null, message: string): boolean {
   if (!requestId || (code && isSessionCleanupCode(code))) return false;
-  const outcome = submissionFailed(submissions.value, requestId, message);
-  if (!outcome.refresh) return false;
-  applySubmission(outcome);
-  return true;
+  const result = submissionError(submissions.value, requestId, message);
+  // Un error de un intento anterior se descarta aquí: nunca llega al banner
+  // genérico ni inicia una reconciliación del intento vigente.
+  if (result.kind === 'current') applySubmission(result.outcome);
+  return result.kind !== 'foreign';
 }
 // Valoración editorial (👍/👎): no toca votos ni resultados. El servidor
 // deriva la pregunta del estado autoritativo; aquí solo viaja el valor.
