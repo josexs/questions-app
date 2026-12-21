@@ -94,8 +94,10 @@ export async function expectVotingAnonymity(
     page.getByText('Los votos se revelan al cerrar la votación.'),
   ).toBeVisible();
   await expect(page.getByText(/\d+ votos?/)).toHaveCount(0);
-  const main = page.locator('main');
-  for (const alias of aliases) await expect(main).not.toContainText(alias);
+  // Los alias solo pueden aparecer en la lista de pendientes (participación);
+  // nunca dentro del grid de respuestas.
+  const cards = page.locator('.vote-grid');
+  for (const alias of aliases) await expect(cards).not.toContainText(alias);
 }
 
 /** Selecciona la respuesta con ese texto y confirma, sin asumir el resultado. */
