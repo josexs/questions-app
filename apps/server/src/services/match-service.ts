@@ -339,7 +339,16 @@ export class MatchService {
     // Sin reparto de manos (Fase G): cada ronda ofrece las respuestas
     // propias de su unidad y los envíos las referencian sin consumirlas.
     const question = this.pickQuestion(decks, [], config.mode);
-    state = startMatch(state, { nowMs, question, rng: this.rng });
+    // Snapshot del mazo para esta partida: las rondas restantes se eligen ya,
+    // así un cambio de contenido no altera una partida en curso.
+    const used = [question.id];
+    const questionQueue = [];
+    for (let i = 1; i < config.rounds; i += 1) {
+      const next = this.pickQuestion(decks, used, config.mode);
+      used.push(next.id);
+      questionQueue.push(next);
+    }
+    state = startMatch(state, { nowMs, question, questionQueue, rng: this.rng });
 
     try {
       await this.saveMatch(room._id, state, undefined, startedAt);
@@ -475,14 +484,16 @@ export class MatchService {
         }
         if (canAdvanceFromResults(state, nowMs)) {
           try {
-            const decks = this.decksFor(state.config.mode);
             const isLast = state.currentRoundIndex + 1 >= state.config.rounds;
             let next: MatchState;
             if (isLast) {
               next = finishMatch(state);
               completedAt = nowIso();
             } else {
-              const question = this.pickQuestion(decks, state.usedQuestionIds, state.config.mode);
+              // Con cola fijada no se consulta el mazo mutable: la partida
+              // termina con el contenido con el que empezó.
+              const queued = state.questionQueue?.[0];
+              const question = queued ?? this.pickQuestion(this.decksFor(state.config.mode), state.usedQuestionIds, state.config.mode);
               next = advanceRound(state, { nowMs, question });
             }
             persistIfChanged(next);

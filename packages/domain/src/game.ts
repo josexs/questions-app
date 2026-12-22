@@ -109,6 +109,13 @@ export interface MatchState {
   rounds: RoundState[];
   currentRoundIndex: number;
   usedQuestionIds: string[];
+  /**
+   * Preguntas ya elegidas para las rondas restantes al iniciar la partida.
+   * Es el snapshot del mazo de esta partida: cambios posteriores del
+   * contenido no la alteran. Opcional por compatibilidad con partidas
+   * guardadas antes de existir.
+   */
+  questionQueue?: QuestionCard[];
 }
 
 export type DomainErrorCode =
@@ -341,6 +348,8 @@ function isEligible(round: RoundState, playerId: string): boolean {
 export function startMatch(state: MatchState, input: {
   nowMs: number;
   question: QuestionCard;
+  /** Preguntas de las rondas restantes, ya elegidas del mazo al iniciar. */
+  questionQueue?: QuestionCard[];
   rng: () => number; // reserved for future deterministic choices; not used directly here
 }): MatchState {
   if (state.status !== 'pending') throw new DomainError('MATCH_ALREADY_STARTED', 'La partida ya comenzó.');
@@ -357,6 +366,9 @@ export function startMatch(state: MatchState, input: {
   next.currentRoundIndex = 0;
   next.usedQuestionIds.push(input.question.id);
   next.rounds.push(createRound(0, next, input.question, input.nowMs));
+  if (input.questionQueue?.length) {
+    next.questionQueue = structuredClone(input.questionQueue);
+  }
   return next;
 }
 
@@ -648,16 +660,21 @@ export function advanceRound(state: MatchState, input: {
     return next;
   }
 
-  if (!input.question) throw new DomainError('NO_QUESTIONS', 'Se requiere pregunta para la siguiente ronda.');
-  if (input.question.mode !== next.config.mode) throw new DomainError('INVALID_CONFIG', 'La pregunta no corresponde al modo de la partida.');
-  if (next.usedQuestionIds.includes(input.question.id)) {
+  // La cola manda: es el contenido congelado al iniciar la partida. Las
+  // partidas antiguas sin cola siguen usando la pregunta que pasa el servidor.
+  const queued = next.questionQueue?.[0];
+  const question = queued ?? input.question;
+  if (!question) throw new DomainError('NO_QUESTIONS', 'Se requiere pregunta para la siguiente ronda.');
+  if (question.mode !== next.config.mode) throw new DomainError('INVALID_CONFIG', 'La pregunta no corresponde al modo de la partida.');
+  if (next.usedQuestionIds.includes(question.id)) {
     // Allow but warn? Better reject to keep deterministic/no repeats.
     throw new DomainError('INVALID_CONFIG', 'La pregunta ya fue usada.');
   }
+  if (queued) next.questionQueue = next.questionQueue!.slice(1);
 
   next.currentRoundIndex = nextIndex;
-  next.usedQuestionIds.push(input.question.id);
-  next.rounds.push(createRound(nextIndex, next, input.question, input.nowMs));
+  next.usedQuestionIds.push(question.id);
+  next.rounds.push(createRound(nextIndex, next, question, input.nowMs));
   return next;
 }
 

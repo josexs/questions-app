@@ -451,3 +451,30 @@ test('3 clients over WebSocket: create, join, start, submit, vote stay in sync',
     await built.app.close();
   }
 });
+
+test('snapshot del mazo: una partida en curso no depende del contenido recargado', async () => {
+  const ctx = await setupServices();
+  try {
+    const ids = await publishUnits(ctx.studioStore, ctx.matchService, { count: 2, prefix: 'orig' });
+    const { code, sessions } = await createRoomWithPlayers(ctx.roomService, ['Ana', 'Beto'], { rounds: 2 });
+    const [s1] = sessions as [typeof sessions[0]];
+    const view0 = await ctx.matchService.startMatch(code, s1.sessionToken);
+    const q1 = view0.match!.round!.question.id;
+    const room = await ctx.roomService.getRoomStateByCode(code);
+    const saved = await ctx.gameStore.findMatch(room.id);
+    // La cola se persiste con la partida.
+    assert.equal(saved!.state.questionQueue?.length, 1);
+    const q2 = saved!.state.questionQueue![0]!.id;
+    assert.deepEqual([q1, q2].sort(), [...ids].sort());
+
+    // El contenido publicado se vacía en caliente: la partida sigue con su
+    // snapshot y puede avanzar sin consultar el mazo mutable.
+    ctx.matchService.setPublishedCards([]);
+    await ctx.matchService.tick(code, Date.now() + 120_000);
+    await ctx.matchService.tick(code, Date.now() + 240_000);
+    const view1 = await ctx.matchService.forPlayer(code, s1.sessionToken, true);
+    assert.equal(view1.match!.round!.question.id, q2);
+  } finally {
+    await cleanup(ctx);
+  }
+});

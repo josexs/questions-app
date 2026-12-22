@@ -7,6 +7,7 @@ import {
   rankByScore,
   roundHasTie,
   standingRows,
+  tallyRows,
   type MatchSummaryLike,
 } from '../src/results.js';
 
@@ -78,4 +79,68 @@ test('resumen sin datos: no rompe la pantalla', () => {
   assert.deepEqual(championRows([]), []);
   assert.equal(championTitle([]), 'Partida terminada');
   assert.deepEqual(featuredRounds(empty), []);
+});
+
+test('tallyRows: recuento agregado, orden por votos y letra original', () => {
+  const rows = tallyRows(
+    [
+      { anonymousId: 'a1', text: 'Primera' },
+      { anonymousId: 'a2', text: 'Segunda' },
+      { anonymousId: 'a3', text: 'Tercera' },
+    ],
+    { a1: 1, a2: 2, a3: 0 },
+    ['a2'],
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.letter, r.votes, r.share, r.winner]),
+    [
+      ['B', 2, 67, true],
+      ['A', 1, 33, false],
+      ['C', 0, 0, false],
+    ],
+  );
+});
+
+test('tallyRows: empate conserva el orden de revelado y marca a ambos', () => {
+  const rows = tallyRows(
+    [
+      { anonymousId: 'a1', text: 'Una' },
+      { anonymousId: 'a2', text: 'Otra' },
+    ],
+    { a1: 1, a2: 1 },
+    ['a1', 'a2'],
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.anonymousId, r.share, r.winner]),
+    [
+      ['a1', 50, true],
+      ['a2', 50, true],
+    ],
+  );
+});
+
+test('tallyRows: sin votos no divide por cero y muestra todas las respuestas', () => {
+  const rows = tallyRows(
+    [
+      { anonymousId: 'a1', text: 'Una' },
+      { anonymousId: 'a2', text: 'Otra' },
+    ],
+    {},
+    [],
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.votes, r.share]),
+    [
+      [0, 0],
+      [0, 0],
+    ],
+  );
+});
+
+test('tallyRows: listas vacías o ganadores desconocidos no rompen', () => {
+  assert.deepEqual(tallyRows([], { a1: 3 }, ['a1']), []);
+  const rows = tallyRows([{ anonymousId: 'a1', text: 'Una' }], { a1: 1 }, [
+    'zz',
+  ]);
+  assert.equal(rows[0]?.winner, false);
 });

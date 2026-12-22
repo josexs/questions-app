@@ -91,3 +91,47 @@ export function featuredRounds(summary: MatchSummaryLike): SummaryRound[] {
 export function roundHasTie(round: SummaryRound): boolean {
   return round.winningAnswers.length > 1;
 }
+
+export interface TallyRow {
+  anonymousId: string;
+  /** Letra original de la respuesta (A, B, C…) según el orden de revelado. */
+  letter: string;
+  text: string;
+  votes: number;
+  /** Porcentaje entero sobre el total de votos (0 si no hubo ninguno). */
+  share: number;
+  /** La respuesta recibió el máximo de votos de la ronda. */
+  winner: boolean;
+}
+
+/**
+ * Recuento agregado y anónimo de una ronda para la pantalla de resultados.
+ *
+ * Solo usa datos ya públicos (`revealedAnswers` y `voteCountsByAnonymousId`):
+ * nunca recibe votantes ni el destino individual de cada voto. Conserva la
+ * letra original de cada respuesta y ordena por votos (estable en empates).
+ */
+export function tallyRows(
+  revealedAnswers: Array<{ anonymousId: string; text: string }>,
+  voteCounts: Record<string, number>,
+  winningAnonymousIds: readonly string[],
+): TallyRow[] {
+  const total = revealedAnswers.reduce(
+    (sum, answer) => sum + (voteCounts[answer.anonymousId] ?? 0),
+    0,
+  );
+  const winners = new Set(winningAnonymousIds);
+  return revealedAnswers
+    .map((answer, index) => {
+      const votes = voteCounts[answer.anonymousId] ?? 0;
+      return {
+        anonymousId: answer.anonymousId,
+        letter: String.fromCharCode(65 + index),
+        text: answer.text,
+        votes,
+        share: total === 0 ? 0 : Math.round((votes / total) * 100),
+        winner: winners.has(answer.anonymousId),
+      };
+    })
+    .sort((a, b) => b.votes - a.votes);
+}

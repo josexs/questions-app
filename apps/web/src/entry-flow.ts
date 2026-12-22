@@ -150,10 +150,10 @@ export function terminalRoomAction(opts: {
 }): TerminalRoomAction {
   if (!opts.currentRoomCode || opts.incomingRoomCode !== opts.currentRoomCode) return 'ignore';
   if (opts.roomStatus !== 'expired' && opts.roomStatus !== 'finished') return 'ignore';
-  // La sala terminada llega antes que el match terminado: con una partida en
-  // pantalla se conserva la vista (resultados + revancha) y se deja que el
-  // siguiente match.state actualice. `expired` sí limpia siempre.
-  if (opts.roomStatus === 'finished' && opts.view === 'game' && opts.matchStatus !== null) {
+  // La sala terminada llega antes que el match terminado (y en una
+  // restauración el snapshot aún puede estar en camino): en la vista de juego
+  // se conserva siempre la pantalla final + revancha. `expired` sí limpia.
+  if (opts.roomStatus === 'finished' && opts.view === 'game') {
     return 'keep-match';
   }
   return 'notice-and-home';
