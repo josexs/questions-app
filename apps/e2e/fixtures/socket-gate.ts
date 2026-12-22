@@ -11,6 +11,8 @@ import type { Page, WebSocketRoute } from '@playwright/test';
 export interface SocketGate {
   /** Frames cliente→servidor reenviados al servidor (texto JSON). */
   clientFrames: string[];
+  /** Frames servidor→cliente recibidos, antes de congelar o descartar. */
+  serverFrames: string[];
   /**
    * Congela los frames servidor→cliente que cumplan: se retienen en orden.
    * Permite simular confirmaciones perdidas o tardías de forma determinista.
@@ -39,6 +41,7 @@ export interface SocketGate {
 
 export async function installSocketGate(page: Page): Promise<SocketGate> {
   const clientFrames: string[] = [];
+  const serverFrames: string[] = [];
   const frozen: string[] = [];
   let blocked = false;
   let drop: ((text: string) => boolean) | null = null;
@@ -66,6 +69,7 @@ export async function installSocketGate(page: Page): Promise<SocketGate> {
     server.onMessage((message) => {
       const text =
         typeof message === 'string' ? message : message.toString('utf8');
+      serverFrames.push(text);
       if (drop && drop(text)) {
         drop = null;
         return;
@@ -80,6 +84,7 @@ export async function installSocketGate(page: Page): Promise<SocketGate> {
 
   return {
     clientFrames,
+    serverFrames,
     freezeServer(predicate) {
       freeze = predicate;
     },

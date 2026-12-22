@@ -121,6 +121,14 @@ export async function voteFor(page: Page, answerText: string): Promise<void> {
   ).toBeVisible();
 }
 
+/** Confirma la modal de abandono de sala que ya está abierta. */
+export async function confirmLeave(page: Page): Promise<void> {
+  await expect(
+    page.getByRole('dialog', { name: '¿Abandonar la sala?' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Abandonar sala' }).click();
+}
+
 export async function waitForResults(page: Page): Promise<void> {
   await expect(page.getByText(/La más votada · ronda/)).toBeVisible();
 }

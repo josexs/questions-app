@@ -11,6 +11,7 @@ import {
   waitForResults,
   waitForVoting,
   type MatchConfig,
+  confirmLeave,
 } from '../fixtures/match';
 
 const CONFIG: MatchConfig = {
@@ -131,6 +132,7 @@ test('E2E-02D · salida durante votación: contador y autovoto usan jugadores ac
 
   // Carla sale de la sala durante la votación.
   await carla.page.getByRole('button', { name: 'Inicio', exact: true }).click();
+  await confirmLeave(carla.page);
 
   await expect(ana.page.getByText('0/2')).toBeVisible();
   await expect(

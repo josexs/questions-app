@@ -60,6 +60,7 @@ import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, reset
 import { attemptHostAction, hostActionDisconnected, hostActionError, hostActionExpired, hostActionStateReceived, hostRequestId, idleHostAction, resetHostAction, type HostActionKind, type HostActionState, type HostOutcome } from './host-action-state';
 import { attemptRatingAction, idleRatingAction, idleRatingQuery, ratingActionConfirmed, ratingActionDisconnected, ratingActionError, ratingActionExpired, ratingQueryInvalidated, ratingQueryReceived, ratingQueryRequestId, ratingQueryStarted, ratingRequestId, resetRatingAction, type RatingActionState, type RatingOutcome, type RatingQueryState } from './rating-action-state';
 import { createActionTimers } from './action-timers';
+import { useLeaveConfirmation } from './leave-confirmation';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows, tallyRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
@@ -1313,6 +1314,19 @@ function acceptAdultInLobby() {
   sendSessionRequest({ v: '1.0', type: 'room.accept_adult', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
   flashNotice('Aviso +18 aceptado.');
 }
+// Confirmación de abandono: la modal decide; leaveRoom() ejecuta.
+// La lógica (foco, teclado, cierre por limpieza automática) vive en el
+// composable testeable leave-confirmation.ts.
+const leaveCancelButton = ref<HTMLButtonElement | null>(null);
+const leaveConfirmButton = ref<HTMLButtonElement | null>(null);
+const leave = useLeaveConfirmation({
+  leave: leaveRoom,
+  canAbandon: () => !!me.value || !!room.value,
+  cancelButton: leaveCancelButton,
+  confirmButton: leaveConfirmButton,
+});
+// Refs de nivel superior: la plantilla las desenvuelve automáticamente.
+const { open: leaveOpen, busy: leaveBusy } = leave;
 function leaveRoom() {
   if (me.value) {
     sendSessionRequest({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
@@ -1497,7 +1511,7 @@ function resetRatingFeedback(questionCardId: string | null) {
     <div class="bg-noise"></div>
     <header class="topbar" :class="{ 'topbar-admin': view === 'admin', 'topbar-home': view === 'home' }">
       <div class="topbar-inner">
-        <button class="brand" @click="leaveRoom" aria-label="Ir al inicio">
+        <button class="brand" @click="leave.request" aria-label="Ir al inicio">
           <BrandLogo />
         </button>
         <div class="top-status">
@@ -1857,7 +1871,7 @@ function resetRatingFeedback(questionCardId: string | null) {
               No hemos recibido confirmación del servidor.
               <button class="link-btn" @click="refreshMatch">Comprobar estado</button>
             </p>
-            <button class="cta ghost big full-mobile" @click="leaveRoom">Salir de la sala</button>
+            <button class="cta ghost big full-mobile" @click="leave.request">Salir de la sala</button>
           </div>
         </div>
       </div>
@@ -1868,7 +1882,7 @@ function resetRatingFeedback(questionCardId: string | null) {
       <div class="section-head narrow center compact-head">
         <h1 class="display small">Recuperando <span class="pink">la mesa…</span></h1>
         <p class="lede">Sincronizando el estado de la partida con el servidor.</p>
-        <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
+        <button class="cta ghost big full-mobile" @click="leave.request">Volver al inicio</button>
       </div>
     </main>
     <main v-else-if="view === 'game' && room && match" class="screen round">
@@ -1947,7 +1961,7 @@ function resetRatingFeedback(questionCardId: string | null) {
             <p class="muted-note">Tú decides cuándo: la revancha mantiene la configuración y el modo actuales.</p>
           </template>
           <p v-else class="muted-note waiting-host">Esperando a que el anfitrión inicie la revancha…</p>
-          <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
+          <button class="cta ghost big full-mobile" @click="leave.request">Volver al inicio</button>
         </div>
       </template>
 
@@ -2132,8 +2146,27 @@ function resetRatingFeedback(questionCardId: string | null) {
 
     <footer class="footer">
       <span>Caos en la Mesa · {{ room ? `sala ${room.code} · ${modeLabel}` : 'salas privadas en tiempo real' }}</span>
-      <button class="navpill subtle-pill" @click="leaveRoom">Inicio</button>
+      <button class="navpill subtle-pill" @click="leave.request">Inicio</button>
     </footer>
+
+    <div v-if="leaveOpen" class="modal-backdrop">
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="leave-title"
+        aria-describedby="leave-desc"
+        @keydown="leave.onKeydown"
+      >
+        <p class="eyebrow">Antes de irte</p>
+        <h2 id="leave-title" class="modal-title">¿Abandonar la sala?</h2>
+        <p id="leave-desc" class="lede">Saldrás de la sala {{ room?.code ?? '' }} y dejarás de ocupar tu plaza. La partida seguirá sin ti.</p>
+        <div class="modal-actions">
+          <button ref="leaveCancelButton" type="button" class="cta ghost" @click="leave.cancel">Quedarme</button>
+          <button ref="leaveConfirmButton" type="button" class="cta danger" :disabled="leaveBusy" @click="leave.confirm">Abandonar sala</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -2551,5 +2584,15 @@ function resetRatingFeedback(questionCardId: string | null) {
   .display { font-size: 2rem; }
   .timer { min-width: 84px; padding: 10px 12px; }
   .timer strong { font-size: 1.45rem; }
+}
+/* Confirmación de abandono: hoja inferior en móvil, tarjeta centrada en escritorio. */
+.modal-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(8,7,12,.72); display: flex; align-items: flex-end; justify-content: center; padding: 16px; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+.modal { background: var(--surface); border: 1px solid var(--line); border-radius: 28px; padding: 24px; width: 100%; max-width: 520px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+.modal-title { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.8rem; margin: 0 0 8px; }
+.modal-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; }
+.cta.danger { background: var(--pink); color: #121018; box-shadow: 5px 5px 0 rgba(255,210,31,.45); }
+@media (min-width: 640px) {
+  .modal-backdrop { align-items: center; }
+  .modal-actions { flex-direction: row; justify-content: flex-end; }
 }
 </style>
