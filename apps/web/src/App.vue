@@ -733,7 +733,7 @@ socket.on((msg) => {
     // expired) while the tab was closed. Never pull the user into a dead room
     // on entry: drop the stale session and stay on home with an explanation.
     // Live rooms (waiting / in_progress) still restore as before.
-    if (incomingRoom.status === 'finished' || incomingRoom.status === 'expired') {
+    if (incomingRoom.status === 'expired') {
       // La vista se captura ANTES de cambiarla: una restauración tardía no debe
       // sacar al usuario del Content Studio ni mostrarle el aviso de la mesa.
       const outcome = deadRoomEntryOutcome({ view: view.value, notice: notice.value });
@@ -755,13 +755,13 @@ socket.on((msg) => {
     if (preserveDraft) {
       // Re-vinculación de mitad de partida: actualiza datos y resincroniza
       // sin borrar el borrador local ni forzar la vista.
-      if (msg.payload.room.status === 'in_progress' && view.value === 'lobby') enterGameView();
+      if ((msg.payload.room.status === 'in_progress' || msg.payload.room.status === 'finished') && view.value === 'lobby') enterGameView();
       refreshMatch();
       clockSync.ping();
       return;
     }
     match.value = null; selectedAnswer.value = null; votedId.value = null;
-    if (msg.payload.room.status === 'in_progress') { enterGameView(); refreshMatch(); }
+    if (msg.payload.room.status === 'in_progress' || msg.payload.room.status === 'finished') { enterGameView(); refreshMatch(); }
     else view.value = 'lobby';
     return;
   }
@@ -1864,6 +1864,13 @@ function resetRatingFeedback(questionCardId: string | null) {
     </main>
 
     <!-- GAME -->
+    <main v-else-if="view === 'game' && room && !match" class="screen round">
+      <div class="section-head narrow center compact-head">
+        <h1 class="display small">Recuperando <span class="pink">la mesa…</span></h1>
+        <p class="lede">Sincronizando el estado de la partida con el servidor.</p>
+        <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
+      </div>
+    </main>
     <main v-else-if="view === 'game' && room && match" class="screen round">
       <div class="phase-top compact-top">
         <div class="phase-meta">
