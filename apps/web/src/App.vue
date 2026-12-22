@@ -57,6 +57,9 @@ import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
 import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
 import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, resetSubmissions, submissionDisconnected, submissionExpired, submissionError, submissionRequestId, submissionSent, submissionStateReceived, voteSubmissionMessage, type SubmissionOutcome, type SubmissionState } from './action-state';
+import { attemptHostAction, hostActionDisconnected, hostActionError, hostActionExpired, hostActionStateReceived, hostRequestId, idleHostAction, resetHostAction, type HostActionKind, type HostActionState, type HostOutcome } from './host-action-state';
+import { attemptRatingAction, idleRatingAction, idleRatingQuery, ratingActionConfirmed, ratingActionDisconnected, ratingActionError, ratingActionExpired, ratingQueryInvalidated, ratingQueryReceived, ratingQueryRequestId, ratingQueryStarted, ratingRequestId, resetRatingAction, type RatingActionState, type RatingOutcome, type RatingQueryState } from './rating-action-state';
+import { createActionTimers } from './action-timers';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
@@ -168,6 +171,24 @@ const submissionTimers = createSubmissionTimers({
   setTimer: (fn, ms) => window.setTimeout(fn, ms),
   clearTimer: (id) => window.clearTimeout(id),
   onExpire: (kind, requestId) => applySubmission(submissionExpired(submissions.value, kind, requestId)),
+});
+// Acciones de anfitrión (iniciar/revancha) y valoración: máquinas propias,
+// con namespace de requestId y timeout identificado por intento.
+const hostAction = ref<HostActionState>(idleHostAction());
+const ratingAction = ref<RatingActionState>(idleRatingAction());
+// Solo la última consulta my_rating enviada puede aceptarse.
+const ratingQuery = ref<RatingQueryState>(idleRatingQuery());
+const hostTimers = createActionTimers<'host'>({
+  timeoutMs: 3000,
+  setTimer: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimer: (id) => window.clearTimeout(id),
+  onExpire: (_kind, requestId) => applyHost(hostActionExpired(hostAction.value, requestId)),
+});
+const ratingTimers = createActionTimers<'rating'>({
+  timeoutMs: 3000,
+  setTimer: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimer: (id) => window.clearTimeout(id),
+  onExpire: (_kind, requestId) => applyRating(ratingActionExpired(ratingAction.value, requestId)),
 });
 // Valoración editorial de la pregunta (👍/👎): nunca agregados, solo la propia.
 const myRating = ref<RatingValue | null>(null);
@@ -415,6 +436,8 @@ function handleTerminalRoom(status: string) {
   room.value = null; match.value = null;
   loading.value = false; error.value = null;
   resetSubmissionActions();
+  resetHostFeedback();
+  resetRatingFeedback(null);
   view.value = outcome.view;
   notice.value = outcome.notice;
 }
@@ -619,7 +642,12 @@ socket.onStatus((online) => {
   if (!online) {
     // Lo enviado sin veredicto queda sin confirmar: no se reenvía solo.
     applySubmission(submissionDisconnected(submissions.value));
+    applyHost(hostActionDisconnected(hostAction.value));
+    applyRating(ratingActionDisconnected(ratingAction.value));
+    ratingQuery.value = ratingQueryInvalidated();
     submissionTimers.clear();
+    hostTimers.clear();
+    ratingTimers.clear();
   }
   if (online) {
     // La conexión real (WS OPEN) es la fuente de verdad: reconcilia el boot
@@ -631,6 +659,8 @@ socket.onStatus((online) => {
     // o re-vincula la sesión en mitad de partida. Nunca ambas a la vez.
     retryPendingRestoreOnce();
     rebindSessionAfterReconnect();
+    // Misma ronda tras reconectar: recupera la valoración propia del servidor.
+    if (showRating.value) queryMyRating();
     // Tras un timeout de transporte la sesión se conserva: relanza la
     // restauración en el siguiente transporte útil (sin recarga).
     if (restoreAttempted && shouldAutoRestartRestore({
@@ -751,6 +781,16 @@ socket.on((msg) => {
         incomingRoomCode: nextRoom.code,
       });
       room.value = nextRoom;
+      // ACK directo de start/rematch (lleva requestId) o reconciliación por
+      // estado de sala: solo lo autoritativo confirma la operación.
+      const ackRequestId = typeof (msg as { requestId?: unknown }).requestId === 'string'
+        ? ((msg as { requestId?: string }).requestId as string)
+        : null;
+      applyHost(hostActionStateReceived(hostAction.value, {
+        requestId: ackRequestId,
+        roomStatus: nextRoom.status,
+        matchStatus: match.value?.status ?? null,
+      }));
       if (terminal === 'notice-and-home') { handleTerminalRoom(nextRoom.status); return; }
       if (terminal === 'keep-match') return;
       if (nextRoom.status === 'in_progress' && wasStatus !== 'in_progress' && me.value) {
@@ -785,10 +825,16 @@ socket.on((msg) => {
       // Nueva pregunta: olvida la valoración local y recupera la propia.
       myRating.value = null;
       ratingScope.value = ratingScopeKey(match.value.round);
+      resetRatingFeedback(match.value.round.question.id);
       queryMyRating();
     }
     // La confirmación de respuesta/voto siempre sale del estado del servidor.
     syncSubmissionActions();
+    // Una partida en curso también resuelve una acción de anfitrión pendiente.
+    applyHost(hostActionStateReceived(hostAction.value, {
+      roomStatus: room.value?.status ?? null,
+      matchStatus: match.value?.status ?? null,
+    }));
     return;
   }
   if (msg.type === 'match.hand') {
@@ -800,17 +846,30 @@ socket.on((msg) => {
     return;
   }
   if (msg.type === 'match.rating_confirmed') {
-    // Solo aplica a la pregunta visible: respuestas tardías de otra ronda se ignoran.
+    // Solo aplica a la pregunta visible y al intento vigente: respuestas
+    // tardías de otra ronda o de un intento anterior se ignoran.
     const qid = typeof msg.payload?.questionCardId === 'string' ? msg.payload.questionCardId : null;
     const val = msg.payload?.value === 'up' || msg.payload?.value === 'down' ? msg.payload.value : null;
-    if (qid && val && round.value && qid === round.value.question.id) myRating.value = val;
+    const rid = typeof (msg as { requestId?: unknown }).requestId === 'string'
+      ? ((msg as { requestId?: string }).requestId as string)
+      : null;
+    applyRating(ratingActionConfirmed(ratingAction.value, { requestId: rid, questionCardId: qid, value: val }, round.value?.question.id ?? null));
     return;
   }
   if (msg.type === 'match.my_rating') {
     const qid = typeof msg.payload?.questionCardId === 'string' ? msg.payload.questionCardId : null;
     const val = msg.payload?.value === 'up' || msg.payload?.value === 'down' ? msg.payload.value : null;
+    const rid = typeof (msg as { requestId?: unknown }).requestId === 'string'
+      ? ((msg as { requestId?: string }).requestId as string)
+      : null;
+    // Solo la respuesta de la consulta vigente; una antigua no toca nada.
+    const result = ratingQueryReceived(ratingQuery.value, ratingAction.value, { requestId: rid, questionCardId: qid, value: val }, round.value?.question.id ?? null);
+    if (!result.accepted) return;
+    ratingQuery.value = idleRatingQuery();
+    ratingAction.value = result.action;
+    if (result.confirmedValue) myRating.value = result.confirmedValue;
+    if (result.cleared) myRating.value = null;
     if (round.value && qid === round.value.question.id) {
-      myRating.value = val;
       ratingScope.value = ratingScopeKey(round.value);
     }
     return;
@@ -895,6 +954,16 @@ socket.on((msg) => {
       pendingCreateRequestId.value = null;
     }
     const serverMessage = typeof msg.payload?.message === 'string' ? msg.payload.message : errorText(code, msg.payload?.message);
+    if (!(code && isSessionCleanupCode(code))) {
+      // Un error de un intento anterior se descarta; uno vigente se resuelve
+      // con el estado autoritativo antes de pintar nada.
+      const hostResult = hostActionError(hostAction.value, errRequestId, serverMessage, room.value?.status ?? null);
+      if (hostResult.kind === 'current') { applyHost(hostResult.outcome); return; }
+      if (hostResult.kind === 'stale') return;
+      const ratingResult = ratingActionError(ratingAction.value, errRequestId, serverMessage);
+      if (ratingResult.kind === 'current') { applyRating(ratingResult.outcome); return; }
+      if (ratingResult.kind === 'stale') return;
+    }
     // Error de un envío pendiente: no se pinta aún. El estado del servidor
     // decide si era un rechazo real o un duplicado ya registrado.
     if (reconcileSubmissionError(errRequestId, code, serverMessage)) return;
@@ -1263,6 +1332,8 @@ function leaveRoom() {
   freeText.value = '';
   showAnswerForm.value = false;
   resetSubmissionActions();
+  resetHostFeedback();
+  resetRatingFeedback(null);
   view.value = 'home';
 }
 function copyCode() {
@@ -1271,17 +1342,37 @@ function copyCode() {
   if (navigator.clipboard) navigator.clipboard.writeText(`${room.value.code} · ${link}`).catch(() => {});
   flashNotice(`Código ${room.value.code} copiado. ¡Compártelo!`);
 }
+function applyHost(outcome: HostOutcome) {
+  hostAction.value = outcome.state;
+  if (outcome.refresh) refreshMatch();
+  if (outcome.error) error.value = outcome.error;
+}
+/** Inicia o pide revancha con un intento identificado; nunca reintenta solo. */
+function sendHostAction(kind: HostActionKind) {
+  if (!me.value || hostAction.value.status === 'sending') return;
+  error.value = null;
+  const rid = hostRequestId(reqId());
+  const attempt = attemptHostAction(hostAction.value, kind, rid, socket.connected, () =>
+    sendSessionRequest({
+      v: '1.0',
+      type: kind === 'start' ? 'match.start' : 'match.rematch',
+      requestId: rid,
+      payload: { roomCode: me.value!.roomCode, sessionToken: me.value!.sessionToken },
+    }),
+  );
+  if (!attempt.sent) {
+    // Sin transporte no hay operación: aviso inmediato, sin loading falso.
+    error.value = OFFLINE_ACTION_MESSAGE;
+    return;
+  }
+  hostAction.value = attempt.state;
+  hostTimers.arm('host', rid);
+}
 function startMatch() {
-  if (!me.value) return;
-  error.value = null; actionLoading.value = true;
-  sendSessionRequest({ v: '1.0', type: 'match.start', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
-  setTimeout(() => { actionLoading.value = false; }, 3000);
+  sendHostAction('start');
 }
 function requestRematch() {
-  if (!me.value || actionLoading.value) return;
-  error.value = null; actionLoading.value = true;
-  sendSessionRequest({ v: '1.0', type: 'match.rematch', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
-  setTimeout(() => { actionLoading.value = false; }, 3000);
+  sendHostAction('rematch');
 }
 function sendAnswer() {
   if (!me.value || !canSubmit.value || submissions.value.answer.status === 'sending') return;
@@ -1346,22 +1437,50 @@ function reconcileSubmissionError(requestId: string | null, code: string | null,
 }
 // Valoración editorial (👍/👎): no toca votos ni resultados. El servidor
 // deriva la pregunta del estado autoritativo; aquí solo viaja el valor.
-function sendRating(value: RatingValue) {
-  if (!me.value || !showRating.value || ratingLoading.value) return;
-  error.value = null; ratingLoading.value = true;
-  const sent = sendSessionRequest({
-    v: '1.0', type: 'match.rate_question', requestId: reqId(),
-    payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken, value },
-  });
-  if (!sent) error.value = OFFLINE_ACTION_MESSAGE;
-  setTimeout(() => { ratingLoading.value = false; }, 3000);
+function applyRating(outcome: RatingOutcome) {
+  ratingAction.value = outcome.state;
+  if (outcome.confirmedValue) myRating.value = outcome.confirmedValue;
+  if (outcome.cleared) myRating.value = null;
+  if (outcome.query) queryMyRating();
+  if (outcome.error) error.value = outcome.error;
 }
+function sendRating(value: RatingValue) {
+  if (!me.value || !showRating.value || ratingAction.value.status === 'sending') return;
+  error.value = null;
+  const rid = ratingRequestId(reqId());
+  const attempt = attemptRatingAction(ratingAction.value, round.value?.question.id ?? null, rid, socket.connected, () =>
+    sendSessionRequest({
+      v: '1.0', type: 'match.rate_question', requestId: rid,
+      payload: { roomCode: me.value!.roomCode, sessionToken: me.value!.sessionToken, value },
+    }),
+  );
+  if (!attempt.sent) {
+    error.value = OFFLINE_ACTION_MESSAGE;
+    return;
+  }
+  ratingAction.value = attempt.state;
+  // Un envío nuevo invalida cualquier consulta pendiente anterior.
+  ratingQuery.value = ratingQueryInvalidated();
+  ratingTimers.arm('rating', rid);
+}
+/** Consulta de solo lectura: recupera o verifica la valoración propia. */
 function queryMyRating() {
   if (!me.value) return;
+  const rid = ratingQueryRequestId(reqId());
+  ratingQuery.value = ratingQueryStarted(rid);
   sendSessionRequest({
-    v: '1.0', type: 'match.my_rating', requestId: reqId(),
+    v: '1.0', type: 'match.my_rating', requestId: rid,
     payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken },
   });
+}
+function resetHostFeedback() {
+  hostTimers.clear();
+  hostAction.value = resetHostAction().state;
+}
+function resetRatingFeedback(questionCardId: string | null) {
+  ratingTimers.clear();
+  ratingQuery.value = ratingQueryInvalidated();
+  ratingAction.value = resetRatingAction(ratingAction.value, questionCardId).state;
 }
 </script>
 
@@ -1721,11 +1840,15 @@ function queryMyRating() {
           </div>
           </template>
           <div class="lobby-cta-wrap">
-            <button v-if="isHost && !editingConfig && room.status === 'waiting'" class="cta ghost full-mobile" :disabled="actionLoading" @click="startEditConfig">Editar configuración</button>
-            <button v-if="isHost" class="cta big full-mobile" :disabled="actionLoading || savingConfig || connectedPlayers.length < 2" @click="startMatch">
-              {{ connectedPlayers.length < 2 ? 'Faltan jugadores (mín. 2)' : actionLoading ? 'Empezando…' : 'Empezar partida' }}
+            <button v-if="isHost && !editingConfig && room.status === 'waiting'" class="cta ghost full-mobile" :disabled="actionLoading || hostAction.status === 'sending'" @click="startEditConfig">Editar configuración</button>
+            <button v-if="isHost" class="cta big full-mobile" :disabled="hostAction.status === 'sending' || savingConfig || connectedPlayers.length < 2" @click="startMatch">
+              {{ connectedPlayers.length < 2 ? 'Faltan jugadores (mín. 2)' : hostAction.status === 'sending' ? 'Empezando…' : 'Empezar partida' }}
             </button>
             <p v-else class="muted-note">Esperando a que el anfitrión inicie la partida…</p>
+            <p v-if="isHost && hostAction.status === 'unknown'" class="muted-note submit-note">
+              No hemos recibido confirmación del servidor.
+              <button class="link-btn" @click="refreshMatch">Comprobar estado</button>
+            </p>
             <button class="cta ghost big full-mobile" @click="leaveRoom">Salir de la sala</button>
           </div>
         </div>
@@ -1801,7 +1924,11 @@ function queryMyRating() {
 
         <div class="action-row final-actions">
           <template v-if="isHost">
-            <button class="cta big full-mobile" :disabled="actionLoading" @click="requestRematch">{{ actionLoading ? 'Empezando…' : 'Jugar revancha' }}</button>
+            <button class="cta big full-mobile" :disabled="hostAction.status === 'sending'" @click="requestRematch">{{ hostAction.status === 'sending' ? 'Empezando…' : 'Jugar revancha' }}</button>
+            <p v-if="hostAction.status === 'unknown'" class="muted-note submit-note">
+              No hemos recibido confirmación del servidor.
+              <button class="link-btn" @click="refreshMatch">Comprobar estado</button>
+            </p>
             <p class="muted-note">Tú decides cuándo: la revancha mantiene la configuración y el modo actuales.</p>
           </template>
           <p v-else class="muted-note waiting-host">Esperando a que el anfitrión inicie la revancha…</p>
@@ -1943,10 +2070,14 @@ function queryMyRating() {
           <div v-if="showRating" class="panel rate-panel">
             <div class="panel-head"><h2>¿Te ha gustado esta pregunta?</h2></div>
             <div class="rate-row">
-              <button class="rate-btn" :class="{ picked: myRating === 'up' }" :disabled="ratingLoading" @click="sendRating('up')">👍 Me ha gustado</button>
-              <button class="rate-btn" :class="{ picked: myRating === 'down' }" :disabled="ratingLoading" @click="sendRating('down')">👎 No me ha gustado</button>
+              <button class="rate-btn" :class="{ picked: myRating === 'up' }" :disabled="ratingAction.status === 'sending'" @click="sendRating('up')">👍 Me ha gustado</button>
+              <button class="rate-btn" :class="{ picked: myRating === 'down' }" :disabled="ratingAction.status === 'sending'" @click="sendRating('down')">👎 No me ha gustado</button>
             </div>
             <p v-if="myRating" class="muted-note">Tu valoración: {{ myRating === 'up' ? '👍' : '👎' }} — puedes cambiarla mientras la partida siga abierta.</p>
+            <p v-if="ratingAction.status === 'unknown'" class="muted-note submit-note">
+              No hemos podido confirmar tu valoración.
+              <button class="link-btn" @click="queryMyRating">Comprobar valoración</button>
+            </p>
           </div>
           <div class="panel leaderboard">
             <div class="panel-head"><h2>Clasificación</h2><span class="muted-note">Ronda {{ match.currentRoundIndex + 1 }} de {{ match.config.rounds }}</span></div>
