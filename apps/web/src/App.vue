@@ -61,7 +61,7 @@ import { attemptHostAction, hostActionDisconnected, hostActionError, hostActionE
 import { attemptRatingAction, idleRatingAction, idleRatingQuery, ratingActionConfirmed, ratingActionDisconnected, ratingActionError, ratingActionExpired, ratingQueryInvalidated, ratingQueryReceived, ratingQueryRequestId, ratingQueryStarted, ratingRequestId, resetRatingAction, type RatingActionState, type RatingOutcome, type RatingQueryState } from './rating-action-state';
 import { createActionTimers } from './action-timers';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
-import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
+import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows, tallyRows } from './results';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
 import {
   REPLACED_CLOSE_CODE,
@@ -599,6 +599,14 @@ const winningTexts = computed(() => {
     return { anonymousId: aid, text: ans?.text ?? '—', votes: result.votesByAnonymousAnswerId[aid] ?? 0 };
   });
 });
+// Recuento agregado y anónimo de la ronda para resultados: solo datos ya
+// públicos (respuestas reveladas y recuentos), nunca votantes ni destinos.
+const tally = computed(() => tallyRows(
+  round.value?.revealedAnswers ?? [],
+  round.value?.voteCountsByAnonymousId ?? {},
+  round.value?.result?.winningAnonymousIds ?? [],
+));
+const tallyTotalVotes = computed(() => tally.value.reduce((sum, row) => sum + row.votes, 0));
 const iSubmitted = computed(() => !!me.value && (round.value?.submittedPlayerIds.includes(me.value.playerId) ?? false));
 const iVoted = computed(() => !!me.value && (round.value?.votedPlayerIds.includes(me.value.playerId) ?? false));
 // El servidor decide con elegibles que siguen activos; la sala es la fuente
@@ -2092,6 +2100,20 @@ function resetRatingFeedback(questionCardId: string | null) {
               </div>
             </div>
           </div>
+          <div v-if="tally.length" class="panel tally-panel">
+            <div class="panel-head"><h2>Recuento de votos</h2><span class="muted-note">{{ votesLabel(tallyTotalVotes) }} en total</span></div>
+            <div class="tally-list">
+              <div v-for="row in tally" :key="row.anonymousId" class="tally-row" :class="{ top: row.winner }">
+                <span class="tally-letter">{{ row.letter }}</span>
+                <div class="tally-body">
+                  <p class="tally-text">{{ row.text }}</p>
+                  <div class="tally-bar-wrap"><div class="tally-bar" :style="{ width: Math.max(4, row.share) + '%' }"></div></div>
+                </div>
+                <span class="tally-votes">{{ votesLabel(row.votes) }}</span>
+              </div>
+            </div>
+            <p v-if="tallyTotalVotes === 0" class="muted-note">Nadie votó esta ronda.</p>
+          </div>
           <div class="panel next-panel">
             <p class="eyebrow">Siguiente</p>
             <h3>{{ match.currentRoundIndex + 1 >= match.config.rounds ? 'Final de la partida' : `Ronda ${match.currentRoundIndex + 2} de ${match.config.rounds}` }}</h3>
@@ -2389,6 +2411,15 @@ function resetRatingFeedback(questionCardId: string | null) {
 .pending-chip.offline { border-style: dashed; opacity: .7; }
 .pending-offline { color: var(--muted); font-weight: 600; }
 .pending-done { margin: 0; color: var(--muted); font-size: .86rem; }
+.tally-list { display: grid; gap: 10px; margin-top: 12px; }
+.tally-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 2px solid transparent; border-radius: 14px; background: rgba(255,255,255,.04); min-width: 0; }
+.tally-row.top { border-color: var(--acid); background: rgba(255,210,31,.1); }
+.tally-letter { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: rgba(255,255,255,.12); font-weight: 800; font-size: .8rem; }
+.tally-body { min-width: 0; flex: 1; }
+.tally-text { margin: 0 0 6px; font-size: .9rem; line-height: 1.35; overflow-wrap: anywhere; }
+.tally-bar-wrap { height: 6px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; }
+.tally-bar { height: 100%; border-radius: 999px; background: var(--acid); }
+.tally-votes { flex: none; font-size: .8rem; font-weight: 700; color: var(--muted); white-space: nowrap; }
 .vote-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 18px 0 8px; }
 .vote-card { background: #f6f2e8; color: #121018; border: 3px solid transparent; border-radius: 22px; padding: 18px; text-align: left; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,.18); transition: transform .14s; min-width: 0; width: 100%; }
 .vote-card:hover:not(:disabled) { transform: translateY(-2px); }
