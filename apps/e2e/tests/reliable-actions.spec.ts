@@ -254,3 +254,60 @@ test('E2E-RA-06 · error antiguo de inicio no aparece; uno ajeno sí', async ({
   );
   await expect(ana.page.getByText('Error ajeno visible')).toBeVisible();
 });
+
+test('E2E-RA-07 · una respuesta antigua de my_rating no confirma la valoración nueva', async ({
+  newPlayer,
+}) => {
+  test.slow();
+  const ana = await newPlayer('Ana');
+  const beto = await newPlayer('Beto');
+  const carla = await newPlayer('Carla');
+  const gate = await gatePlayer(ana);
+  await createAndStartMatch([ana, beto, carla], RATING_CONFIG);
+  await playRound([ana, beto, carla]);
+  await castAllVotes([ana, beto, carla]);
+  await waitForResults(ana.page);
+  await expect(ana.page.locator('.rate-panel')).toBeVisible();
+
+  // Se congelan ACKs de valoración y respuestas de consulta.
+  gate.freezeServer(
+    (text) =>
+      text.includes('"type":"match.rating_confirmed"') ||
+      text.includes('"type":"match.my_rating"'),
+  );
+
+  // Envío 1 (👍) sin ACK: tras el timeout queda sin confirmar.
+  await ana.page.getByRole('button', { name: '👍 Me ha gustado' }).click();
+  await expect(ana.page.getByText(UNCONFIRMED_RATING)).toBeVisible({
+    timeout: 6000,
+  });
+
+  // Consulta de reconciliación: su respuesta queda retenida.
+  await ana.page.getByRole('button', { name: 'Comprobar valoración' }).click();
+  await expect
+    .poll(() =>
+      gate.heldFrames().some((f) => f.includes('"type":"match.my_rating"')),
+    )
+    .toBe(true);
+
+  // Envío 2 (👎): invalida la consulta anterior; su ACK también se congela.
+  await ana.page.getByRole('button', { name: '👎 No me ha gustado' }).click();
+
+  // Espera a que el ACK del envío nuevo esté retenido (el antiguo ya lo está).
+  await expect
+    .poll(
+      () =>
+        gate
+          .heldFrames()
+          .filter((f) => f.includes('"type":"match.rating_confirmed"')).length,
+    )
+    .toBe(2);
+
+  // La respuesta antigua llega tarde: ni confirma ni pinta valoración.
+  gate.releaseHeld((text) => text.includes('"type":"match.my_rating"'));
+  await expect(ana.page.getByText(/Tu valoración:/)).toHaveCount(0);
+
+  // La confirmación del envío nuevo sí se aplica, con su valor.
+  gate.releaseHeld((text) => text.includes('"type":"match.rating_confirmed"'));
+  await expect(ana.page.getByText(/Tu valoración: 👎/)).toBeVisible();
+});

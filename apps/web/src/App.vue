@@ -58,7 +58,7 @@ import { createOnceResources } from './once-resources';
 import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
 import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, resetSubmissions, submissionDisconnected, submissionExpired, submissionError, submissionRequestId, submissionSent, submissionStateReceived, voteSubmissionMessage, type SubmissionOutcome, type SubmissionState } from './action-state';
 import { attemptHostAction, hostActionDisconnected, hostActionError, hostActionExpired, hostActionStateReceived, hostRequestId, idleHostAction, resetHostAction, type HostActionKind, type HostActionState, type HostOutcome } from './host-action-state';
-import { attemptRatingAction, idleRatingAction, ratingActionConfirmed, ratingActionDisconnected, ratingActionError, ratingActionExpired, ratingRequestId, resetRatingAction, type RatingActionState, type RatingOutcome } from './rating-action-state';
+import { attemptRatingAction, idleRatingAction, idleRatingQuery, ratingActionConfirmed, ratingActionDisconnected, ratingActionError, ratingActionExpired, ratingQueryInvalidated, ratingQueryReceived, ratingQueryRequestId, ratingQueryStarted, ratingRequestId, resetRatingAction, type RatingActionState, type RatingOutcome, type RatingQueryState } from './rating-action-state';
 import { createActionTimers } from './action-timers';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
 import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows } from './results';
@@ -176,6 +176,8 @@ const submissionTimers = createSubmissionTimers({
 // con namespace de requestId y timeout identificado por intento.
 const hostAction = ref<HostActionState>(idleHostAction());
 const ratingAction = ref<RatingActionState>(idleRatingAction());
+// Solo la última consulta my_rating enviada puede aceptarse.
+const ratingQuery = ref<RatingQueryState>(idleRatingQuery());
 const hostTimers = createActionTimers<'host'>({
   timeoutMs: 3000,
   setTimer: (fn, ms) => window.setTimeout(fn, ms),
@@ -642,6 +644,7 @@ socket.onStatus((online) => {
     applySubmission(submissionDisconnected(submissions.value));
     applyHost(hostActionDisconnected(hostAction.value));
     applyRating(ratingActionDisconnected(ratingAction.value));
+    ratingQuery.value = ratingQueryInvalidated();
     submissionTimers.clear();
     hostTimers.clear();
     ratingTimers.clear();
@@ -856,7 +859,16 @@ socket.on((msg) => {
   if (msg.type === 'match.my_rating') {
     const qid = typeof msg.payload?.questionCardId === 'string' ? msg.payload.questionCardId : null;
     const val = msg.payload?.value === 'up' || msg.payload?.value === 'down' ? msg.payload.value : null;
-    applyRating(ratingActionConfirmed(ratingAction.value, { requestId: null, questionCardId: qid, value: val }, round.value?.question.id ?? null));
+    const rid = typeof (msg as { requestId?: unknown }).requestId === 'string'
+      ? ((msg as { requestId?: string }).requestId as string)
+      : null;
+    // Solo la respuesta de la consulta vigente; una antigua no toca nada.
+    const result = ratingQueryReceived(ratingQuery.value, ratingAction.value, { requestId: rid, questionCardId: qid, value: val }, round.value?.question.id ?? null);
+    if (!result.accepted) return;
+    ratingQuery.value = idleRatingQuery();
+    ratingAction.value = result.action;
+    if (result.confirmedValue) myRating.value = result.confirmedValue;
+    if (result.cleared) myRating.value = null;
     if (round.value && qid === round.value.question.id) {
       ratingScope.value = ratingScopeKey(round.value);
     }
@@ -1447,13 +1459,17 @@ function sendRating(value: RatingValue) {
     return;
   }
   ratingAction.value = attempt.state;
+  // Un envío nuevo invalida cualquier consulta pendiente anterior.
+  ratingQuery.value = ratingQueryInvalidated();
   ratingTimers.arm('rating', rid);
 }
 /** Consulta de solo lectura: recupera o verifica la valoración propia. */
 function queryMyRating() {
   if (!me.value) return;
+  const rid = ratingQueryRequestId(reqId());
+  ratingQuery.value = ratingQueryStarted(rid);
   sendSessionRequest({
-    v: '1.0', type: 'match.my_rating', requestId: reqId(),
+    v: '1.0', type: 'match.my_rating', requestId: rid,
     payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken },
   });
 }
@@ -1463,6 +1479,7 @@ function resetHostFeedback() {
 }
 function resetRatingFeedback(questionCardId: string | null) {
   ratingTimers.clear();
+  ratingQuery.value = ratingQueryInvalidated();
   ratingAction.value = resetRatingAction(ratingAction.value, questionCardId).state;
 }
 </script>

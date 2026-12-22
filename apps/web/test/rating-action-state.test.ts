@@ -208,3 +208,174 @@ test('rating: namespace reconoce sus ids y rechaza UUID ajenos', () => {
   assert.equal(isRatingRequestId(A), true);
   assert.equal(isRatingRequestId(crypto.randomUUID()), false);
 });
+
+// --- Correlación de consultas match.my_rating ---
+
+import {
+  idleRatingQuery,
+  isRatingQueryRequestId,
+  ratingQueryInvalidated,
+  ratingQueryReceived,
+  ratingQueryRequestId,
+  ratingQueryStarted,
+} from '../src/rating-action-state.js';
+
+test('query: la respuesta de la consulta vigente se acepta', () => {
+  const query = ratingQueryStarted(ratingQueryRequestId('q1'));
+  const result = ratingQueryReceived(
+    query,
+    idleRatingAction(),
+    { requestId: ratingQueryRequestId('q1'), questionCardId: Q1, value: 'up' },
+    Q1,
+  );
+  assert.equal(result.accepted, true);
+  if (!result.accepted) return;
+  assert.equal(result.action.status, 'confirmed');
+  assert.equal(result.confirmedValue, 'up');
+});
+
+test('query: una consulta antigua se ignora', () => {
+  const query = ratingQueryStarted(ratingQueryRequestId('q2'));
+  const result = ratingQueryReceived(
+    query,
+    idleRatingAction(),
+    { requestId: ratingQueryRequestId('q1'), questionCardId: Q1, value: 'up' },
+    Q1,
+  );
+  assert.deepEqual(result, { accepted: false });
+});
+
+test('query: requestId desconocido, ausente o sin consulta pendiente se ignora', () => {
+  const query = ratingQueryStarted(ratingQueryRequestId('q1'));
+  assert.equal(
+    ratingQueryReceived(
+      query,
+      idleRatingAction(),
+      { requestId: null, questionCardId: Q1, value: 'up' },
+      Q1,
+    ).accepted,
+    false,
+  );
+  assert.equal(
+    ratingQueryReceived(
+      query,
+      idleRatingAction(),
+      { requestId: crypto.randomUUID(), questionCardId: Q1, value: 'up' },
+      Q1,
+    ).accepted,
+    false,
+  );
+  assert.equal(
+    ratingQueryReceived(
+      idleRatingQuery(),
+      idleRatingAction(),
+      {
+        requestId: ratingQueryRequestId('q1'),
+        questionCardId: Q1,
+        value: 'up',
+      },
+      Q1,
+    ).accepted,
+    false,
+  );
+});
+
+test('query: tras iniciar un envío nuevo la consulta anterior ya no se acepta', () => {
+  // App invalida la consulta al aceptar el nuevo match.rate_question.
+  const query = ratingQueryInvalidated();
+  const sending = ratingActionSent(
+    idleRatingAction(),
+    Q1,
+    ratingRequestId('a1'),
+  ).state;
+  const result = ratingQueryReceived(
+    query,
+    sending,
+    { requestId: ratingQueryRequestId('q1'), questionCardId: Q1, value: 'up' },
+    Q1,
+  );
+  assert.equal(result.accepted, false);
+});
+
+test('query: una respuesta antigua no modifica sending ni unknown', () => {
+  const query = ratingQueryStarted(ratingQueryRequestId('q1'));
+  const sending = ratingActionSent(
+    idleRatingAction(),
+    Q1,
+    ratingRequestId('a2'),
+  ).state;
+  const unknown = ratingActionExpired(sending, ratingRequestId('a2')).state;
+  for (const action of [sending, unknown]) {
+    const before = structuredClone(action);
+    const result = ratingQueryReceived(
+      query,
+      action,
+      {
+        requestId: ratingQueryRequestId('q0'),
+        questionCardId: Q1,
+        value: 'down',
+      },
+      Q1,
+    );
+    assert.equal(result.accepted, false);
+    assert.deepEqual(action, before);
+  }
+});
+
+test('query: cambiar de pregunta invalida la consulta pendiente', () => {
+  let query = ratingQueryStarted(ratingQueryRequestId('q1'));
+  query = ratingQueryInvalidated();
+  assert.equal(
+    ratingQueryReceived(
+      query,
+      idleRatingAction(),
+      {
+        requestId: ratingQueryRequestId('q1'),
+        questionCardId: Q1,
+        value: 'up',
+      },
+      Q2,
+    ).accepted,
+    false,
+  );
+});
+
+test('query: cambiar de sala invalida la consulta pendiente', () => {
+  const query = ratingQueryInvalidated();
+  assert.equal(
+    ratingQueryReceived(
+      query,
+      idleRatingAction(),
+      {
+        requestId: ratingQueryRequestId('q1'),
+        questionCardId: Q1,
+        value: 'up',
+      },
+      Q1,
+    ).accepted,
+    false,
+  );
+});
+
+test('query: la consulta nueva tras reconexión se acepta', () => {
+  ratingQueryStarted(ratingQueryRequestId('vieja'));
+  const query = ratingQueryStarted(ratingQueryRequestId('nueva'));
+  const result = ratingQueryReceived(
+    query,
+    idleRatingAction(),
+    {
+      requestId: ratingQueryRequestId('nueva'),
+      questionCardId: Q1,
+      value: 'down',
+    },
+    Q1,
+  );
+  assert.equal(result.accepted, true);
+  if (!result.accepted) return;
+  assert.equal(result.confirmedValue, 'down');
+});
+
+test('query: su namespace es distinto del de envío', () => {
+  assert.equal(isRatingQueryRequestId(ratingQueryRequestId('x')), true);
+  assert.equal(isRatingQueryRequestId(ratingRequestId('x')), false);
+});

@@ -34,6 +34,81 @@ export interface RatingOutcome {
 
 export const RATING_REQUEST_PREFIX = 'rating:';
 
+/**
+ * Namespace de las consultas `match.my_rating`. Son operaciones distintas de
+ * `match.rate_question`: su requestId identifica la consulta, no el envío.
+ */
+export const RATING_QUERY_PREFIX = 'rating-query:';
+
+/** requestId de una consulta de valoración. */
+export function ratingQueryRequestId(base: string): string {
+  return `${RATING_QUERY_PREFIX}${base}`;
+}
+
+export function isRatingQueryRequestId(requestId: string): boolean {
+  return requestId.startsWith(RATING_QUERY_PREFIX);
+}
+
+/** Consulta pendiente: solo la última enviada puede ser aceptada. */
+export interface RatingQueryState {
+  pendingQueryId: string | null;
+}
+
+export function idleRatingQuery(): RatingQueryState {
+  return { pendingQueryId: null };
+}
+
+/** Nueva consulta: sustituye cualquier anterior todavía pendiente. */
+export function ratingQueryStarted(requestId: string): RatingQueryState {
+  return { pendingQueryId: requestId };
+}
+
+/** Invalida la consulta pendiente (nuevo envío, cambio de contexto, caída). */
+export function ratingQueryInvalidated(): RatingQueryState {
+  return idleRatingQuery();
+}
+
+export type RatingQueryResult =
+  | { accepted: false }
+  | {
+      accepted: true;
+      action: RatingActionState;
+      confirmedValue: RatingValue | null;
+      cleared: boolean;
+    };
+
+/**
+ * Procesa una respuesta `match.my_rating`.
+ *
+ * Solo se acepta si su requestId es el de la consulta vigente. Una respuesta
+ * antigua o desconocida no toca la valoración ni la máquina de envío.
+ */
+export function ratingQueryReceived(
+  query: RatingQueryState,
+  action: RatingActionState,
+  msg: {
+    requestId?: string | null;
+    questionCardId: string | null;
+    value: RatingValue | null;
+  },
+  visibleQuestionId: string | null,
+): RatingQueryResult {
+  if (!query.pendingQueryId || msg.requestId !== query.pendingQueryId) {
+    return { accepted: false };
+  }
+  const outcome = ratingActionConfirmed(
+    action,
+    { requestId: null, questionCardId: msg.questionCardId, value: msg.value },
+    visibleQuestionId,
+  );
+  return {
+    accepted: true,
+    action: outcome.state,
+    confirmedValue: outcome.confirmedValue,
+    cleared: outcome.cleared,
+  };
+}
+
 /** requestId de una valoración. */
 export function ratingRequestId(base: string): string {
   return `${RATING_REQUEST_PREFIX}${base}`;
