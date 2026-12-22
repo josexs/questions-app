@@ -9,6 +9,7 @@ import {
   isMatchHistoryExpired,
   selectExpiredAdminSessions,
   selectMatchHistoryForPurge,
+  type RetentionPolicy,
 } from '../src/services/retention.ts';
 
 // Reloj fijo: nada depende de la hora real.
@@ -174,7 +175,56 @@ test('ventana de reconexión: puede ampliarse', () => {
     room({ status: 'expired', lastActivityAt: ago(10 * MINUTE), policy: wide }),
     'purge',
   );
-  assert.ok(MIN_RECONNECT_GRACE_MS <= 10 * MINUTE);
+});
+
+test('ventana de reconexión: normalización de valores', () => {
+  // Tabla del contrato: cualquier valor por debajo del mínimo (o no finito
+  // salvo +Infinity) equivale a 120 s; +Infinity protege siempre.
+  const policyFor = (value: number | undefined): Partial<RetentionPolicy> =>
+    ({
+      expiredPurgeMs: 0,
+      reconnectGraceMs: value,
+    }) as Partial<RetentionPolicy>;
+  for (const value of [
+    undefined,
+    0,
+    -1,
+    Number.NaN,
+    Number.NEGATIVE_INFINITY,
+  ]) {
+    assert.equal(
+      room({
+        status: 'expired',
+        lastActivityAt: ago(MIN_RECONNECT_GRACE_MS - 1),
+        policy: policyFor(value),
+      }),
+      'keep',
+    );
+    assert.equal(
+      room({
+        status: 'expired',
+        lastActivityAt: ago(MIN_RECONNECT_GRACE_MS),
+        policy: policyFor(value),
+      }),
+      'purge',
+    );
+  }
+  assert.equal(
+    room({
+      status: 'expired',
+      lastActivityAt: ago(3650 * DAY),
+      policy: policyFor(Number.POSITIVE_INFINITY),
+    }),
+    'keep',
+  );
+  assert.equal(
+    room({
+      status: 'expired',
+      lastActivityAt: ago(10 * MINUTE),
+      policy: policyFor(10 * MINUTE),
+    }),
+    'purge',
+  );
 });
 
 test('waiting con jugadores conectados nunca expira por retención (decisión de producto)', () => {

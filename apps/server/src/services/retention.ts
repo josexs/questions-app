@@ -30,6 +30,13 @@ const DAY_MS = 24 * HOUR_MS;
  */
 export const MIN_RECONNECT_GRACE_MS = 120_000;
 
+/**
+ * Mínimos que la configuración del futuro servicio de retención deberá validar
+ * antes de arrancar (o permanecer desactivado): `waitingExpireMs >= 24 h`,
+ * `expiredPurgeMs >= 7 d`, `finishedPurgeMs >= 7 d`,
+ * `matchHistoryRetentionMs >= 90 d` y `reconnectGraceMs >= 120 s`.
+ * Nunca aplicar silenciosamente plazos inferiores.
+ */
 export const DEFAULT_RETENTION_POLICY: RetentionPolicy = {
   waitingExpireMs: 24 * HOUR_MS,
   expiredPurgeMs: 7 * DAY_MS,
@@ -38,12 +45,16 @@ export const DEFAULT_RETENTION_POLICY: RetentionPolicy = {
   matchHistoryRetentionMs: 90 * DAY_MS,
 };
 
-/** Ventana efectiva: nunca por debajo del mínimo; valores inválidos → mínimo. */
+/**
+ * Ventana efectiva: nunca por debajo del mínimo.
+ * `+Infinity` se conserva (protección máxima); el resto de valores no
+ * finitos o menores que el mínimo se normalizan a 120 s.
+ */
 function effectiveReconnectGraceMs(policy: RetentionPolicy): number {
-  if (!Number.isFinite(policy.reconnectGraceMs)) {
-    return MIN_RECONNECT_GRACE_MS;
-  }
-  return Math.max(policy.reconnectGraceMs, MIN_RECONNECT_GRACE_MS);
+  const value = policy.reconnectGraceMs;
+  if (value === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(value)) return MIN_RECONNECT_GRACE_MS;
+  return Math.max(value, MIN_RECONNECT_GRACE_MS);
 }
 
 /**
