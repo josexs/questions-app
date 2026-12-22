@@ -24,13 +24,27 @@ export interface RetentionPolicy {
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
+/**
+ * Mínimo irreductible de la ventana de reconexión (120 s).
+ * Una política puede ampliarla, nunca reducirla.
+ */
+export const MIN_RECONNECT_GRACE_MS = 120_000;
+
 export const DEFAULT_RETENTION_POLICY: RetentionPolicy = {
   waitingExpireMs: 24 * HOUR_MS,
   expiredPurgeMs: 7 * DAY_MS,
   finishedPurgeMs: 7 * DAY_MS,
-  reconnectGraceMs: 120_000,
+  reconnectGraceMs: MIN_RECONNECT_GRACE_MS,
   matchHistoryRetentionMs: 90 * DAY_MS,
 };
+
+/** Ventana efectiva: nunca por debajo del mínimo; valores inválidos → mínimo. */
+function effectiveReconnectGraceMs(policy: RetentionPolicy): number {
+  if (!Number.isFinite(policy.reconnectGraceMs)) {
+    return MIN_RECONNECT_GRACE_MS;
+  }
+  return Math.max(policy.reconnectGraceMs, MIN_RECONNECT_GRACE_MS);
+}
 
 /**
  * Antigüedad en ms de una fecha ISO respecto a `nowMs`.
@@ -66,8 +80,9 @@ export function decideRoomRetention(input: {
   const age = ageMs(input.lastActivityAt, input.nowMs);
   // Fecha ausente, inválida o futura: no se toca nada.
   if (age === null) return 'keep';
-  // Ventana de reconexión: una sala recién usada nunca se toca.
-  if (age < policy.reconnectGraceMs) return 'keep';
+  // Ventana de reconexión: una sala recién usada nunca se toca. Nunca puede
+  // reducirse por configuración (solo ampliarse).
+  if (age < effectiveReconnectGraceMs(policy)) return 'keep';
   if (input.hasConnectedPlayers) return 'keep';
   switch (input.status) {
     case 'waiting':

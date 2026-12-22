@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_RETENTION_POLICY,
+  MIN_RECONNECT_GRACE_MS,
   ageMs,
   decideRoomRetention,
   isAdminSessionExpired,
@@ -136,6 +137,76 @@ test('ventana de reconexión: 120 s mandan sobre cualquier umbral', () => {
   );
 });
 
+test('ventana de reconexión: una política no puede reducirla', () => {
+  const unsafe = {
+    expiredPurgeMs: 0,
+    finishedPurgeMs: 0,
+    reconnectGraceMs: 0,
+  };
+  assert.equal(
+    room({ status: 'expired', lastActivityAt: ago(119_999), policy: unsafe }),
+    'keep',
+  );
+  assert.equal(
+    room({ status: 'expired', lastActivityAt: ago(120_000), policy: unsafe }),
+    'purge',
+  );
+  // Valores inválidos caen al mínimo.
+  for (const value of [Number.NaN, -1, Number.NEGATIVE_INFINITY]) {
+    assert.equal(
+      room({
+        status: 'finished',
+        lastActivityAt: ago(60_000),
+        policy: { ...unsafe, reconnectGraceMs: value },
+      }),
+      'keep',
+    );
+  }
+});
+
+test('ventana de reconexión: puede ampliarse', () => {
+  const wide = { expiredPurgeMs: 1, reconnectGraceMs: 10 * MINUTE };
+  assert.equal(
+    room({ status: 'expired', lastActivityAt: ago(5 * MINUTE), policy: wide }),
+    'keep',
+  );
+  assert.equal(
+    room({ status: 'expired', lastActivityAt: ago(10 * MINUTE), policy: wide }),
+    'purge',
+  );
+  assert.ok(MIN_RECONNECT_GRACE_MS <= 10 * MINUTE);
+});
+
+test('waiting con jugadores conectados nunca expira por retención (decisión de producto)', () => {
+  // Aunque supere las 24 h sin actividad, un lobby con alguien conectado se
+  // conserva: la retención no debe expulsar a jugadores activos.
+  assert.equal(
+    room({
+      status: 'waiting',
+      lastActivityAt: ago(25 * HOUR),
+      hasConnectedPlayers: true,
+    }),
+    'keep',
+  );
+  assert.equal(
+    room({
+      status: 'waiting',
+      lastActivityAt: ago(365 * DAY),
+      hasConnectedPlayers: true,
+    }),
+    'keep',
+  );
+  // Sin conectados sí se marca expired pasadas las 24 h.
+  assert.equal(
+    room({
+      status: 'waiting',
+      lastActivityAt: ago(25 * HOUR),
+      hasConnectedPlayers: false,
+    }),
+    'mark_expired',
+  );
+});
+
 test('política configurable sustituye solo los valores indicados', () => {
   assert.equal(
     room({ lastActivityAt: ago(2 * HOUR), policy: { waitingExpireMs: HOUR } }),
@@ -177,14 +248,18 @@ test('admin_sessions: antes, justo en y después de expiresAt', () => {
   assert.equal(isAdminSessionExpired('invalida', NOW), false);
 });
 
-test('admin_sessions: selección de caducadas', () => {
+test('admin_sessions: selección de caducadas, válidas e inválidas', () => {
   const records = [
     { _id: 'caducada', expiresAt: ago(MINUTE) },
     { _id: 'justo', expiresAt: new Date(NOW).toISOString() },
     { _id: 'viva', expiresAt: future(HOUR) },
+    { _id: 'invalida', expiresAt: 'no-es-fecha' },
+    { _id: 'vacia', expiresAt: '' },
   ];
   assert.deepEqual(
     selectExpiredAdminSessions(records, NOW).map((r) => r._id),
     ['caducada', 'justo'],
   );
+  assert.equal(isAdminSessionExpired(undefined, NOW), false);
+  assert.equal(isAdminSessionExpired('', NOW), false);
 });
