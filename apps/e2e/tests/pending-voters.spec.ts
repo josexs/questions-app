@@ -12,6 +12,7 @@ import {
   waitForResults,
   waitForVoting,
   type MatchConfig,
+  confirmLeave,
 } from '../fixtures/match';
 
 // Tiempo holgado: varios navegadores y hasta 10 jugadores en una sala.
@@ -132,6 +133,7 @@ test('E2E-PV-02 · salida definitiva, desconexión en gracia y reconexión', asy
 
   // Carla sale definitivamente: deja de ser pendiente y baja el contador.
   await carla.page.getByRole('button', { name: 'Inicio', exact: true }).click();
+  await confirmLeave(carla.page);
   await expect(pendingChips(ana.page)).toHaveCount(2);
   await expect(pendingBlock(ana.page)).not.toContainText('Carla');
   await expect(ana.page.getByText('0/2')).toBeVisible();

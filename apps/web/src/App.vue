@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { appConfig } from './config';
 import { RoomSocket } from './ws';
 import { fetchHealth } from './health';
@@ -1313,6 +1313,56 @@ function acceptAdultInLobby() {
   sendSessionRequest({ v: '1.0', type: 'room.accept_adult', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
   flashNotice('Aviso +18 aceptado.');
 }
+// Confirmación de abandono: la modal solo decide; leaveRoom() sigue siendo
+// la única implementación del abandono.
+const leaveConfirmOpen = ref(false);
+const leaveBusy = ref(false);
+const leaveCancelButton = ref<HTMLButtonElement | null>(null);
+const leaveConfirmButton = ref<HTMLButtonElement | null>(null);
+let leaveTrigger: HTMLElement | null = null;
+
+function requestLeave() {
+  // En home/admin sin sala ni sesión no hay nada que abandonar: navegar.
+  if (!me.value && !room.value) { leaveRoom(); return; }
+  leaveTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  leaveConfirmOpen.value = true;
+  void nextTick(() => leaveCancelButton.value?.focus());
+}
+function cancelLeave() {
+  leaveConfirmOpen.value = false;
+  leaveTrigger?.focus();
+  leaveTrigger = null;
+}
+function confirmLeave() {
+  // Doble clic o callback tardío: cerrada la modal no hay segundo abandono.
+  if (!leaveConfirmOpen.value || leaveBusy.value) return;
+  leaveBusy.value = true;
+  leaveConfirmOpen.value = false;
+  leaveRoom();
+  leaveBusy.value = false;
+}
+/** Foco atrapado y Escape inerte: un cierre accidental no abandona la sala. */
+function trapLeaveFocus(event: KeyboardEvent) {
+  if (event.key === 'Escape') { event.preventDefault(); return; }
+  if (event.key !== 'Tab') return;
+  const first = leaveCancelButton.value;
+  const last = leaveConfirmButton.value;
+  if (!first || !last) return;
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault(); last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault(); first.focus();
+  }
+}
+watch(leaveConfirmOpen, (open) => {
+  // Bloquea el scroll de fondo mientras la modal está abierta.
+  document.body.style.overflow = open ? 'hidden' : '';
+});
+watch([me, room], ([currentMe, currentRoom]) => {
+  // Limpieza automática, expiración o takeover: se cierra sin abandonar.
+  if (!currentMe && !currentRoom && leaveConfirmOpen.value) leaveConfirmOpen.value = false;
+});
+
 function leaveRoom() {
   if (me.value) {
     sendSessionRequest({ v: '1.0', type: 'room.leave', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
@@ -1497,7 +1547,7 @@ function resetRatingFeedback(questionCardId: string | null) {
     <div class="bg-noise"></div>
     <header class="topbar" :class="{ 'topbar-admin': view === 'admin', 'topbar-home': view === 'home' }">
       <div class="topbar-inner">
-        <button class="brand" @click="leaveRoom" aria-label="Ir al inicio">
+        <button class="brand" @click="requestLeave" aria-label="Ir al inicio">
           <BrandLogo />
         </button>
         <div class="top-status">
@@ -1857,7 +1907,7 @@ function resetRatingFeedback(questionCardId: string | null) {
               No hemos recibido confirmación del servidor.
               <button class="link-btn" @click="refreshMatch">Comprobar estado</button>
             </p>
-            <button class="cta ghost big full-mobile" @click="leaveRoom">Salir de la sala</button>
+            <button class="cta ghost big full-mobile" @click="requestLeave">Salir de la sala</button>
           </div>
         </div>
       </div>
@@ -1868,7 +1918,7 @@ function resetRatingFeedback(questionCardId: string | null) {
       <div class="section-head narrow center compact-head">
         <h1 class="display small">Recuperando <span class="pink">la mesa…</span></h1>
         <p class="lede">Sincronizando el estado de la partida con el servidor.</p>
-        <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
+        <button class="cta ghost big full-mobile" @click="requestLeave">Volver al inicio</button>
       </div>
     </main>
     <main v-else-if="view === 'game' && room && match" class="screen round">
@@ -1947,7 +1997,7 @@ function resetRatingFeedback(questionCardId: string | null) {
             <p class="muted-note">Tú decides cuándo: la revancha mantiene la configuración y el modo actuales.</p>
           </template>
           <p v-else class="muted-note waiting-host">Esperando a que el anfitrión inicie la revancha…</p>
-          <button class="cta ghost big full-mobile" @click="leaveRoom">Volver al inicio</button>
+          <button class="cta ghost big full-mobile" @click="requestLeave">Volver al inicio</button>
         </div>
       </template>
 
@@ -2132,8 +2182,27 @@ function resetRatingFeedback(questionCardId: string | null) {
 
     <footer class="footer">
       <span>Caos en la Mesa · {{ room ? `sala ${room.code} · ${modeLabel}` : 'salas privadas en tiempo real' }}</span>
-      <button class="navpill subtle-pill" @click="leaveRoom">Inicio</button>
+      <button class="navpill subtle-pill" @click="requestLeave">Inicio</button>
     </footer>
+
+    <div v-if="leaveConfirmOpen" class="modal-backdrop">
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="leave-title"
+        aria-describedby="leave-desc"
+        @keydown="trapLeaveFocus"
+      >
+        <p class="eyebrow">Antes de irte</p>
+        <h2 id="leave-title" class="modal-title">¿Abandonar la sala?</h2>
+        <p id="leave-desc" class="lede">Saldrás de la sala {{ room?.code ?? '' }} y dejarás de ocupar tu plaza. La partida seguirá sin ti.</p>
+        <div class="modal-actions">
+          <button ref="leaveCancelButton" type="button" class="cta ghost" @click="cancelLeave">Quedarme</button>
+          <button ref="leaveConfirmButton" type="button" class="cta danger" :disabled="leaveBusy" @click="confirmLeave">Abandonar sala</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -2551,5 +2620,15 @@ function resetRatingFeedback(questionCardId: string | null) {
   .display { font-size: 2rem; }
   .timer { min-width: 84px; padding: 10px 12px; }
   .timer strong { font-size: 1.45rem; }
+}
+/* Confirmación de abandono: hoja inferior en móvil, tarjeta centrada en escritorio. */
+.modal-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(8,7,12,.72); display: flex; align-items: flex-end; justify-content: center; padding: 16px; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+.modal { background: var(--surface); border: 1px solid var(--line); border-radius: 28px; padding: 24px; width: 100%; max-width: 520px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+.modal-title { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.8rem; margin: 0 0 8px; }
+.modal-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; }
+.cta.danger { background: var(--pink); color: #121018; box-shadow: 5px 5px 0 rgba(255,210,31,.45); }
+@media (min-width: 640px) {
+  .modal-backdrop { align-items: center; }
+  .modal-actions { flex-direction: row; justify-content: flex-end; }
 }
 </style>

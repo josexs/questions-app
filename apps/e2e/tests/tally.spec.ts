@@ -6,6 +6,7 @@ import {
   waitForResults,
   waitForVoting,
   type MatchConfig,
+  confirmLeave,
 } from '../fixtures/match';
 
 const CONFIG: MatchConfig = {
@@ -102,6 +103,7 @@ test('E2E-TALLY-03 · abandono en votación y cierre por timeout: solo cuenta lo
 
   // Carla abandona: su respuesta revelada sigue en el recuento.
   await carla.page.getByRole('button', { name: 'Inicio', exact: true }).click();
+  await confirmLeave(carla.page);
   await expect(ana.page.getByText('0/2')).toBeVisible();
 
   // Solo Ana vota; Beto no vota y la votación cierra por tiempo.

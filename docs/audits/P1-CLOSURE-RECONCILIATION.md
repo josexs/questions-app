@@ -19,7 +19,7 @@ esta rama. **Estado:** documento vivo de la PR de cierre.
 | P0-2     | Restauración silenciosa de sesión                                        | RESUELTO              | Oferta explícita «Sesión guardada… Reanudar / Empezar de cero».                                                                                                                                            |
 | P0-3     | Conflicto entre pestañas                                                 | RESUELTO              | Web Locks/BroadcastChannel + takeover explícito (`tab-session.ts`, E2E-M1/M2).                                                                                                                             |
 | P0-4     | Diagnóstico e instrumentación                                            | RESUELTO              | Logs estructurados, `/health` y contadores.                                                                                                                                                                |
-| P0-5     | «Ir al inicio» ejecuta salir de la sala                                  | PENDIENTE             | Sigue saliendo de la sala (`leaveRoom`). Requiere decisión de producto; no se inventa aquí.                                                                                                                |
+| P0-5     | «Ir al inicio» ejecuta salir de la sala                                  | RESUELTO              | Ahora siempre pide confirmación antes de abandonar (`requestLeave` → modal → `leaveRoom` una sola vez). Las limpiezas automáticas (expiración, sesión inválida, takeover) no muestran modal.               |
 | P1-A     | UX-VOT-01 empates en clasificación                                       | RESUELTO              | PR #34, `rankByScore` + posiciones compartidas.                                                                                                                                                            |
 | P1-B     | UX-MOB-01 overflow móvil                                                 | RESUELTO              | PR #35, E2E responsive 390/320.                                                                                                                                                                            |
 | P1-C     | UX-TXT-01 reloj del servidor                                             | RESUELTO              | PR #36, `ClockSync`.                                                                                                                                                                                       |
@@ -39,6 +39,11 @@ esta rama. **Estado:** documento vivo de la PR de cierre.
 | Varios   | Retención de salas/sesiones, heartbeat avanzado, packs/mutadores/demo/TV | FUERA DE ALCANCE      | Evolutivos o decisiones de producto no definidas.                                                                                                                                                          |
 
 ## Notas
+
+- **P0-5:** abandonar la sala exige confirmación explícita («Quedarme» /
+  «Abandonar sala») en las cinco entradas voluntarias. Cancelar conserva
+  sesión, sala, partida y selecciones; confirmar ejecuta `leaveRoom()` una
+  única vez. Las limpiezas automáticas no pasan por la modal.
 
 - No se reabre ningún hallazgo ya resuelto: la comprobación es contra
   `origin/main` actual, no contra los informes antiguos.

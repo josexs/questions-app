@@ -6,6 +6,7 @@ import {
   submitFreeText,
   waitForVoting,
   type MatchConfig,
+  confirmLeave,
 } from '../fixtures/match';
 
 // Tiempo holgado: varias pestañas y reconexiones controladas.
@@ -302,6 +303,7 @@ test('E2E-SF-08 · un error tardío tras abandonar la sala no reaparece', async 
 
   // Abandonar la sala invalida el intento pendiente.
   await ana.page.getByRole('button', { name: 'Inicio', exact: true }).click();
+  await confirmLeave(ana.page);
   await expect(
     ana.page.getByRole('button', { name: 'Crear partida' }).first(),
   ).toBeVisible();
