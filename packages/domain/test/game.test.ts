@@ -618,3 +618,41 @@ test('summary: todas las respuestas empatadas aparecen como ganadoras', () => {
   assert.deepEqual(summary.rounds[0]!.winningAnswers.map((a) => a.votes), [1, 1]);
   assert.deepEqual(summary.standings.map((x) => x.position), [1, 1]);
 });
+
+test('snapshot del mazo: la cola fijada al iniciar manda sobre la pregunta del servidor', () => {
+  const queued = { ...questionCards, id: 'q-cola', text: 'Pregunta encolada' };
+  const other = { ...questionCards, id: 'q-otra', text: 'Pregunta nueva del mazo' };
+  let s = createMatch({
+    id: 'mq', roomId: 'rq',
+    config: { rounds: 2, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' },
+    players: basePlayers.slice(0, 2),
+  });
+  s = startMatch(s, { nowMs: 1000, question: questionCards, questionQueue: [queued], rng });
+  assert.equal(s.questionQueue?.length, 1);
+  s = submittedAll(s);
+  s = revealAnswers(closeResponses(s, { nowMs: 2000 }), { nowMs: 2000, rng, anonymousIdFactory: (i) => `s${i}` });
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: anonOf(s, 'p1'), nowMs: 3000 });
+  s = castVote(s, { voterPlayerId: 'p2', anonymousAnswerId: anonOf(s, 'p2'), nowMs: 3000 });
+  s = resolveRound(closeVotes(s, { nowMs: 3000 }), { nowMs: 3000 });
+  s = advanceRound(s, { nowMs: 9000, question: other });
+  assert.equal(s.rounds[1]!.question.id, 'q-cola');
+  assert.equal(s.questionQueue?.length, 0);
+});
+
+test('snapshot del mazo: sin cola (partidas antiguas) se usa la pregunta del servidor', () => {
+  const other = { ...questionCards, id: 'q-otra', text: 'Pregunta nueva del mazo' };
+  let s = createMatch({
+    id: 'mq2', roomId: 'rq2',
+    config: { rounds: 2, handSize: 3, answerSeconds: 60, voteSeconds: 30, resultsSeconds: 5, mode: 'familiar' },
+    players: basePlayers.slice(0, 2),
+  });
+  s = startMatch(s, { nowMs: 1000, question: questionCards, rng });
+  assert.equal(s.questionQueue, undefined);
+  s = submittedAll(s);
+  s = revealAnswers(closeResponses(s, { nowMs: 2000 }), { nowMs: 2000, rng, anonymousIdFactory: (i) => `t${i}` });
+  s = castVote(s, { voterPlayerId: 'p1', anonymousAnswerId: anonOf(s, 'p1'), nowMs: 3000 });
+  s = castVote(s, { voterPlayerId: 'p2', anonymousAnswerId: anonOf(s, 'p2'), nowMs: 3000 });
+  s = resolveRound(closeVotes(s, { nowMs: 3000 }), { nowMs: 3000 });
+  s = advanceRound(s, { nowMs: 9000, question: other });
+  assert.equal(s.rounds[1]!.question.id, 'q-otra');
+});
