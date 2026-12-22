@@ -2,6 +2,7 @@ import {
   test as base,
   expect,
   type BrowserContext,
+  type BrowserContextOptions,
   type Page,
 } from '@playwright/test';
 import {
@@ -43,13 +44,13 @@ async function expectAppReady(page: Page): Promise<void> {
 export const test = base.extend<{
   newPlayer: (
     alias: string,
-    opts?: { clockOffsetMs?: number },
+    opts?: { clockOffsetMs?: number; contextOptions?: BrowserContextOptions },
   ) => Promise<Player>;
 }>({
   newPlayer: async ({ browser }, use) => {
     const players: Player[] = [];
     await use(async (alias, opts) => {
-      const context = await browser.newContext();
+      const context = await browser.newContext(opts?.contextOptions ?? {});
       await blockExternalFonts(context);
       const diagnostics: PageDiagnostics = { errors: [] };
       const page = await context.newPage();
