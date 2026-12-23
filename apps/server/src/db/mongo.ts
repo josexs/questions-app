@@ -121,6 +121,15 @@ const INDEX_MIGRATIONS: IndexMigration[] = [
       );
     },
   },
+  {
+    id: '009_retention_indexes',
+    up: async (db) => {
+      // Índices aditivos para el barrido de retención: candidatos por estado y
+      // actividad, e historial archivado por fecha de archivado.
+      await db.collection('rooms').createIndex({ status: 1, lastActivityAt: 1 }, { name: 'rooms_status_activity' });
+      await db.collection('match_history').createIndex({ finishedAt: 1 }, { name: 'match_history_finished' });
+    },
+  },
 ];
 
 async function runIndexMigrations(db: Db): Promise<string[]> {

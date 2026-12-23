@@ -119,16 +119,18 @@ export class MatchService {
   private decks = new Map<string, EngineDecks>();
   private rng: () => number;
   private now: () => number;
-  private locks = new KeyedMutex();
+  private locks: KeyedMutex;
 
   constructor(
     private store: GameStore,
     packs: ContentPack[],
-    opts?: { rng?: () => number; now?: () => number; diagnostics?: RoomDiagnostics },
+    opts?: { rng?: () => number; now?: () => number; diagnostics?: RoomDiagnostics; locks?: KeyedMutex },
   ) {
     this.rng = opts?.rng ?? Math.random;
     this.now = opts?.now ?? Date.now;
     this.diagnostics = opts?.diagnostics ?? null;
+    // Compartido con RoomService y el barrido de retención cuando se inyecta.
+    this.locks = opts?.locks ?? new KeyedMutex();
     this.setDecks(collectPackCards(packs));
   }
 

@@ -64,6 +64,7 @@ test('abrupt crash: orphaned connected sessions are reconciled on startup and ca
       reconnectGraceMs: 60000, expirySweepMs: 60000, wsMaxPayloadBytes: 16384, wsHeartbeatMs: 0, appVersion: 'test',
       allowedOrigins: ['http://localhost:5173'], allowNoOrigin: true, adminToken: '',
       adminAuth: { cookieName: 'qm_admin', cookieSecure: false, cookieSameSite: 'lax', sessionTtlMs: 43200000, loginMaxAttempts: 10, loginWindowMs: 900000, trustProxy: false },
+      retention: { sweepMs: 0, dryRun: true, singleInstance: false, waitingExpireMs: 86400000, expiredPurgeMs: 604800000, finishedPurgeMs: 604800000, matchHistoryRetentionMs: 7776000000, notes: [] },
     };
     const built = await buildApp(config);
     const addr = await built.app.listen({ host: '127.0.0.1', port: 0 });

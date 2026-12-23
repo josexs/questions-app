@@ -15,6 +15,84 @@ export interface AdminAuthConfig {
   trustProxy: boolean;
 }
 
+/** Política de retención más la operación del barrido. */
+export interface RetentionConfig {
+  sweepMs: number;
+  dryRun: boolean;
+  singleInstance: boolean;
+  waitingExpireMs: number;
+  expiredPurgeMs: number;
+  finishedPurgeMs: number;
+  matchHistoryRetentionMs: number;
+  /** Avisos y motivos de desactivación (fail-closed). */
+  notes: string[];
+}
+
+/** Mínimos no reducibles de la política aprobada. */
+export const RETENTION_MINIMUMS = {
+  waitingExpireMs: 24 * 60 * 60 * 1000,
+  expiredPurgeMs: 7 * 24 * 60 * 60 * 1000,
+  finishedPurgeMs: 7 * 24 * 60 * 60 * 1000,
+  matchHistoryRetentionMs: 90 * 24 * 60 * 60 * 1000,
+} as const;
+
+function parseBoolSafe(env: NodeJS.ProcessEnv, key: string, fallback: boolean, errors: string[]): boolean {
+  const raw = env[key];
+  if (raw === undefined || raw === '') return fallback;
+  const value = raw.toLowerCase().trim();
+  if (value === 'true' || value === '1' || value === 'yes') return true;
+  if (value === 'false' || value === '0' || value === 'no') return false;
+  errors.push(`Invalid ${key}`);
+  return fallback;
+}
+
+/**
+ * Configuración de retención. Desactivada por defecto y fail-closed: con
+ * cualquier valor inválido `sweepMs` queda en 0 y el servidor arranca igual.
+ * Sin `RETENTION_SINGLE_INSTANCE=true` una purga real nunca se activa.
+ */
+export function loadRetentionConfig(env: NodeJS.ProcessEnv = process.env): RetentionConfig {
+  const errors: string[] = [];
+  const notes: string[] = [];
+  const numeric = (key: string, fallback: number, minimum?: number): number => {
+    const raw = env[key];
+    if (raw === undefined || raw === '') return fallback;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 0) {
+      errors.push(`Invalid ${key}`);
+      return fallback;
+    }
+    if (minimum !== undefined && value > 0 && value < minimum) {
+      errors.push(`${key} must be >= ${minimum} ms`);
+    }
+    return value;
+  };
+  const sweepMs = numeric('RETENTION_SWEEP_MS', 0);
+  const waitingExpireMs = numeric('RETENTION_WAITING_EXPIRE_MS', RETENTION_MINIMUMS.waitingExpireMs, RETENTION_MINIMUMS.waitingExpireMs);
+  const expiredPurgeMs = numeric('RETENTION_EXPIRED_PURGE_MS', RETENTION_MINIMUMS.expiredPurgeMs, RETENTION_MINIMUMS.expiredPurgeMs);
+  const finishedPurgeMs = numeric('RETENTION_FINISHED_PURGE_MS', RETENTION_MINIMUMS.finishedPurgeMs, RETENTION_MINIMUMS.finishedPurgeMs);
+  const matchHistoryRetentionMs = numeric('RETENTION_MATCH_HISTORY_MS', RETENTION_MINIMUMS.matchHistoryRetentionMs, RETENTION_MINIMUMS.matchHistoryRetentionMs);
+  const dryRun = parseBoolSafe(env, 'RETENTION_DRY_RUN', true, errors);
+  const singleInstance = parseBoolSafe(env, 'RETENTION_SINGLE_INSTANCE', false, errors);
+  let effectiveDryRun = dryRun;
+  if (sweepMs > 0 && !dryRun && !singleInstance) {
+    // Sin declaración de instancia única no se permite una purga real:
+    // el barrido sigue, pero en dry-run.
+    effectiveDryRun = true;
+    notes.push('RETENTION_DRY_RUN=false requires RETENTION_SINGLE_INSTANCE=true');
+  }
+  return {
+    sweepMs: errors.length > 0 ? 0 : sweepMs,
+    dryRun: effectiveDryRun,
+    singleInstance,
+    waitingExpireMs,
+    expiredPurgeMs,
+    finishedPurgeMs,
+    matchHistoryRetentionMs,
+    notes: [...errors, ...notes],
+  };
+}
+
 export interface ServerConfig {
   host: string;
   port: number;
@@ -35,6 +113,7 @@ export interface ServerConfig {
   /** Base de datos MongoDB (por defecto 'party'; inofensiva sin URI). */
   mongodbDb: string;
   adminAuth: AdminAuthConfig;
+  retention: RetentionConfig;
 }
 
 function parseBool(env: NodeJS.ProcessEnv, key: string, defaultValue: boolean): boolean {
@@ -131,5 +210,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       loginWindowMs,
       trustProxy,
     },
+    retention: loadRetentionConfig(env),
   };
 }

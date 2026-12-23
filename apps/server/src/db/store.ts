@@ -16,6 +16,9 @@ export interface RoomDoc {
   createdAt: string;
   updatedAt: string;
   lastActivityAt: string;
+  /** Reclamación temporal del barrido de retención (token y fecha). */
+  retentionClaim?: string | null;
+  retentionClaimedAt?: string | null;
 }
 
 export interface PlayerDoc {
@@ -359,6 +362,28 @@ export interface GameStore {
   /** Archiva una partida terminada antes de reemplazarla (historial, nunca se muta). */
   insertMatchHistory(doc: MatchHistoryDoc): Promise<void>;
   listMatchHistoryIds(roomId: string): Promise<string[]>;
+
+  // --- Retención (solo barrido; nunca operaciones de juego) ---
+  /** Salas terminales antiguas, solo ids y código. */
+  findRoomRetentionCandidates(opts: { statuses: string[]; cutoffIso: string; limit: number }): Promise<Array<{ _id: string; code: string }>>;
+  /** Salas `waiting` sin actividad suficiente para expirar. */
+  findWaitingRetentionCandidates(cutoffIso: string, limit: number): Promise<Array<{ _id: string; code: string }>>;
+  /** Reclama una sala terminal con token caducable. */
+  claimRoomForRetention(id: string, cutoffIso: string, token: string, ts: string): Promise<boolean>;
+  /** Borra el padre solo si sigue terminal y con la reclamación vigente. */
+  deleteClaimedRoom(id: string, token: string, cutoffIso: string): Promise<boolean>;
+  /** Marca `expired` una sala `waiting` si sigue sin actividad. */
+  markWaitingRoomExpired(id: string, cutoffIso: string, ts: string): Promise<boolean>;
+  deletePlayersByRoom(roomId: string): Promise<number>;
+  deleteSessionsByRoom(roomId: string): Promise<number>;
+  /** roomIds con hijos pero sin sala (para limpieza de huérfanos). */
+  listOrphanRoomIds(limit: number): Promise<string[]>;
+  /** Borra hijos de una sala inexistente; revalida justo antes. */
+  purgeOrphanChildren(roomId: string): Promise<boolean>;
+  listMatchHistoryBefore(cutoffIso: string, limit: number): Promise<string[]>;
+  deleteMatchHistoryByIds(ids: string[]): Promise<number>;
+  listAdminSessionsExpired(nowIso: string, limit: number): Promise<string[]>;
+  deleteAdminSessionsByIds(ids: string[]): Promise<number>;
 }
 
 /** Vista mínima de sala. */
@@ -367,6 +392,8 @@ export interface RoomRowLite {
   code: string;
   status: string;
   hostPlayerId: string;
+  /** Actividad de la sala: base de las decisiones de retención. */
+  lastActivityAt: string;
 }
 
 export class MongoGameStore implements GameStore {
@@ -381,9 +408,9 @@ export class MongoGameStore implements GameStore {
   async findRoomById(id: string): Promise<RoomRowLite | null> {
     const d = await this.db.collection<RoomDoc>('rooms').findOne(
       { _id: id },
-      { projection: { code: 1, status: 1, hostPlayerId: 1 } },
+      { projection: { code: 1, status: 1, hostPlayerId: 1, lastActivityAt: 1 } },
     );
-    return d ? { _id: d._id, code: d.code, status: d.status, hostPlayerId: d.hostPlayerId } : null;
+    return d ? { _id: d._id, code: d.code, status: d.status, hostPlayerId: d.hostPlayerId, lastActivityAt: d.lastActivityAt } : null;
   }
   async updateRoom(id: string, patch: Partial<RoomDoc>): Promise<void> {
     const { _id: _omit, ...rest } = patch;
@@ -545,6 +572,127 @@ export class MongoGameStore implements GameStore {
   async listMatchRoomIds(): Promise<string[]> {
     const rows = await this.db.collection<MatchDoc>('matches').find({}, { projection: { _id: 1 } }).toArray();
     return rows.map((r) => r._id);
+  }
+
+  // --- Retención ---
+
+  private async roomCandidates(filter: Record<string, unknown>, limit: number): Promise<Array<{ _id: string; code: string }>> {
+    const rows = await this.db
+      .collection<RoomDoc>('rooms')
+      .find(filter as never, { projection: { _id: 1, code: 1 } })
+      .sort({ lastActivityAt: 1 })
+      .limit(limit)
+      .toArray();
+    return rows.map((r) => ({ _id: r._id, code: r.code }));
+  }
+
+  async findRoomRetentionCandidates(opts: { statuses: string[]; cutoffIso: string; limit: number }): Promise<Array<{ _id: string; code: string }>> {
+    return this.roomCandidates({ status: { $in: opts.statuses }, lastActivityAt: { $lte: opts.cutoffIso } }, opts.limit);
+  }
+
+  async findWaitingRetentionCandidates(cutoffIso: string, limit: number): Promise<Array<{ _id: string; code: string }>> {
+    return this.roomCandidates({ status: 'waiting', lastActivityAt: { $lte: cutoffIso } }, limit);
+  }
+
+  async claimRoomForRetention(id: string, cutoffIso: string, token: string, ts: string): Promise<boolean> {
+    // Una reclamación de un proceso caído caduca en 1 h.
+    const staleBefore = new Date(Date.parse(ts) - 60 * 60 * 1000).toISOString();
+    const res = await this.db.collection<RoomDoc>('rooms').updateOne(
+      {
+        _id: id,
+        status: { $in: ['expired', 'finished'] },
+        lastActivityAt: { $lte: cutoffIso },
+        $or: [
+          { retentionClaim: { $exists: false } },
+          { retentionClaim: null },
+          { retentionClaimedAt: { $lt: staleBefore } },
+        ],
+      } as never,
+      { $set: { retentionClaim: token, retentionClaimedAt: ts } },
+    );
+    return res.modifiedCount === 1;
+  }
+
+  async deleteClaimedRoom(id: string, token: string, cutoffIso: string): Promise<boolean> {
+    const res = await this.db.collection<RoomDoc>('rooms').deleteOne({
+      _id: id,
+      retentionClaim: token,
+      status: { $in: ['expired', 'finished'] },
+      lastActivityAt: { $lte: cutoffIso },
+    } as never);
+    return res.deletedCount === 1;
+  }
+
+  async markWaitingRoomExpired(id: string, cutoffIso: string, ts: string): Promise<boolean> {
+    const res = await this.db.collection<RoomDoc>('rooms').updateOne(
+      { _id: id, status: 'waiting', lastActivityAt: { $lte: cutoffIso } },
+      { $set: { status: 'expired', updatedAt: ts, lastActivityAt: ts } },
+    );
+    return res.modifiedCount === 1;
+  }
+
+  async deletePlayersByRoom(roomId: string): Promise<number> {
+    const res = await this.db.collection('players').deleteMany({ roomId });
+    return res.deletedCount;
+  }
+
+  async deleteSessionsByRoom(roomId: string): Promise<number> {
+    const res = await this.db.collection('sessions').deleteMany({ roomId });
+    return res.deletedCount;
+  }
+
+  async listOrphanRoomIds(limit: number): Promise<string[]> {
+    // Los ids de sala son UUID irrepetibles: si no existe la sala, sus hijos
+    // son huérfanos y no pueden pertenecer a una sala nueva.
+    const ids = new Set<string>();
+    for (const roomId of await this.db.collection('players').distinct('roomId')) ids.add(String(roomId));
+    for (const roomId of await this.db.collection('sessions').distinct('roomId')) ids.add(String(roomId));
+    for (const roomId of await this.db.collection<MatchDoc>('matches').distinct('_id')) ids.add(String(roomId));
+    if (ids.size === 0) return [];
+    const existing = await this.db.collection<RoomDoc>('rooms').find({ _id: { $in: [...ids] } }, { projection: { _id: 1 } }).toArray();
+    const alive = new Set(existing.map((r) => String(r._id)));
+    return [...ids].filter((id) => !alive.has(id)).slice(0, limit);
+  }
+
+  async purgeOrphanChildren(roomId: string): Promise<boolean> {
+    // Revalidación inmediata: nunca borrar hijos de una sala viva. Como los
+    // ids no se reutilizan, una sala ausente no puede reaparecer con ese id.
+    const room = await this.db.collection<RoomDoc>('rooms').findOne({ _id: roomId }, { projection: { _id: 1 } });
+    if (room) return false;
+    await this.db.collection<MatchDoc>('matches').deleteOne({ _id: roomId });
+    await this.db.collection('players').deleteMany({ roomId });
+    await this.db.collection('sessions').deleteMany({ roomId });
+    return true;
+  }
+
+  async listMatchHistoryBefore(cutoffIso: string, limit: number): Promise<string[]> {
+    const rows = await this.db
+      .collection<MatchHistoryDoc>('match_history')
+      .find({ finishedAt: { $lte: cutoffIso } }, { projection: { _id: 1 } })
+      .limit(limit)
+      .toArray();
+    return rows.map((r) => r._id);
+  }
+
+  async deleteMatchHistoryByIds(ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const res = await this.db.collection<MatchHistoryDoc>('match_history').deleteMany({ _id: { $in: ids } });
+    return res.deletedCount;
+  }
+
+  async listAdminSessionsExpired(nowIso: string, limit: number): Promise<string[]> {
+    const rows = await this.db
+      .collection<{ _id: string; expiresAt: string }>('admin_sessions')
+      .find({ expiresAt: { $lte: nowIso } }, { projection: { _id: 1 } })
+      .limit(limit)
+      .toArray();
+    return rows.map((r) => String(r._id));
+  }
+
+  async deleteAdminSessionsByIds(ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const res = await this.db.collection<{ _id: string }>('admin_sessions').deleteMany({ _id: { $in: ids } });
+    return res.deletedCount;
   }
 }
 

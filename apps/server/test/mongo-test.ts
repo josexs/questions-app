@@ -4,7 +4,7 @@ import path from 'node:path';
 import { connectMongo, type MongoConnection } from '../src/db/mongo.js';
 import type { MatchService } from '../src/services/match-service.js';
 import { MongoGameStore, MongoStudioStore } from '../src/db/store.js';
-import type { ServerConfig } from '../src/config.ts';
+import { loadRetentionConfig, type ServerConfig } from '../src/config.ts';
 
 let mongod: MongoMemoryServer | null = null;
 let counter = 0;
@@ -42,6 +42,7 @@ export async function makeMongoConfig(adminToken = 'test-admin-token'): Promise<
     adminToken,
     mongodbUri: uri,
     mongodbDb: `test_${process.pid}_${counter}_${Date.now()}`,
+    retention: loadRetentionConfig({}),
     adminAuth: {
       cookieName: 'qm_admin',
       cookieSecure: false,

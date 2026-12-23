@@ -104,3 +104,52 @@ MongoDB.
   bloqueado.
 - Decisiones abiertas: política de takeover entre dispositivos, si «Entrar
   como otro» debe revocar la otra sesión, y retención de salas/sesiones.
+
+## Retención de datos (P2)
+
+Limpieza de documentos antiguos mediante un barrido de aplicación, **nunca TTL**
+(los TTL borran sin candados y podrían eliminar sesiones en reconexión).
+
+### Política
+
+| Elemento | Retención |
+|---|---|
+| Sala `waiting` sin jugadores activos | marcar `expired` tras 24 h |
+| Sala `waiting` con jugadores activos o en gracia | conservar |
+| Sala `expired` | purgar tras 7 días |
+| Sala `finished` | purgar tras 7 días |
+| Partidas (`matches`) de salas purgadas | cascada con la sala |
+| `match_history` | 90 días desde archivado |
+| `admin_sessions` | limpiar al caducar |
+| Sala `in_progress` | nunca purgar |
+
+La ventana de reconexión nunca es inferior a 120 s, aunque la política configure menos.
+
+### Locks y concurrencia
+
+- Una única instancia de `KeyedMutex` se comparte entre `RoomService`, `MatchService`, `RatingsService` y el barrido (`app.ts`).
+- El barrido adquiere el lock de la sala antes de releer y modificar.
+- La lista inicial de candidatos es solo de identificadores: siempre se relee y se recalcula.
+- El borrado del padre es condicional (estado, actividad y token de reclamación): es el punto de linealización. Después se borran los hijos de forma idempotente.
+
+### Límite multi-instancia
+
+El lock vive en memoria: **solo protege dentro de un proceso**. Con una instancia es suficiente. La purga real exige `RETENTION_SINGLE_INSTANCE=true`; en caso contrario el barrido permanece en dry-run. Activar la purga con varias instancias supone responsabilidad operativa del propietario: una escritura tardía puede recrear hijos y se limpia en el siguiente barrido como huérfano.
+
+### Recuperación
+
+- Reclamación caducable (1 h) si el proceso cae.
+- Cascada idempotente: el siguiente barrido limpia huérfanos por `roomId`.
+- Los ids de sala son UUID irrepetibles: un huérfano no puede pertenecer a una sala nueva.
+
+### Métricas
+
+Las métricas históricas de salas se truncarán a 7 días; las de partida se conservan mientras exista su documento o historial (90 días). Las ventanas `90d` y `all` pierden precisión con el tiempo.
+
+### Configuración
+
+`RETENTION_SWEEP_MS=0` (desactivado), `RETENTION_DRY_RUN=true`, `RETENTION_SINGLE_INSTANCE=false` y umbrales con mínimos aprobados. Una configuración inválida desactiva el barrido sin impedir el arranque.
+
+### Antes de una purga real
+
+Se exige backup local verificado y una ventana de dry-run revisada.

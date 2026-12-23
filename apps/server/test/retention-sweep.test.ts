@@ -1,0 +1,493 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { validateRoomConfig, type MatchState } from '@party/domain';
+import { closeTestMongo, makeTestDb, openTestStores } from './mongo-test.ts';
+import { runRetentionSweep } from '../src/services/retention-sweep.ts';
+import { KeyedMutex } from '../src/services/mutex.ts';
+import { loadRetentionConfig } from '../src/config.ts';
+import type {
+  GameStore,
+  PlayerDoc,
+  RoomDoc,
+  SessionDoc,
+} from '../src/db/store.ts';
+
+after(async () => {
+  await closeTestMongo();
+});
+
+const NOW = Date.parse('2026-12-22T12:00:00.000Z');
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
+const roomConfig = (() => {
+  const result = validateRoomConfig({});
+  if (!result.ok) throw new Error('config de test inválida');
+  return result.config;
+})();
+
+let roomCounter = 0;
+
+async function setup() {
+  const { uri, dbName } = await makeTestDb();
+  const direct = await openTestStores(uri, dbName);
+  return {
+    store: direct.gameStore,
+    mongo: direct.mongo,
+    locks: new KeyedMutex(),
+  };
+}
+
+async function cleanup(ctx: Awaited<ReturnType<typeof setup>>) {
+  await ctx.mongo.close();
+}
+
+interface SeedOptions {
+  status?: string;
+  activityAgoMs?: number;
+  playerStatus?: PlayerDoc['connectionStatus'] | null;
+  withMatch?: boolean;
+  withHistory?: boolean;
+  historyAgoMs?: number;
+  retentionClaim?: string;
+  claimedAgoMs?: number;
+}
+
+async function seedRoom(store: GameStore, over: SeedOptions = {}) {
+  roomCounter += 1;
+  const ts = ago(over.activityAgoMs ?? HOUR);
+  const roomId = randomUUID();
+  const playerId = randomUUID();
+  const code = `R${String(roomCounter).padStart(5, '0')}`;
+  const room: RoomDoc = {
+    _id: roomId,
+    code,
+    status: over.status ?? 'expired',
+    hostPlayerId: playerId,
+    config: roomConfig,
+    createdAt: ts,
+    updatedAt: ts,
+    lastActivityAt: ts,
+    ...(over.retentionClaim
+      ? {
+          retentionClaim: over.retentionClaim,
+          retentionClaimedAt: ago(over.claimedAgoMs ?? MINUTE),
+        }
+      : {}),
+  };
+  await store.insertRoom(room);
+  const playerStatus =
+    over.playerStatus === undefined ? 'left' : over.playerStatus;
+  if (playerStatus !== null) {
+    const player: PlayerDoc = {
+      _id: playerId,
+      roomId,
+      alias: 'Ana',
+      normalizedAlias: 'ana',
+      isHost: true,
+      connectionStatus: playerStatus,
+      active: playerStatus !== 'left',
+      joinedAt: ts,
+      lastSeenAt: ts,
+      disconnectedAt: null,
+      adultAccepted: false,
+      connectionEpoch: 1,
+    };
+    await store.insertPlayer(player);
+    const session: SessionDoc = {
+      _id: randomUUID(),
+      roomId,
+      playerId,
+      tokenHash: randomUUID(),
+      createdAt: ts,
+      expiresAt: null,
+      revokedAt: null,
+    };
+    await store.insertSession(session);
+  }
+  if (over.withMatch) {
+    await store.upsertMatch(
+      roomId,
+      { id: randomUUID(), status: 'finished' } as unknown as MatchState,
+      ts,
+    );
+  }
+  if (over.withHistory) {
+    await store.insertMatchHistory({
+      _id: randomUUID(),
+      roomId,
+      finishedAt: ago(over.historyAgoMs ?? HOUR),
+      state: {} as MatchState,
+    });
+  }
+  return { roomId, code, playerId };
+}
+
+function sweep(
+  ctx: Awaited<ReturnType<typeof setup>>,
+  over: { dryRun?: boolean; store?: GameStore } = {},
+) {
+  return runRetentionSweep({
+    store: over.store ?? ctx.store,
+    locks: ctx.locks,
+    nowMs: NOW,
+    dryRun: over.dryRun ?? false,
+  });
+}
+
+test('retención: cascada completa de sala terminal', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'expired',
+      activityAgoMs: 8 * DAY,
+      playerStatus: 'left',
+      withMatch: true,
+    });
+    const result = await sweep(ctx);
+    assert.equal(result.roomsPurged, 1);
+    assert.equal(result.matchesPurged, 1);
+    assert.equal(result.playersPurged, 1);
+    assert.equal(result.sessionsPurged, 1);
+    assert.equal(await ctx.store.findRoomById(roomId), null);
+    assert.equal(await ctx.store.findMatch(roomId), null);
+    assert.equal((await ctx.store.findPlayersByRoom(roomId)).length, 0);
+    assert.equal((await ctx.store.findOrphanedSessions()).length, 0);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: una partida en curso nunca se purga', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'in_progress',
+      activityAgoMs: 365 * DAY,
+      playerStatus: null,
+      withMatch: true,
+    });
+    await sweep(ctx);
+    assert.notEqual(await ctx.store.findRoomById(roomId), null);
+    assert.notEqual(await ctx.store.findMatch(roomId), null);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: waiting con jugador conectado o en gracia se conserva', async () => {
+  const ctx = await setup();
+  try {
+    const connected = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: 25 * HOUR,
+      playerStatus: 'connected',
+    });
+    const inGrace = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: 25 * HOUR,
+      playerStatus: 'disconnected',
+    });
+    await sweep(ctx);
+    assert.equal(
+      (await ctx.store.findRoomById(connected.roomId))?.status,
+      'waiting',
+    );
+    assert.equal(
+      (await ctx.store.findRoomById(inGrace.roomId))?.status,
+      'waiting',
+    );
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: waiting sin jugadores expira a las 24 h exactas', async () => {
+  const ctx = await setup();
+  try {
+    const before = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: 24 * HOUR - 1,
+      playerStatus: null,
+    });
+    const exact = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: 24 * HOUR,
+      playerStatus: null,
+    });
+    await sweep(ctx);
+    assert.equal(
+      (await ctx.store.findRoomById(before.roomId))?.status,
+      'waiting',
+    );
+    assert.equal(
+      (await ctx.store.findRoomById(exact.roomId))?.status,
+      'expired',
+    );
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: frontera de 7 días para salas terminales', async () => {
+  const ctx = await setup();
+  try {
+    const before = await seedRoom(ctx.store, {
+      status: 'finished',
+      activityAgoMs: 7 * DAY - 1,
+      playerStatus: null,
+    });
+    const exact = await seedRoom(ctx.store, {
+      status: 'finished',
+      activityAgoMs: 7 * DAY,
+      playerStatus: null,
+    });
+    await sweep(ctx);
+    assert.notEqual(await ctx.store.findRoomById(before.roomId), null);
+    assert.equal(await ctx.store.findRoomById(exact.roomId), null);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: dry-run decide pero no escribe', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'expired',
+      activityAgoMs: 8 * DAY,
+      playerStatus: null,
+    });
+    const result = await sweep(ctx, { dryRun: true });
+    assert.equal(result.dryRun, true);
+    assert.equal(result.roomsPurged, 1);
+    assert.notEqual(await ctx.store.findRoomById(roomId), null);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: la reclamación caducada se puede recuperar', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'expired',
+      activityAgoMs: 8 * DAY,
+      playerStatus: null,
+      retentionClaim: 'proceso-caído',
+      claimedAgoMs: 2 * HOUR,
+    });
+    await sweep(ctx);
+    assert.equal(await ctx.store.findRoomById(roomId), null);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: fallo parcial tras borrar el padre se repara como huérfano', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'expired',
+      activityAgoMs: 8 * DAY,
+      playerStatus: 'left',
+      withMatch: true,
+    });
+    let failures = 1;
+    const flaky = new Proxy(ctx.store, {
+      get(target, prop, receiver) {
+        if (prop === 'deletePlayersByRoom' && failures > 0) {
+          failures -= 1;
+          return async () => {
+            throw new Error('caída simulada');
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as GameStore;
+    await assert.rejects(() => sweep(ctx, { store: flaky }));
+    // El padre ya no está; jugadores y sesiones quedaron huérfanos.
+    assert.equal(await ctx.store.findRoomById(roomId), null);
+    assert.equal((await ctx.store.findPlayersByRoom(roomId)).length, 1);
+    await sweep(ctx);
+    assert.equal((await ctx.store.findPlayersByRoom(roomId)).length, 0);
+    assert.equal((await ctx.store.findOrphanedSessions()).length, 0);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: dos barridos concurrentes purgan una sola vez', async () => {
+  const ctx = await setup();
+  try {
+    await seedRoom(ctx.store, {
+      status: 'expired',
+      activityAgoMs: 8 * DAY,
+      playerStatus: null,
+    });
+    const [a, b] = await Promise.all([sweep(ctx), sweep(ctx)]);
+    assert.equal(a.roomsPurged + b.roomsPurged, 1);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: una revancha concurrente gana a la purga', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId, code } = await seedRoom(ctx.store, {
+      status: 'finished',
+      activityAgoMs: 8 * DAY,
+      playerStatus: null,
+    });
+    const reactivate = ctx.locks.run(code, async () => {
+      await ctx.store.updateRoom(roomId, {
+        status: 'in_progress',
+        lastActivityAt: ago(MINUTE),
+      });
+    });
+    await Promise.all([reactivate, sweep(ctx)]);
+    assert.notEqual(await ctx.store.findRoomById(roomId), null);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: una reconexión concurrente evita marcar waiting como expired', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId, code } = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: 25 * HOUR,
+      playerStatus: null,
+    });
+    const reconnect = ctx.locks.run(code, async () => {
+      await ctx.store.updateRoom(roomId, {
+        lastActivityAt: new Date(NOW - MINUTE).toISOString(),
+      });
+    });
+    await Promise.all([reconnect, sweep(ctx)]);
+    assert.equal((await ctx.store.findRoomById(roomId))?.status, 'waiting');
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: una escritura tardía de partida se limpia como huérfana', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'expired',
+      activityAgoMs: 8 * DAY,
+      playerStatus: null,
+    });
+    await sweep(ctx);
+    assert.equal(await ctx.store.findRoomById(roomId), null);
+    // Un tick en vuelo recrea la partida tras la purga.
+    await ctx.store.upsertMatch(
+      roomId,
+      { id: randomUUID(), status: 'in_progress' } as unknown as MatchState,
+      new Date(NOW).toISOString(),
+    );
+    assert.notEqual(await ctx.store.findMatch(roomId), null);
+    await sweep(ctx);
+    assert.equal(await ctx.store.findMatch(roomId), null);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: nunca se borran partidas de salas vivas', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: HOUR,
+      playerStatus: 'connected',
+      withMatch: true,
+    });
+    await sweep(ctx);
+    assert.notEqual(await ctx.store.findMatch(roomId), null);
+    assert.notEqual(await ctx.store.findRoomById(roomId), null);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: historial a 90 días y sesiones admin caducadas', async () => {
+  const ctx = await setup();
+  try {
+    const recent = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: HOUR,
+      playerStatus: null,
+      withHistory: true,
+      historyAgoMs: 90 * DAY - 1,
+    });
+    const old = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: HOUR,
+      playerStatus: null,
+      withHistory: true,
+      historyAgoMs: 90 * DAY,
+    });
+    await ctx.mongo.db.collection('admin_sessions').insertMany([
+      { _id: 'admin-vieja', tokenHash: randomUUID(), expiresAt: ago(MINUTE) },
+      {
+        _id: 'admin-viva',
+        tokenHash: randomUUID(),
+        expiresAt: new Date(NOW + HOUR).toISOString(),
+      },
+    ]);
+    const result = await sweep(ctx);
+    assert.equal(result.historyPurged, 1);
+    assert.equal(result.adminSessionsPurged, 1);
+    assert.equal(
+      (await ctx.store.listMatchHistoryIds(recent.roomId)).length,
+      1,
+    );
+    assert.equal((await ctx.store.listMatchHistoryIds(old.roomId)).length, 0);
+    assert.equal(
+      await ctx.mongo.db
+        .collection('admin_sessions')
+        .countDocuments({ _id: 'admin-vieja' }),
+      0,
+    );
+    assert.equal(
+      await ctx.mongo.db
+        .collection('admin_sessions')
+        .countDocuments({ _id: 'admin-viva' }),
+      1,
+    );
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('configuración de retención: fail-closed ante valores inválidos', () => {
+  const invalid = loadRetentionConfig({
+    RETENTION_SWEEP_MS: '1000',
+    RETENTION_EXPIRED_PURGE_MS: '1000',
+  });
+  assert.equal(invalid.sweepMs, 0);
+  assert.ok(invalid.notes.length > 0);
+
+  const unsafe = loadRetentionConfig({
+    RETENTION_SWEEP_MS: '1000',
+    RETENTION_DRY_RUN: 'false',
+    RETENTION_SINGLE_INSTANCE: 'false',
+  });
+  assert.equal(unsafe.dryRun, true);
+  assert.equal(unsafe.sweepMs, 1000);
+
+  const ok = loadRetentionConfig({
+    RETENTION_SWEEP_MS: '1000',
+    RETENTION_DRY_RUN: 'false',
+    RETENTION_SINGLE_INSTANCE: 'true',
+  });
+  assert.equal(ok.sweepMs, 1000);
+  assert.equal(ok.dryRun, false);
+  assert.deepEqual(ok.notes, []);
+});

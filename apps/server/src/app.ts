@@ -21,6 +21,8 @@ import { RoomHub } from './ws/room-hub.js';
 import { AdminAuthService } from './services/admin-auth-service.js';
 import { RoomDiagnostics } from './services/room-diagnostics.js';
 import { sweepExpiredSessions } from './services/expiry-sweep.js';
+import { runRetentionSweep } from './services/retention-sweep.js';
+import { KeyedMutex } from './services/mutex.js';
 
 function resolveContentPacksDir(): string {
   // apps/server/src|dist -> repo root -> packages/content/packs
@@ -43,7 +45,9 @@ export async function buildApp(config: ServerConfig) {
   const studioStore = new MongoStudioStore(mongo.db);
   const metricsSettingsStore = new MongoMetricsSettingsStore(mongo.db);
   const diagnostics = new RoomDiagnostics(app.log, config.appVersion);
-  const roomService = new RoomService(gameStore, config.reconnectGraceMs, diagnostics);
+  // Un único lock por sala para todos los servicios y el barrido de retención.
+  const roomLocks = new KeyedMutex();
+  const roomService = new RoomService(gameStore, config.reconnectGraceMs, diagnostics, roomLocks);
 
   // Startup reconciliation: clean up expired/disconnected sessions from previous runs.
   const reconciled = await roomService.reconcileOnStartup();
@@ -55,7 +59,7 @@ export async function buildApp(config: ServerConfig) {
 
   // Valoraciones editoriales: índices de las colecciones nuevas (idempotente).
   const ratingsStore = new MongoRatingsStore(mongo.db);
-  const ratingsService = new RatingsService(gameStore, ratingsStore);
+  const ratingsService = new RatingsService(gameStore, ratingsStore, roomLocks);
   try {
     await ratingsStore.ensureRatingIndexes();
   } catch (err) {
@@ -65,7 +69,7 @@ export async function buildApp(config: ServerConfig) {
 
   // Server-authoritative match loop. Decks come exclusively from MongoDB
   // published cards (Content Studio); no JSON fallback at runtime.
-  const matchService = new MatchService(gameStore, [], { diagnostics });
+  const matchService = new MatchService(gameStore, [], { diagnostics, locks: roomLocks });
   roomHub.setMatchService(matchService);
   matchService.onChange = (roomCode: string) => { void roomHub.broadcastMatch(roomCode); };
 
@@ -89,6 +93,38 @@ export async function buildApp(config: ServerConfig) {
   }, config.expirySweepMs);
   // Do not keep the Node process alive only because of the sweeper.
   sweepTimer.unref?.();
+
+  // Retención: desactivada por defecto (RETENTION_SWEEP_MS=0) y fail-closed.
+  if (config.retention.sweepMs > 0) {
+    const retentionPolicy = {
+      waitingExpireMs: config.retention.waitingExpireMs,
+      expiredPurgeMs: config.retention.expiredPurgeMs,
+      finishedPurgeMs: config.retention.finishedPurgeMs,
+      matchHistoryRetentionMs: config.retention.matchHistoryRetentionMs,
+      reconnectGraceMs: config.reconnectGraceMs,
+    };
+    if (config.retention.notes.length > 0) {
+      app.log.warn({ notes: config.retention.notes }, 'retention sweep constrained');
+    }
+    let retentionRunning = false;
+    const retentionTimer = setInterval(() => {
+      if (retentionRunning) return;
+      retentionRunning = true;
+      void runRetentionSweep({
+        store: gameStore,
+        locks: roomLocks,
+        dryRun: config.retention.dryRun,
+        policy: retentionPolicy,
+      })
+        .then((result) => app.log.info({ retention: result }, 'retention sweep'))
+        .catch((err) => app.log.error({ err }, 'retention sweep failed'))
+        .finally(() => { retentionRunning = false; });
+    }, config.retention.sweepMs);
+    retentionTimer.unref?.();
+    app.addHook('onClose', async () => { clearInterval(retentionTimer); });
+  } else if (config.retention.notes.length > 0) {
+    app.log.error({ reasons: config.retention.notes }, 'retention sweep disabled');
+  }
 
   await app.register(cors, {
     origin: config.allowedOrigins,

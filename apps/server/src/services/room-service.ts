@@ -60,13 +60,18 @@ export interface SessionCredentials {
 type AuthResult = { room: RoomDoc; session: SessionDoc; player: PlayerDoc };
 
 export class RoomService {
-  private locks = new KeyedMutex();
+  private locks: KeyedMutex;
 
   constructor(
     private store: GameStore,
     private reconnectGraceMs: number,
     private diagnostics: RoomDiagnostics | null = null,
-  ) {}
+    // Instancia compartida entre servicios y el barrido de retención: el lock
+    // solo protege dentro de este proceso (una instancia de Render).
+    locks: KeyedMutex = new KeyedMutex(),
+  ) {
+    this.locks = locks;
+  }
 
   /**
    * Concurrencia: las operaciones que mutan una sala se serializan por

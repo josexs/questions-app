@@ -38,12 +38,15 @@ const nowIso = () => new Date().toISOString();
  *   idempotente y derivada de la fuente de verdad.
  */
 export class RatingsService {
-  private locks = new KeyedMutex();
+  private locks: KeyedMutex;
 
   constructor(
     private gameStore: GameStore,
     private ratingsStore: MongoRatingsStore,
-  ) {}
+    locks: KeyedMutex = new KeyedMutex(),
+  ) {
+    this.locks = locks;
+  }
 
   /** Valora (o cambia la valoración de) la pregunta revelada actual. Idempotente por clave. */
   async rateQuestion(roomCodeRaw: string, token: string, value: RatingValue): Promise<{ questionCardId: string; value: RatingValue; changed: boolean }> {
