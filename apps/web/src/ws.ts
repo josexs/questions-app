@@ -158,4 +158,18 @@ export class RoomSocket {
     this.reconnectTimer = null;
     this.ws?.close();
   }
+
+  /**
+   * Descarta el socket actual sin desactivar la reconexión.
+   *
+   * Para sockets medio-abiertos: el navegador no emite `close`, así que se
+   * olvida la instancia (sus eventos tardíos se ignoran por `isCurrent`) y se
+   * programa un intento nuevo. La sesión guardada no se toca.
+   */
+  drop() {
+    const stale = this.ws;
+    this.ws = null;
+    try { stale?.close(); } catch { /* ignore */ }
+    if (!this.userClosed) this.scheduleReconnect();
+  }
 }

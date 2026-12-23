@@ -190,3 +190,30 @@ test('A2+A4 la reconexión automática es solo transporte: no envía comandos', 
   assert.equal(allSent.length, 0);
   assert.deepEqual(statuses, [true, false, true]);
 });
+
+test('ws drop() descarta el socket medio-abierto y reconecta sin tocar la sesión', async () => {
+  installMockWs();
+  const queue = stubWindowQueue();
+  const socket = new RoomSocket();
+  const connecting = socket.connect();
+  const first = MockWebSocket.instances[0]!;
+  first.open();
+  await connecting;
+  assert.equal(socket.connected, true);
+
+  socket.drop();
+  // La instancia vieja se cierra y deja de ser la vigente.
+  assert.equal(first.readyState, MockWebSocket.CLOSED);
+  assert.equal(socket.connected, false);
+  assert.equal(queue.length, 1);
+
+  // El reintento crea una conexión nueva.
+  queue[0]!();
+  const second = MockWebSocket.instances[1]!;
+  second.open();
+  assert.equal(socket.connected, true);
+
+  // Un cierre tardío de la vieja no degrada la nueva.
+  first.emit('close', { code: 1006 });
+  assert.equal(socket.connected, true);
+});

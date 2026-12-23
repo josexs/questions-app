@@ -51,6 +51,7 @@ import {
 } from './entry-flow';
 import { formatCountdown, resultsNextText, resultsTimerText } from './countdown';
 import { ClockSync } from './server-clock';
+import { LivenessWatchdog } from './liveness';
 import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
 import { navigationKey } from './navigation';
@@ -203,8 +204,20 @@ const createMode = ref<'familiar' | 'adult' | 'chaos'>('familiar');
 const deckInfo = ref<Array<{ mode: string; questions: number; answers: number }>>([]);
 const now = ref(Date.now());
 // Reloj del servidor: única fuente temporal de las cuentas atrás.
+const socket = new RoomSocket();
+// Liveness del transporte: un ping sin respuesta descarta el socket (posible
+// medio-abierto) y reconecta; la sesión guardada no se toca.
+const liveness = new LivenessWatchdog({
+  setTimer: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimer: (id) => window.clearTimeout(id),
+  onDead: () => socket.drop(),
+});
 const clockSync = new ClockSync({
-  send: (message) => socket.send(message),
+  send: (message) => {
+    const sent = socket.send(message);
+    if (sent) liveness.expectResponse();
+    return sent;
+  },
   now: () => Date.now(),
   mono: () => performance.now(),
   requestId: () => reqId(),
@@ -212,7 +225,6 @@ const clockSync = new ClockSync({
 let clockPingTimer: number | null = null;
 
 const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
-const socket = new RoomSocket();
 // Arranque del juego idempotente: el mismo ciclo sirve para la entrada normal y
 // para el regreso del Content Studio, sin duplicar reloj ni listener.
 const gameResources = createOnceResources(window);
@@ -649,6 +661,8 @@ function refreshMatch() {
 socket.onStatus((online) => {
   connected.value = online;
   if (!online) {
+    // Sin transporte no hay respuesta pendiente que esperar.
+    liveness.cancel();
     // Lo enviado sin veredicto queda sin confirmar: no se reenvía solo.
     applySubmission(submissionDisconnected(submissions.value));
     applyHost(hostActionDisconnected(hostAction.value));
@@ -689,6 +703,8 @@ socket.onStatus((online) => {
 });
 
 socket.on((msg) => {
+  // Cualquier mensaje demuestra que el transporte sigue vivo.
+  liveness.received();
   if (clockSync.handleMessage(msg)) return;
   if (msg.type === 'room.created' || msg.type === 'room.joined') {
     const incomingRequestId = (msg as { requestId?: unknown }).requestId;
