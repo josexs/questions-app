@@ -29,6 +29,27 @@ test('reconexión: 120 s por defecto y mínimo de 120 s', () => {
   );
 });
 
+test('retención: en producción corre a diario y borra sin variables', () => {
+  const prod = loadRetentionConfig({ NODE_ENV: 'production' });
+  assert.equal(prod.sweepMs, 24 * 60 * 60 * 1000);
+  assert.equal(prod.dryRun, false);
+  assert.equal(prod.singleInstance, true);
+
+  // Las variables siguen mandando como override y como kill switch.
+  assert.equal(
+    loadRetentionConfig({ NODE_ENV: 'production', RETENTION_SWEEP_MS: '0' }).sweepMs,
+    0,
+  );
+  assert.equal(
+    loadRetentionConfig({ NODE_ENV: 'production', RETENTION_DRY_RUN: 'true' }).dryRun,
+    true,
+  );
+
+  // Fuera de producción no se activa nada.
+  assert.equal(loadRetentionConfig({ NODE_ENV: 'test' }).sweepMs, 0);
+  assert.equal(loadRetentionConfig({ NODE_ENV: 'development' }).dryRun, true);
+});
+
 test('retención: desactivada por defecto, dry-run y single-instance fail-closed', () => {
   const off = loadRetentionConfig({});
   assert.equal(off.sweepMs, 0);

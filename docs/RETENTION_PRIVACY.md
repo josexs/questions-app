@@ -69,11 +69,13 @@ arrancar (`apps/server/src/config.ts`).
 
 ### Configuración (sin tocar producción)
 
-| Variable                    | Por defecto | Efecto                                     |
-| --------------------------- | ----------- | ------------------------------------------ |
-| `RETENTION_SWEEP_MS`        | `0`         | `0` desactiva todo el barrido              |
-| `RETENTION_DRY_RUN`         | `true`      | decide y cuenta, pero no borra             |
-| `RETENTION_SINGLE_INSTANCE` | `false`     | sin `true`, la purga real queda en dry-run |
+| Variable                    | Por defecto             | Efecto                                     |
+| --------------------------- | ----------------------- | ------------------------------------------ |
+| `RETENTION_SWEEP_MS`        | `0` (24 h en producción) | `0` desactiva todo el barrido              |
+| `RETENTION_DRY_RUN`         | `true` (`false` en producción) | decide y cuenta, pero no borra       |
+| `RETENTION_SINGLE_INSTANCE` | `false` (`true` en producción) | sin `true`, la purga real queda en dry-run |
+
+En producción (`NODE_ENV=production`) no hace falta configurar nada: el barrido corre a diario y borra de verdad. Las variables siguen existiendo como override y como interruptor de emergencia; en desarrollo y tests la retención permanece apagada.
 
 Con `RETENTION_SWEEP_MS=0` no se ejecuta ninguna purga: los datos permanecen
 hasta intervención manual. La activación en producción es una fase aparte y no

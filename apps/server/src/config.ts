@@ -49,13 +49,19 @@ function parseBoolSafe(env: NodeJS.ProcessEnv, key: string, fallback: boolean, e
 }
 
 /**
- * Configuración de retención. Desactivada por defecto y fail-closed: con
- * cualquier valor inválido `sweepMs` queda en 0 y el servidor arranca igual.
- * Sin `RETENTION_SINGLE_INSTANCE=true` una purga real nunca se activa.
+ * Configuración de retención.
+ *
+ * En producción (`NODE_ENV=production`) la limpieza corre a diario y borra de
+ * verdad sin necesidad de variables en el dashboard: es el comportamiento
+ * esperado del producto. En desarrollo y tests sigue apagada. Las variables
+ * siguen existiendo como override y como interruptor de emergencia.
+ * Fail-closed: con cualquier valor inválido `sweepMs` queda en 0.
  */
 export function loadRetentionConfig(env: NodeJS.ProcessEnv = process.env): RetentionConfig {
   const errors: string[] = [];
   const notes: string[] = [];
+  const isProduction = (env.NODE_ENV ?? '').toLowerCase() === 'production';
+  const DAY_MS = 24 * 60 * 60 * 1000;
   const numeric = (key: string, fallback: number, minimum?: number): number => {
     const raw = env[key];
     if (raw === undefined || raw === '') return fallback;
@@ -72,13 +78,13 @@ export function loadRetentionConfig(env: NodeJS.ProcessEnv = process.env): Reten
     }
     return value;
   };
-  const sweepMs = numeric('RETENTION_SWEEP_MS', 0);
+  const sweepMs = numeric('RETENTION_SWEEP_MS', isProduction ? DAY_MS : 0);
   const waitingExpireMs = numeric('RETENTION_WAITING_EXPIRE_MS', RETENTION_MINIMUMS.waitingExpireMs, RETENTION_MINIMUMS.waitingExpireMs);
   const expiredPurgeMs = numeric('RETENTION_EXPIRED_PURGE_MS', RETENTION_MINIMUMS.expiredPurgeMs, RETENTION_MINIMUMS.expiredPurgeMs);
   const finishedPurgeMs = numeric('RETENTION_FINISHED_PURGE_MS', RETENTION_MINIMUMS.finishedPurgeMs, RETENTION_MINIMUMS.finishedPurgeMs);
   const matchHistoryRetentionMs = numeric('RETENTION_MATCH_HISTORY_MS', RETENTION_MINIMUMS.matchHistoryRetentionMs, RETENTION_MINIMUMS.matchHistoryRetentionMs);
-  const dryRun = parseBoolSafe(env, 'RETENTION_DRY_RUN', true, errors);
-  const singleInstance = parseBoolSafe(env, 'RETENTION_SINGLE_INSTANCE', false, errors);
+  const dryRun = parseBoolSafe(env, 'RETENTION_DRY_RUN', !isProduction, errors);
+  const singleInstance = parseBoolSafe(env, 'RETENTION_SINGLE_INSTANCE', isProduction, errors);
   let effectiveDryRun = dryRun;
   if (sweepMs > 0 && !dryRun && !singleInstance) {
     // Sin declaración de instancia única no se permite una purga real:
