@@ -62,7 +62,10 @@ export function loadRetentionConfig(env: NodeJS.ProcessEnv = process.env): Reten
       errors.push(`Invalid ${key}`);
       return fallback;
     }
-    if (minimum !== undefined && value > 0 && value < minimum) {
+    // Un umbral de retención nunca puede bajar del mínimo aprobado; 0 no
+    // desactiva ni reduce el umbral (distinto de RETENTION_SWEEP_MS=0, que
+    // desactiva el scheduler).
+    if (minimum !== undefined && value < minimum) {
       errors.push(`${key} must be >= ${minimum} ms`);
     }
     return value;

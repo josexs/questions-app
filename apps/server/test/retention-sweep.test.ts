@@ -5,7 +5,7 @@ import { validateRoomConfig, type MatchState } from '@party/domain';
 import { closeTestMongo, makeTestDb, openTestStores } from './mongo-test.ts';
 import { runRetentionSweep } from '../src/services/retention-sweep.ts';
 import { KeyedMutex } from '../src/services/mutex.ts';
-import { loadRetentionConfig } from '../src/config.ts';
+import { RETENTION_MINIMUMS, loadRetentionConfig } from '../src/config.ts';
 import type {
   GameStore,
   PlayerDoc,
@@ -490,4 +490,95 @@ test('configuración de retención: fail-closed ante valores inválidos', () => 
   assert.equal(ok.sweepMs, 1000);
   assert.equal(ok.dryRun, false);
   assert.deepEqual(ok.notes, []);
+});
+
+test('configuración de retención: ningún umbral puede bajar del mínimo', () => {
+  const cases: Array<[string, number]> = [
+    ['RETENTION_WAITING_EXPIRE_MS', RETENTION_MINIMUMS.waitingExpireMs],
+    ['RETENTION_EXPIRED_PURGE_MS', RETENTION_MINIMUMS.expiredPurgeMs],
+    ['RETENTION_FINISHED_PURGE_MS', RETENTION_MINIMUMS.finishedPurgeMs],
+    ['RETENTION_MATCH_HISTORY_MS', RETENTION_MINIMUMS.matchHistoryRetentionMs],
+  ];
+  for (const [key, minimum] of cases) {
+    // 0, negativo e inferior al mínimo: fail-closed.
+    for (const value of [0, -1, minimum - 1]) {
+      const config = loadRetentionConfig({
+        RETENTION_SWEEP_MS: '1000',
+        [key]: String(value),
+      });
+      assert.equal(config.sweepMs, 0, `${key}=${value} debe desactivar`);
+      assert.ok(config.notes.length > 0, `${key}=${value} debe explicarse`);
+    }
+    // Exactamente el mínimo y por encima: válidos.
+    for (const value of [minimum, minimum + 1]) {
+      const config = loadRetentionConfig({
+        RETENTION_SWEEP_MS: '1000',
+        [key]: String(value),
+      });
+      assert.equal(config.sweepMs, 1000, `${key}=${value} debe permitir`);
+      assert.deepEqual(config.notes, []);
+    }
+  }
+});
+
+test('RETENTION_SWEEP_MS=0 desactiva el scheduler sin tocar los umbrales', () => {
+  const config = loadRetentionConfig({ RETENTION_SWEEP_MS: '0' });
+  assert.equal(config.sweepMs, 0);
+  assert.deepEqual(config.notes, []);
+  // El intervalo del scheduler es un concepto distinto de la retención.
+  assert.equal(config.expiredPurgeMs, RETENTION_MINIMUMS.expiredPurgeMs);
+  assert.equal(config.waitingExpireMs, RETENTION_MINIMUMS.waitingExpireMs);
+});
+
+test('retención: si el padre no se borra tras reclamar, no se tocan los hijos', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'expired',
+      activityAgoMs: 8 * DAY,
+      playerStatus: 'left',
+      withMatch: true,
+    });
+    // Reactivación concurrente real entre la reclamación y el borrado: la
+    // condición de estado del borrado condicional deja de cumplirse.
+    const racing = new Proxy(ctx.store, {
+      get(target, prop, receiver) {
+        if (prop === 'deleteClaimedRoom') {
+          return async (id: string, token: string, cutoff: string) => {
+            await target.updateRoom(id, { status: 'in_progress' });
+            return target.deleteClaimedRoom(id, token, cutoff);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as GameStore;
+    const result = await sweep(ctx, { store: racing });
+
+    assert.equal(result.roomsPurged, 0);
+    assert.equal((await ctx.store.findRoomById(roomId))?.status, 'in_progress');
+    assert.notEqual(await ctx.store.findMatch(roomId), null);
+    assert.equal((await ctx.store.findPlayersByRoom(roomId)).length, 1);
+    assert.equal(
+      await ctx.mongo.db.collection('sessions').countDocuments({ roomId }),
+      1,
+    );
+
+    // Con la reclamación caducada y la sala de nuevo terminal, se reintenta.
+    await ctx.mongo.db.collection('rooms').updateOne(
+      { _id: roomId },
+      {
+        $set: {
+          status: 'expired',
+          lastActivityAt: ago(8 * DAY),
+          retentionClaimedAt: ago(2 * HOUR),
+        },
+      },
+    );
+    await sweep(ctx);
+    assert.equal(await ctx.store.findRoomById(roomId), null);
+    assert.equal(await ctx.store.findMatch(roomId), null);
+    assert.equal((await ctx.store.findPlayersByRoom(roomId)).length, 0);
+  } finally {
+    await cleanup(ctx);
+  }
 });

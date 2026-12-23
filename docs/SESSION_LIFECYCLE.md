@@ -134,13 +134,18 @@ La ventana de reconexión nunca es inferior a 120 s, aunque la política configu
 
 ### Límite multi-instancia
 
-El lock vive en memoria: **solo protege dentro de un proceso**. Con una instancia es suficiente. La purga real exige `RETENTION_SINGLE_INSTANCE=true`; en caso contrario el barrido permanece en dry-run. Activar la purga con varias instancias supone responsabilidad operativa del propietario: una escritura tardía puede recrear hijos y se limpia en el siguiente barrido como huérfano.
+El lock vive en memoria: **solo protege dentro de un proceso**. Con una instancia es suficiente. La purga real exige `RETENTION_SINGLE_INSTANCE=true`; en caso contrario el barrido permanece en dry-run. No existe exclusión mutua distribuida. Con varias instancias la única garantía es la
+atomicidad del borrado condicional del padre (token, estado y actividad) y la reparación
+posterior de huérfanos. Activar la purga con varias instancias supone responsabilidad
+operativa del propietario.
 
 ### Recuperación
 
 - Reclamación caducable (1 h) si el proceso cae.
 - Cascada idempotente: el siguiente barrido limpia huérfanos por `roomId`.
 - Los ids de sala son UUID irrepetibles: un huérfano no puede pertenecer a una sala nueva.
+- La consulta de huérfanos usa `distinct()` sin paginación: riesgo conocido si la retención
+  no está activa y la base crece.
 
 ### Métricas
 

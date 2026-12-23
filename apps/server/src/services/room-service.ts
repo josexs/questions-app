@@ -337,7 +337,11 @@ export class RoomService {
 
     const orphaned = await this.store.findOrphanedSessions();
     for (const s of orphaned) {
-      await this.locks.run(s.roomId, async () => {
+      // Misma convención de clave que el resto de operaciones protegidas:
+      // código de sala normalizado, nunca el roomId.
+      const target = await this.store.findRoomById(s.roomId);
+      if (!target) continue;
+      await this.locks.run(normalizeRoomCode(target.code), async () => {
         const fresh = await this.store.findSessionById(s._id);
         const player = await this.store.findPlayerById(s.playerId);
         if (!fresh || fresh.revokedAt || fresh.expiresAt !== null || !player || player.connectionStatus !== 'connected') return;
