@@ -195,6 +195,8 @@ test('ws drop() descarta el socket medio-abierto y reconecta sin tocar la sesió
   installMockWs();
   const queue = stubWindowQueue();
   const socket = new RoomSocket();
+  const statuses: boolean[] = [];
+  socket.onStatus((o) => statuses.push(o));
   const connecting = socket.connect();
   const first = MockWebSocket.instances[0]!;
   first.open();
@@ -202,9 +204,11 @@ test('ws drop() descarta el socket medio-abierto y reconecta sin tocar la sesió
   assert.equal(socket.connected, true);
 
   socket.drop();
-  // La instancia vieja se cierra y deja de ser la vigente.
+  // La instancia vieja se cierra y deja de ser la vigente; la UI recibe la
+  // pérdida de transporte una sola vez.
   assert.equal(first.readyState, MockWebSocket.CLOSED);
   assert.equal(socket.connected, false);
+  assert.deepEqual(statuses, [true, false]);
   assert.equal(queue.length, 1);
 
   // El reintento crea una conexión nueva.
@@ -212,8 +216,29 @@ test('ws drop() descarta el socket medio-abierto y reconecta sin tocar la sesió
   const second = MockWebSocket.instances[1]!;
   second.open();
   assert.equal(socket.connected, true);
+  assert.deepEqual(statuses, [true, false, true]);
 
-  // Un cierre tardío de la vieja no degrada la nueva.
+  // Un cierre tardío de la vieja no degrada la nueva ni duplica estados.
   first.emit('close', { code: 1006 });
   assert.equal(socket.connected, true);
+  assert.deepEqual(statuses, [true, false, true]);
+});
+
+test('ws drop() ya desconectado no duplica el estado', async () => {
+  installMockWs();
+  stubWindowQueue();
+  const socket = new RoomSocket();
+  const statuses: boolean[] = [];
+  socket.onStatus((o) => statuses.push(o));
+  const connecting = socket.connect();
+  MockWebSocket.instances[0]!.open();
+  await connecting;
+
+  // Cierre normal del transporte: la UI ya sabe que está desconectado.
+  MockWebSocket.instances[0]!.close();
+  assert.deepEqual(statuses, [true, false]);
+
+  // Un drop posterior (p. ej. watchdog rezagado) no repite el aviso.
+  socket.drop();
+  assert.deepEqual(statuses, [true, false]);
 });

@@ -6,6 +6,8 @@ type StatusHandler = (online: boolean) => void;
 
 export class RoomSocket {
   private ws: WebSocket | null = null;
+  /** Último estado emitido: sin eventos duplicados a la UI. */
+  private lastStatus: boolean | null = null;
   private handlers = new Set<Handler>();
   private statusHandlers = new Set<StatusHandler>();
   private closeHandlers = new Set<(code: number, reason: string) => void>();
@@ -114,6 +116,9 @@ export class RoomSocket {
   onClose(handler: (code: number, reason: string) => void) { this.closeHandlers.add(handler); return () => this.closeHandlers.delete(handler); }
 
   private emitStatus(online: boolean) {
+    // Solo cambios reales: drop() y el cierre del socket no duplican el aviso.
+    if (this.lastStatus === online) return;
+    this.lastStatus = online;
     this.statusHandlers.forEach((h) => {
       try { h(online); } catch { /* ignore */ }
     });
@@ -169,6 +174,9 @@ export class RoomSocket {
   drop() {
     const stale = this.ws;
     this.ws = null;
+    // El cierre de la instancia descartada se ignora (isCurrent), así que la
+    // pérdida de transporte se comunica aquí; emitStatus deduplica.
+    if (stale) this.emitStatus(false);
     try { stale?.close(); } catch { /* ignore */ }
     if (!this.userClosed) this.scheduleReconnect();
   }
