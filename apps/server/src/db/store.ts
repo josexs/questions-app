@@ -19,6 +19,14 @@ export interface RoomDoc {
   /** Reclamación temporal del barrido de retención (token y fecha). */
   retentionClaim?: string | null;
   retentionClaimedAt?: string | null;
+  /**
+   * Purga anticipada en curso: marca persistente para reanudar tras un fallo
+   * parcial. Guarda los ids capturados en la solicitud original.
+   */
+  adminPurgeToken?: string | null;
+  adminPurgeStartedAt?: string | null;
+  adminPurgeMatchIds?: string[];
+  adminPurgeHistoryIds?: string[];
 }
 
 export interface PlayerDoc {
@@ -376,12 +384,26 @@ export interface GameStore {
   markWaitingRoomExpired(id: string, cutoffIso: string, ts: string): Promise<boolean>;
   deletePlayersByRoom(roomId: string): Promise<number>;
   deleteSessionsByRoom(roomId: string): Promise<number>;
+  /** Borra la sala por id (purga anticipada autorizada). */
+  deleteRoomById(id: string): Promise<boolean>;
+  /** Marca la sala para purga anticipada solo si aún no tiene marca. */
+  markRoomForAdminPurge(id: string, token: string, ts: string, matchIds: string[], historyIds: string[]): Promise<boolean>;
+  /** Borra la sala solo si conserva la marca de purga indicada. */
+  deleteRoomWithPurgeMarker(id: string, token: string): Promise<boolean>;
+  /** Valoraciones 👍/👎 de las partidas indicadas (ids de partida). */
+  deleteRatingsByMatchIds(matchIds: string[]): Promise<number>;
+  /** Grupos (matchId y nº de valoraciones) sin partida ni historial. */
+  listOrphanRatingGroups(limit: number): Promise<Array<{ matchId: string; count: number }>>;
+  /** Revalidación puntual antes de borrar un grupo huérfano. */
+  matchOrHistoryExists(matchId: string): Promise<boolean>;
   /** roomIds con hijos pero sin sala (para limpieza de huérfanos). */
   listOrphanRoomIds(limit: number): Promise<string[]>;
   /** Borra hijos de una sala inexistente; revalida justo antes. */
   purgeOrphanChildren(roomId: string): Promise<boolean>;
   listMatchHistoryBefore(cutoffIso: string, limit: number): Promise<string[]>;
   deleteMatchHistoryByIds(ids: string[]): Promise<number>;
+  /** Borra todo el historial archivado de una sala (purga anticipada). */
+  deleteMatchHistoryByRoomId(roomId: string): Promise<number>;
   listAdminSessionsExpired(nowIso: string, limit: number): Promise<string[]>;
   deleteAdminSessionsByIds(ids: string[]): Promise<number>;
 }
@@ -641,6 +663,113 @@ export class MongoGameStore implements GameStore {
     return res.deletedCount;
   }
 
+  async deleteRoomById(id: string): Promise<boolean> {
+    const res = await this.db.collection<RoomDoc>('rooms').deleteOne({ _id: id });
+    return res.deletedCount === 1;
+  }
+
+  async markRoomForAdminPurge(
+    id: string,
+    token: string,
+    ts: string,
+    matchIds: string[],
+    historyIds: string[],
+  ): Promise<boolean> {
+    // Idempotente: si ya hay marca (reintento u otra petición), no se pisa.
+    // `expired` bloquea unión/revancha y lastActivityAt evita que el barrido
+    // de retención borre la sala antes de poder reintentar la purga.
+    const res = await this.db.collection<RoomDoc>('rooms').updateOne(
+      { _id: id, adminPurgeToken: { $exists: false } },
+      {
+        $set: {
+          status: 'expired',
+          adminPurgeToken: token,
+          adminPurgeStartedAt: ts,
+          adminPurgeMatchIds: matchIds,
+          adminPurgeHistoryIds: historyIds,
+          updatedAt: ts,
+          lastActivityAt: ts,
+        },
+      },
+    );
+    return res.modifiedCount === 1;
+  }
+
+  async deleteRoomWithPurgeMarker(id: string, token: string): Promise<boolean> {
+    const res = await this.db
+      .collection<RoomDoc>('rooms')
+      .deleteOne({ _id: id, adminPurgeToken: token });
+    return res.deletedCount === 1;
+  }
+
+  /**
+   * Borra las valoraciones de esas partidas. `matchId` es el id de la partida
+   * (`MatchState.id`), no el id de sala; el historial archivado usa ese mismo
+   * id como `_id`.
+   */
+  async deleteRatingsByMatchIds(matchIds: string[]): Promise<number> {
+    const ids = [...new Set(matchIds.filter((id) => id.trim() !== ''))];
+    if (ids.length === 0) return 0;
+    const res = await this.db
+      .collection('question_ratings')
+      .deleteMany({ matchId: { $in: ids } });
+    return res.deletedCount;
+  }
+
+  /**
+   * Valoraciones huérfanas agrupadas por `matchId`: no están ni en la partida
+   * vigente de una sala (`matches.state.id`) ni en el historial archivado
+   * (`match_history._id`). Devuelve como máximo `limit` grupos por ejecución.
+   */
+  async listOrphanRatingGroups(
+    limit: number,
+  ): Promise<Array<{ matchId: string; count: number }>> {
+    const rows = await this.db
+      .collection('question_ratings')
+      .aggregate<{ matchId: string; count: number }>([
+        { $group: { _id: '$matchId', count: { $sum: 1 } } },
+        {
+          $lookup: {
+            from: 'matches',
+            let: { mid: '$_id' },
+            pipeline: [
+              { $match: { $expr: { $eq: ['$state.id', '$$mid'] } } },
+              { $limit: 1 },
+              { $project: { _id: 1 } },
+            ],
+            as: 'currentMatch',
+          },
+        },
+        {
+          $lookup: {
+            from: 'match_history',
+            localField: '_id',
+            foreignField: '_id',
+            pipeline: [{ $limit: 1 }, { $project: { _id: 1 } }],
+            as: 'archivedMatch',
+          },
+        },
+        { $match: { currentMatch: { $size: 0 }, archivedMatch: { $size: 0 } } },
+        { $limit: limit },
+        { $project: { _id: 0, matchId: '$_id', count: 1 } },
+      ])
+      .toArray();
+    return rows.map((row) => ({ matchId: String(row.matchId), count: row.count }));
+  }
+
+  /** Última comprobación antes de borrar: la partida pudo aparecer entretanto. */
+  async matchOrHistoryExists(matchId: string): Promise<boolean> {
+    const [match, history] = await Promise.all([
+      this.db
+        .collection<MatchDoc>('matches')
+        .findOne({ 'state.id': matchId }, { projection: { _id: 1 } }),
+      this.db
+        .collection<MatchHistoryDoc>('match_history')
+        .findOne({ _id: matchId }, { projection: { _id: 1 } }),
+    ]);
+    return match !== null || history !== null;
+  }
+
   async listOrphanRoomIds(limit: number): Promise<string[]> {
     // Los ids de sala son UUID irrepetibles: si no existe la sala, sus hijos
     // son huérfanos y no pueden pertenecer a una sala nueva.
@@ -659,6 +788,13 @@ export class MongoGameStore implements GameStore {
     // ids no se reutilizan, una sala ausente no puede reaparecer con ese id.
     const room = await this.db.collection<RoomDoc>('rooms').findOne({ _id: roomId }, { projection: { _id: 1 } });
     if (room) return false;
+    // Las valoraciones también son hijas: se borran con su partida/historial.
+    const matchIds = new Set<string>();
+    const match = await this.db.collection<MatchDoc>('matches').findOne({ _id: roomId }, { projection: { 'state.id': 1 } });
+    if (match?.state?.id) matchIds.add(match.state.id);
+    const history = await this.db.collection<MatchHistoryDoc>('match_history').find({ roomId }, { projection: { _id: 1 } }).toArray();
+    for (const h of history) matchIds.add(h._id);
+    await this.deleteRatingsByMatchIds([...matchIds]);
     await this.db.collection<MatchDoc>('matches').deleteOne({ _id: roomId });
     await this.db.collection('players').deleteMany({ roomId });
     await this.db.collection('sessions').deleteMany({ roomId });
@@ -677,6 +813,13 @@ export class MongoGameStore implements GameStore {
   async deleteMatchHistoryByIds(ids: string[]): Promise<number> {
     if (ids.length === 0) return 0;
     const res = await this.db.collection<MatchHistoryDoc>('match_history').deleteMany({ _id: { $in: ids } });
+    return res.deletedCount;
+  }
+
+  async deleteMatchHistoryByRoomId(roomId: string): Promise<number> {
+    const res = await this.db
+      .collection<MatchHistoryDoc>('match_history')
+      .deleteMany({ roomId });
     return res.deletedCount;
   }
 

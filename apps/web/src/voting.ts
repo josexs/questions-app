@@ -19,6 +19,22 @@ export function canConfirmVote(votedId: string | null, busy: boolean, alreadyVot
   return votedId !== null && !busy && !alreadyVoted;
 }
 
+/**
+ * Etiqueta de una respuesta en la pantalla de votación.
+ *
+ * Seleccionar no es votar: hasta que el servidor confirma el voto, la
+ * respuesta elegida se muestra como «SELECCIONADA». «TU VOTO» solo aparece
+ * cuando el voto ya está registrado (`confirmed`).
+ */
+export function voteMark(
+  anonymousId: string,
+  selectedId: string | null,
+  confirmed: boolean,
+): 'TU VOTO' | 'SELECCIONADA' | null {
+  if (selectedId === null || anonymousId !== selectedId) return null;
+  return confirmed ? 'TU VOTO' : 'SELECCIONADA';
+}
+
 /** Recuento de votos con singular/plural correcto: «1 voto», «2 votos». */
 export function votesLabel(count: number): string {
   return `${count} ${count === 1 ? 'voto' : 'votos'}`;

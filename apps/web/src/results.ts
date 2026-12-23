@@ -69,6 +69,34 @@ export function standingRows(summary: MatchSummaryLike, mePlayerId: string | nul
   );
 }
 
+export interface WinnerRow {
+  playerId: string;
+  alias: string;
+  points: number;
+  /** La fila es del jugador de esta pestaña. */
+  you: boolean;
+}
+
+/**
+ * Filas de ganadores de una ronda para los badges de puntos.
+ *
+ * `you` compara el id del jugador con el de la sesión de esta pestaña: nunca
+ * con el alias, que puede repetirse o cambiar.
+ */
+export function winnerRows(
+  winnerPlayerIds: readonly string[],
+  aliases: ReadonlyMap<string, string>,
+  pointsByPlayerId: Readonly<Record<string, number>>,
+  mePlayerId: string | null,
+): WinnerRow[] {
+  return winnerPlayerIds.map((playerId) => ({
+    playerId,
+    alias: aliases.get(playerId) ?? '?',
+    points: pointsByPlayerId[playerId] ?? 0,
+    you: mePlayerId !== null && playerId === mePlayerId,
+  }));
+}
+
 /** Primera posición (puede ser un empate múltiple). */
 export function championRows(rows: StandingRow[]): StandingRow[] {
   return rows.filter((row) => row.position === 1);

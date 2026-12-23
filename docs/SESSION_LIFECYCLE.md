@@ -120,10 +120,16 @@ Limpieza de documentos antiguos mediante un barrido de aplicación, **nunca TTL*
 | Sala `finished` | purgar tras 7 días |
 | Partidas (`matches`) de salas purgadas | cascada con la sala |
 | `match_history` | 90 días desde archivado |
+| `question_ratings` | cascada con la partida o con su historial archivado |
 | `admin_sessions` | limpiar al caducar |
 | Sala `in_progress` | nunca purgar |
 
-La ventana de reconexión nunca es inferior a 120 s, aunque la política configure menos.
+La ventana de reconexión nunca es inferior a 120 s: la política lo fuerza y
+`RECONNECT_GRACE_MS` se rechaza al arrancar si es menor.
+
+La purga anticipada a petición se ejecuta con `POST /admin/rooms/purge`
+(solo owner autenticado). Procedimiento completo en
+[`RETENTION_PRIVACY.md`](./RETENTION_PRIVACY.md).
 
 ### Locks y concurrencia
 

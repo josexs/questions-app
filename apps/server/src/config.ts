@@ -1,3 +1,5 @@
+import { MIN_RECONNECT_GRACE_MS } from './services/retention.js';
+
 export interface AdminAuthConfig {
   /** Nombre de la cookie de sesión admin. */
   cookieName: string;
@@ -139,9 +141,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if (!Number.isInteger(port) || port <= 0) {
     throw new Error(`Invalid PORT: ${env.PORT ?? ''}`);
   }
-  const reconnectGraceMs = Number(env.RECONNECT_GRACE_MS ?? 120_000);
-  if (!Number.isInteger(reconnectGraceMs) || reconnectGraceMs < 5_000) {
-    throw new Error('Invalid RECONNECT_GRACE_MS');
+  const reconnectGraceMs = Number(env.RECONNECT_GRACE_MS ?? MIN_RECONNECT_GRACE_MS);
+  if (!Number.isInteger(reconnectGraceMs) || reconnectGraceMs < MIN_RECONNECT_GRACE_MS) {
+    // La privacidad declara 2 minutos de ventana de reconexión: no se permite
+    // configurar menos (antes el mínimo era 5 s).
+    throw new Error(`Invalid RECONNECT_GRACE_MS: minimum ${MIN_RECONNECT_GRACE_MS}`);
   }
   const expirySweepMs = Number(env.EXPIRY_SWEEP_MS ?? 30_000);
   if (!Number.isInteger(expirySweepMs) || expirySweepMs < 1_000) {
