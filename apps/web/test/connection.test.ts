@@ -7,13 +7,14 @@ import {
   OFFLINE_ACTION_MESSAGE,
   WAKING_AFTER_MS,
   WAKING_MESSAGE,
+  createBackendBoot,
   decideEntryAction,
   decideGameResume,
   isRecoverableOfflineError,
   phaseForElapsed,
   reconcileBootPhaseOnStatus,
   reconnectResync,
-  waitForBackend,
+  settlePendingEntry,
 } from '../src/connection.js';
 
 /** Virtual clock: deterministic sleeps without real waiting. */
@@ -21,7 +22,7 @@ function virtualTime() {
   let t = 0;
   return {
     now: () => t,
-    sleep: (ms: number) => {
+    sleep: (ms: number): Promise<void> => {
       t += ms;
       return Promise.resolve();
     },
@@ -29,39 +30,222 @@ function virtualTime() {
   };
 }
 
-test('1. backend disponible desde el inicio: un solo intento y listo', async () => {
-  let attempts = 0;
-  await waitForBackend({
-    connect: () => {
-      attempts += 1;
-      return Promise.resolve();
-    },
-    ...virtualTime(),
-  });
-  assert.equal(attempts, 1);
-});
+// --- Despertar HTTP del backend antes de abrir el WebSocket ---
 
-test('2. backend dormido y posterior recuperación: reintenta hasta conectar', async () => {
+test('1. backend disponible desde la primera petición: un sondeo y listo', async () => {
   const vt = virtualTime();
-  let attempts = 0;
-  const phases: string[] = [];
-  await waitForBackend({
+  let probes = 0;
+  let connects = 0;
+  const boot = createBackendBoot({
+    probe: () => {
+      probes += 1;
+      return Promise.resolve('ok');
+    },
     connect: () => {
-      attempts += 1;
-      return attempts >= 5 ? Promise.resolve() : Promise.reject(new Error('down'));
+      connects += 1;
+      return Promise.resolve();
     },
     now: vt.now,
     sleep: vt.sleep,
-    onPhase: (p) => phases.push(p),
-    maxWaitMs: 30_000,
   });
-  assert.equal(attempts, 5);
-  // El arranque superó el umbral: la UI debió mostrar "despertando".
-  assert.deepEqual(phases, ['waking']);
-  assert.ok(vt.elapsed() >= WAKING_AFTER_MS);
+
+  await boot.boot();
+
+  assert.equal(probes, 1);
+  assert.equal(connects, 1);
+  assert.equal(boot.ready, true);
 });
 
-test('3. crear sala antes de conectar: bloqueado con mensaje, nada que enviar', () => {
+test('2. backend dormido que tarda en arrancar: reintenta hasta despertar', async () => {
+  const vt = virtualTime();
+  const phases: Array<'connecting' | 'waking'> = [];
+  let probes = 0;
+  let connects = 0;
+  const boot = createBackendBoot({
+    probe: () => {
+      probes += 1;
+      // Render tarda ~10 s en contestar mientras arranca.
+      return vt.elapsed() < 10_000
+        ? Promise.reject(new Error('suspended'))
+        : Promise.resolve('ok');
+    },
+    connect: () => {
+      connects += 1;
+      return Promise.resolve();
+    },
+    onPhase: (p) => phases.push(p),
+    now: vt.now,
+    sleep: vt.sleep,
+    maxWaitMs: 90_000,
+  });
+
+  await boot.boot();
+
+  assert.ok(probes >= 2, `probes=${probes}`);
+  assert.equal(connects, 1);
+  // El aviso discreto aparece tras el umbral, no de inmediato.
+  assert.deepEqual(phases, ['waking']);
+  assert.ok(vt.elapsed() >= 10_000);
+});
+
+test('3. errores transitorios: se reintenta con backoff y termina bien', async () => {
+  const vt = virtualTime();
+  let probes = 0;
+  const boot = createBackendBoot({
+    probe: () => {
+      probes += 1;
+      return probes <= 2 ? Promise.reject(new Error('reset')) : Promise.resolve('ok');
+    },
+    connect: () => Promise.resolve(),
+    now: vt.now,
+    sleep: vt.sleep,
+    maxWaitMs: 30_000,
+  });
+
+  await boot.boot();
+
+  assert.equal(probes, 3);
+  assert.equal(boot.ready, true);
+});
+
+test('4. timeout agotado: BackendUnreachableError y nunca se abre el WebSocket', async () => {
+  const vt = virtualTime();
+  let probes = 0;
+  let connects = 0;
+  const boot = createBackendBoot({
+    probe: () => {
+      probes += 1;
+      return Promise.reject(new Error('down'));
+    },
+    connect: () => {
+      connects += 1;
+      return Promise.resolve();
+    },
+    now: vt.now,
+    sleep: vt.sleep,
+    maxWaitMs: 5_000,
+  });
+
+  await assert.rejects(
+    () => boot.boot(),
+    (err: unknown) => err instanceof BackendUnreachableError,
+  );
+
+  assert.ok(probes > 1 && probes < 20, `probes=${probes}`);
+  assert.equal(connects, 0);
+  assert.equal(boot.ready, false);
+  assert.ok(vt.elapsed() >= 5_000);
+});
+
+test('5. sin peticiones duplicadas: llamadas concurrentes comparten una sola secuencia', async () => {
+  const vt = virtualTime();
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let probes = 0;
+  let connects = 0;
+  const boot = createBackendBoot({
+    probe: async () => {
+      probes += 1;
+      if (probes === 1) await hold;
+    },
+    connect: () => {
+      connects += 1;
+      return Promise.resolve();
+    },
+    now: vt.now,
+    sleep: vt.sleep,
+  });
+
+  const first = boot.boot();
+  const second = boot.boot();
+  assert.equal(first, second, 'las llamadas concurrentes comparten la misma promesa');
+  release();
+  await Promise.all([first, second]);
+
+  assert.equal(probes, 1);
+  assert.equal(connects, 1);
+});
+
+test('6. el WebSocket no se establece antes de estar disponible el backend', async () => {
+  const vt = virtualTime();
+  const events: string[] = [];
+  let awake = false;
+  const boot = createBackendBoot({
+    probe: () => {
+      events.push('probe');
+      if (vt.elapsed() < 6_000) return Promise.reject(new Error('sleeping'));
+      awake = true;
+      return Promise.resolve('ok');
+    },
+    connect: () => {
+      events.push('connect');
+      assert.equal(awake, true, 'el WS no puede abrirse antes de la respuesta HTTP');
+      return Promise.resolve();
+    },
+    now: vt.now,
+    sleep: vt.sleep,
+    maxWaitMs: 30_000,
+  });
+
+  await boot.boot();
+
+  const firstConnect = events.indexOf('connect');
+  assert.ok(firstConnect > 0);
+  assert.deepEqual(events.slice(firstConnect), ['connect']);
+  assert.ok(events.slice(0, firstConnect).every((event) => event === 'probe'));
+});
+
+test('7. reintento tras fallo total: la siguiente llamada vuelve a intentarlo', async () => {
+  const vt = virtualTime();
+  let failing = true;
+  const boot = createBackendBoot({
+    probe: () =>
+      failing ? Promise.reject(new Error('down')) : Promise.resolve('ok'),
+    connect: () => Promise.resolve(),
+    now: vt.now,
+    sleep: vt.sleep,
+    maxWaitMs: 2_000,
+  });
+
+  await assert.rejects(
+    () => boot.boot(),
+    (err: unknown) => err instanceof BackendUnreachableError,
+  );
+  failing = false;
+  await boot.boot();
+
+  assert.equal(boot.ready, true);
+});
+
+test('8. tras despertar no se repite el sondeo HTTP; el socket se re-asegura', async () => {
+  const vt = virtualTime();
+  let probes = 0;
+  let connects = 0;
+  const boot = createBackendBoot({
+    probe: () => {
+      probes += 1;
+      return Promise.resolve('ok');
+    },
+    connect: () => {
+      connects += 1;
+      return Promise.resolve();
+    },
+    now: vt.now,
+    sleep: vt.sleep,
+  });
+
+  await boot.boot();
+  await boot.boot();
+
+  // El backend ya está despierto: no se le vuelve a sondear.
+  assert.equal(probes, 1);
+  // connect() es single-flight/no-op si el socket ya está OPEN (RoomSocket).
+  assert.equal(connects, 2);
+});
+
+// --- Entrada en salas: comportamiento habitual intacto ---
+
+test('9. crear sala antes de conectar: bloqueado con mensaje, nada que enviar', () => {
   const d = decideEntryAction(false, false);
   assert.equal(d.ok, false);
   assert.equal(d.silent, false);
@@ -69,99 +253,44 @@ test('3. crear sala antes de conectar: bloqueado con mensaje, nada que enviar', 
   assert.equal(d.ok === false && !d.silent ? d.message : '', OFFLINE_ACTION_MESSAGE);
 });
 
-test('4. unirse antes de conectar: bloqueado; conectado y libre: permitido', () => {
+test('10. unirse antes de conectar: bloqueado; conectado y libre: permitido', () => {
   const blocked = decideEntryAction(false, false);
   assert.equal(blocked.ok, false);
   const allowed = decideEntryAction(true, false);
   assert.deepEqual(allowed, { ok: true });
 });
 
-test('5. conexión que falla y se recupera: el siguiente intento confirma', async () => {
-  const vt = virtualTime();
-  let attempts = 0;
-  await waitForBackend({
-    connect: () => {
-      attempts += 1;
-      return attempts >= 2 ? Promise.resolve() : Promise.reject(new Error('reset'));
-    },
-    now: vt.now,
-    sleep: vt.sleep,
-    maxWaitMs: 20_000,
-  });
-  assert.equal(attempts, 2);
-});
-
-test('6. reintentos sin duplicar: doble clic en caliente se ignora en silencio', () => {
-  // El segundo clic llega con busy=true: ni mensaje nuevo ni segundo envío.
+test('11. doble clic en caliente: el segundo se ignora en silencio', () => {
   const second = decideEntryAction(true, true);
   assert.equal(second.ok, false);
   assert.equal(second.silent, true);
 });
 
-test('6b. la sonda HTTP es suplementaria: su fallo no impide el éxito por WS', async () => {
-  const vt = virtualTime();
-  let attempts = 0;
-  let probes = 0;
-  await waitForBackend({
-    connect: () => {
-      attempts += 1;
-      return attempts >= 4 ? Promise.resolve() : Promise.reject(new Error('down'));
-    },
-    probeHttp: () => {
-      probes += 1;
-      return Promise.reject(new Error('health down'));
-    },
-    now: vt.now,
-    sleep: vt.sleep,
-    maxWaitMs: 30_000,
-  });
-  assert.equal(attempts, 4);
-  // Solo en intentos pares: nunca agresiva ni redundante.
-  assert.ok(probes <= Math.ceil(attempts / 2), `probes=${probes}`);
-});
-
-test('7. error definitivo: presupuesto agotado lanza BackendUnreachableError', async () => {
-  const vt = virtualTime();
-  let attempts = 0;
-  await assert.rejects(
-    () =>
-      waitForBackend({
-        connect: () => {
-          attempts += 1;
-          return Promise.reject(new Error('down'));
-        },
-        now: vt.now,
-        sleep: vt.sleep,
-        maxWaitMs: 5_000,
-      }),
-    (err) => err instanceof BackendUnreachableError,
-  );
-  assert.ok(attempts > 1 && attempts < 20, `attempts=${attempts}`);
-  assert.ok(vt.elapsed() >= 5_000);
-});
-
-test('7b. el presupuesto por defecto da margen a un arranque en frío (~1 min)', () => {
-  assert.ok(MAX_WAIT_MS >= 60_000, `MAX_WAIT_MS=${MAX_WAIT_MS}`);
-});
-
-test('8. transiciones visuales: connecting → waking según el tiempo', () => {
-  assert.equal(phaseForElapsed(0), 'connecting');
-  assert.equal(phaseForElapsed(WAKING_AFTER_MS - 1), 'connecting');
-  assert.equal(phaseForElapsed(WAKING_AFTER_MS), 'waking');
-  assert.equal(phaseForElapsed(60_000), 'waking');
-  assert.ok(WAKING_MESSAGE.includes('minuto'));
-  assert.ok(FAILED_MESSAGE.includes('Reintentar'));
-  assert.ok(OFFLINE_ACTION_MESSAGE.length > 0);
-});
-
-test('9. error offline recuperable: solo se limpia el aviso de conexión', () => {
+test('12. error offline recuperable: solo se limpia el aviso de conexión', () => {
   assert.equal(isRecoverableOfflineError(OFFLINE_ACTION_MESSAGE), true);
   assert.equal(isRecoverableOfflineError('Error de dominio: sala llena'), false);
   assert.equal(isRecoverableOfflineError('No se pudo contactar con la sala. Comprueba tu conexión e inténtalo de nuevo.'), false);
   assert.equal(isRecoverableOfflineError(null), false);
 });
 
-test('10. reconciliación de boot: un online real promueve a ready; la caída posterior conserva ready', () => {
+// --- Fases visuales y presupuesto ---
+
+test('13. fase visual: connecting → waking según el tiempo; mensajes claros', () => {
+  assert.equal(phaseForElapsed(0), 'connecting');
+  assert.equal(phaseForElapsed(WAKING_AFTER_MS - 1), 'connecting');
+  assert.equal(phaseForElapsed(WAKING_AFTER_MS), 'waking');
+  assert.equal(phaseForElapsed(60_000), 'waking');
+  assert.equal(WAKING_MESSAGE, 'Preparando la partida…');
+  assert.ok(FAILED_MESSAGE.includes('Reintentar'));
+  assert.ok(OFFLINE_ACTION_MESSAGE.length > 0);
+});
+
+test('14. presupuesto por defecto: margen para un arranque en frío (~1 min) sin ser infinito', () => {
+  assert.ok(MAX_WAIT_MS >= 60_000, `MAX_WAIT_MS=${MAX_WAIT_MS}`);
+  assert.ok(MAX_WAIT_MS <= 120_000, `MAX_WAIT_MS=${MAX_WAIT_MS}`);
+});
+
+test('15. reconciliación de boot: un online real promueve a ready; la caída posterior conserva ready', () => {
   assert.equal(reconcileBootPhaseOnStatus('connecting', true), 'ready');
   assert.equal(reconcileBootPhaseOnStatus('waking', true), 'ready');
   assert.equal(reconcileBootPhaseOnStatus('failed', true), 'ready');
@@ -171,7 +300,7 @@ test('10. reconciliación de boot: un online real promueve a ready; la caída po
   assert.equal(reconcileBootPhaseOnStatus('failed', false), 'failed');
 });
 
-test('A4 resincronización: solo lecturas idempotentes, nunca acciones', () => {
+test('16. resincronización: solo lecturas idempotentes, nunca acciones', () => {
   // En create se relee el mazo; en partida con sesión, el estado del match.
   assert.deepEqual(reconnectResync('create', true, false), { deckInfo: true, matchState: false });
   assert.deepEqual(reconnectResync('game', true, true), { deckInfo: false, matchState: true });
@@ -184,7 +313,7 @@ test('A4 resincronización: solo lecturas idempotentes, nunca acciones', () => {
   assert.deepEqual(reconnectResync('lobby', true, true), { deckInfo: false, matchState: false });
 });
 
-test('11. reanudar el juego: admin no conecta ni restaura; home decide transporte', () => {
+test('17. reanudar el juego: admin no conecta ni restaura; home decide transporte', () => {
   // En administración el Studio (HTTP) sigue funcionando sin WebSocket y
   // ninguna restauración puede cambiar la vista.
   assert.equal(decideGameResume({ view: 'admin', socketConnected: false, resuming: false }), 'skip');
@@ -195,4 +324,19 @@ test('11. reanudar el juego: admin no conecta ni restaura; home decide transport
   assert.equal(decideGameResume({ view: 'home', socketConnected: false, resuming: false }), 'connect');
   // ...pero nunca dos orquestaciones en paralelo.
   assert.equal(decideGameResume({ view: 'home', socketConnected: false, resuming: true }), 'wait');
+});
+
+test('18. intención encolada: espera al arranque y se ejecuta una sola vez', () => {
+  // Mientras despierta, falla o no hay transporte, la intención se conserva.
+  assert.deepEqual(settlePendingEntry('create', 'connecting', false, false), { run: null, next: 'create' });
+  assert.deepEqual(settlePendingEntry('create', 'waking', false, false), { run: null, next: 'create' });
+  assert.deepEqual(settlePendingEntry('create', 'failed', false, false), { run: null, next: 'create' });
+  assert.deepEqual(settlePendingEntry('create', 'ready', false, false), { run: null, next: 'create' });
+  // Con otra operación en curso tampoco se dispara.
+  assert.deepEqual(settlePendingEntry('create', 'ready', true, true), { run: null, next: 'create' });
+  // Lista: se ejecuta exactamente una vez (next queda vacío).
+  assert.deepEqual(settlePendingEntry('create', 'ready', true, false), { run: 'create', next: null });
+  assert.deepEqual(settlePendingEntry('join', 'ready', true, false), { run: 'join', next: null });
+  // Sin intención no se ejecuta nada.
+  assert.deepEqual(settlePendingEntry(null, 'ready', true, false), { run: null, next: null });
 });
