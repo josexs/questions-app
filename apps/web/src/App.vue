@@ -2273,7 +2273,7 @@ function resetRatingFeedback(questionCardId: string | null) {
       </div>
     </div>
 
-    <div v-if="legalDoc" class="modal-backdrop" @click.self="legalDoc = null">
+    <div v-if="legalDoc" class="modal-backdrop">
       <div class="modal legal-modal" role="dialog" aria-modal="true" aria-labelledby="legal-title">
         <p class="eyebrow">Caos en la Mesa</p>
         <h2 id="legal-title" class="modal-title">{{ legalTitle }}</h2>
