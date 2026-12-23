@@ -8,11 +8,12 @@ import {
   HEALTH_TIMEOUT_MS,
   OFFLINE_ACTION_MESSAGE,
   WAKING_MESSAGE,
+  createBackendBoot,
   decideEntryAction,
   decideGameResume,
   reconnectResync,
   reconcileBootPhaseOnStatus,
-  waitForBackend,
+  settlePendingEntry,
 } from './connection';
 import StudioAdmin from './admin/StudioAdmin.vue';
 import BrandLogo from './components/BrandLogo.vue';
@@ -157,6 +158,9 @@ const connected = ref(false);
 // 'waking' shows the non-blocking notice, 'failed' offers a retry. After
 // 'ready', later drops keep using the existing `connected` warn banner.
 const bootPhase = ref<'connecting' | 'waking' | 'ready' | 'failed'>('connecting');
+// Intención de crear/unirse pulsada mientras el backend despertaba: se
+// ejecuta una sola vez cuando hay transporte, nunca se reenvía sola.
+const pendingEntry = ref<'create' | 'join' | null>(null);
 const room = ref<Room | null>(null);
 const me = ref<{ playerId: string; roomCode: string; sessionToken: string; alias: string } | null>(null);
 const match = ref<PublicMatch | null>(null);
@@ -223,6 +227,15 @@ const clockSync = new ClockSync({
   requestId: () => reqId(),
 });
 let clockPingTimer: number | null = null;
+
+// Arranque del backend: primero despierta Render por HTTP (/health, sin caché)
+// con reintentos acotados; solo entonces abre el WebSocket. Single-flight para
+// que varios caminos de entrada compartan una única secuencia de sondeo.
+const backendBoot = createBackendBoot({
+  probe: (remainingMs) => fetchHealth(appConfig.apiUrl, Math.min(HEALTH_TIMEOUT_MS, remainingMs)),
+  connect: () => socket.connect(),
+  onPhase: (p) => { if (bootPhase.value === 'connecting') bootPhase.value = p; },
+});
 
 const form = reactive({ alias: '', code: '', maxPlayers: 10, rounds: 10, handSize: 7, answerSeconds: 60, voteSeconds: 30 });
 // Arranque del juego idempotente: el mismo ciclo sirve para la entrada normal y
@@ -674,7 +687,7 @@ socket.onStatus((online) => {
   }
   if (online) {
     // La conexión real (WS OPEN) es la fuente de verdad: reconcilia el boot
-    // incluso si waitForBackend ya agotó su presupuesto.
+    // incluso si el arranque acotado ya había fallado.
     bootPhase.value = reconcileBootPhaseOnStatus(bootPhase.value, true);
     clockSync.ping();
     if (isStaleTransportError(error.value)) error.value = null;
@@ -1010,17 +1023,18 @@ socket.on((msg) => {
 });
 
 async function ensureSocket() {
-  // Bounded boot with visible phases: WS handshake attempts (with backoff)
-  // plus a supplementary /health probe. Readiness comes only from an OPEN
-  // socket. A failed first connect (e.g. server starting up) moves through
-  // 'waking' and ends in 'failed' with a retry instead of looping forever.
+  // Bounded boot with visible phases: an HTTP /health probe (with backoff)
+  // wakes a suspended Render instance, and only after it answers is the
+  // WebSocket opened. A failed wake moves through 'waking' and ends in
+  // 'failed' with a retry instead of looping forever.
+  if (socket.connected) {
+    bootPhase.value = 'ready';
+    connected.value = true;
+    return;
+  }
   bootPhase.value = 'connecting';
   try {
-    await waitForBackend({
-      connect: () => socket.connect(),
-      probeHttp: () => fetchHealth(appConfig.apiUrl, HEALTH_TIMEOUT_MS),
-      onPhase: (p) => { if (bootPhase.value === 'connecting') bootPhase.value = p; },
-    });
+    await backendBoot.boot();
     bootPhase.value = 'ready';
     connected.value = true;
   } catch {
@@ -1161,8 +1175,8 @@ async function resumeGameSession() {
   const saved = loadSession();
   if (saved?.roomCode && saved?.sessionToken && !(await claimTabForSession())) return;
   if (action === 'restore') { offerRestoreFromSaved(); return; }
-  // Una sola orquestación de waitForBackend: connect() ya es single-flight,
-  // pero dos esperas en paralelo duplicarían la orquestación.
+  // Una sola orquestación de arranque: backendBoot es single-flight y
+  // connect() también, así que dos entradas en paralelo no duplican sondeos.
   resumingGame = true;
   try {
     await ensureSocket();
@@ -1230,6 +1244,14 @@ watch(view, (v) => {
 }, { immediate: true });
 
 async function createRoom() {
+  if (!form.alias.trim() || loading.value) return;
+  // Si el backend aún despierta, la intención queda pendiente y se ejecuta
+  // sola una vez cuando haya transporte (nunca se reenvía tras enviarla).
+  if (bootPhase.value !== 'ready' || !connected.value) {
+    pendingEntry.value = 'create';
+    error.value = null;
+    return;
+  }
   // Single gate: offline → message (never send into the void), busy →
   // silent ignore (room.create is not idempotent: no auto-retry, no queue).
   const gate = decideEntryAction(socket.connected, loading.value);
@@ -1279,6 +1301,12 @@ async function createRoom() {
   }
 }
 async function joinRoom() {
+  if (!form.code.trim() || !form.alias.trim() || loading.value) return;
+  if (bootPhase.value !== 'ready' || !connected.value) {
+    pendingEntry.value = 'join';
+    error.value = null;
+    return;
+  }
   // Same gate as create: offline → message before switching views, busy →
   // silent ignore. room.join is not idempotent either: no auto-retry.
   const gate = decideEntryAction(socket.connected, loading.value);
@@ -1325,6 +1353,26 @@ function cancelJoin() {
   clearJoinTimer();
   loading.value = false; error.value = null; view.value = 'home';
 }
+function cancelPendingEntry() {
+  pendingEntry.value = null;
+}
+// Ejecuta la intención encolada una sola vez cuando el backend ya responde y
+// no hay otra operación en curso. Si el usuario navega o vacía el formulario,
+// la intención se descarta para no actuar en un contexto que ya no ve.
+watch([bootPhase, connected, loading], ([phase, online, busy]) => {
+  const { run, next } = settlePendingEntry(pendingEntry.value, phase, online, busy);
+  pendingEntry.value = next;
+  if (run === 'create') void createRoom();
+  else if (run === 'join') void joinRoom();
+});
+watch(view, (current) => {
+  if (pendingEntry.value === 'create' && current !== 'create') pendingEntry.value = null;
+  if (pendingEntry.value === 'join' && current !== 'home') pendingEntry.value = null;
+});
+watch([() => form.code, () => form.alias], () => {
+  if (pendingEntry.value === 'join' && (!form.code.trim() || !form.alias.trim())) pendingEntry.value = null;
+  if (pendingEntry.value === 'create' && !form.alias.trim()) pendingEntry.value = null;
+});
 function acceptAdultInLobby() {
   if (!me.value) return;
   sendSessionRequest({ v: '1.0', type: 'room.accept_adult', requestId: reqId(), payload: { roomCode: me.value.roomCode, sessionToken: me.value.sessionToken } });
@@ -1541,6 +1589,10 @@ function resetRatingFeedback(questionCardId: string | null) {
     <p v-else-if="bootPhase === 'failed'" class="banner error-banner" role="alert">{{ FAILED_MESSAGE }} <button class="link-btn" @click="retryConnection">Reintentar</button></p>
     <p v-else-if="bootPhase === 'waking'" class="banner info-banner" role="status">{{ WAKING_MESSAGE }}</p>
     <p v-else-if="!connected && !showTabConflict && bootPhase !== 'connecting'" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
+    <p v-if="pendingEntry" class="banner info-banner" role="status">
+      {{ pendingEntry === 'create' ? 'En cuanto el servidor esté listo, se creará la sala.' : 'En cuanto el servidor esté listo, entrarás en la partida.' }}
+      <button class="link-btn" @click="cancelPendingEntry">cancelar</button>
+    </p>
     <p v-if="notice" class="banner ok-banner" role="status">{{ notice }}</p>
     <p v-if="joinNotice" class="banner warn-banner" role="status">{{ joinNotice }} <button class="link-btn" @click="joinNotice = null">cerrar</button></p>
     <div v-if="restoreOffer && view === 'home'" class="banner info-banner restore-offer" role="status">

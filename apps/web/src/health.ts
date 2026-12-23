@@ -14,7 +14,9 @@ export async function fetchHealth(apiUrl = appConfig.apiUrl, timeoutMs = 10_000)
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(`${apiUrl}/health`, { signal: ctrl.signal });
+    // A cached response would neither reach Render nor wake a suspended
+    // instance: this request must always hit the network.
+    const res = await fetch(`${apiUrl}/health`, { signal: ctrl.signal, cache: 'no-store' });
     if (!res.ok) {
       throw new Error(`Health check failed: ${res.status}`);
     }

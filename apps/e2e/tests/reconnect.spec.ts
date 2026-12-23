@@ -113,9 +113,12 @@ test('E2E-R4 · fallo de conexión inicial: Reintentar ofrece la sesión, no la 
   await expect(
     ana.page.getByRole('button', { name: 'Crear partida' }).first(),
   ).toBeVisible();
-  await expect(ana.page.getByText(/Despertando el servidor/)).toBeVisible({
-    timeout: 15_000,
-  });
+  // El aviso de despertar pertenece al arranque HTTP (/health). Aquí el
+  // backend responde y lo que se bloquea es el WebSocket: el boot falla
+  // directamente y ofrece reintentar, sin fase de "despertando".
+  await expect(
+    ana.page.getByText(/No se pudo contactar con el servidor/),
+  ).toBeVisible({ timeout: 15_000 });
   await expect(
     ana.page.getByRole('button', { name: 'Reintentar' }),
   ).toBeVisible({ timeout: 120_000 });
