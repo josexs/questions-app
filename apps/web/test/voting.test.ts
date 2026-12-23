@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoterIds, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from '../src/voting.js';
+import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoterIds, pendingVoters, selfVoteAllowed, voteCountsVisible, voteMark, votesLabel } from '../src/voting.js';
 
 test('autovoto permitido solo con 2 votantes elegibles', () => {
   assert.equal(selfVoteAllowed(1), false);
@@ -14,6 +14,15 @@ test('confirmar voto: requiere selección, sin envío en curso y sin haber votad
   assert.equal(canConfirmVote('a1', false, false), true);
   assert.equal(canConfirmVote('a1', true, false), false);
   assert.equal(canConfirmVote('a1', false, true), false);
+});
+
+test('etiqueta de voto: seleccionar no es votar; TU VOTO solo tras confirmar', () => {
+  assert.equal(voteMark('a1', null, false), null);
+  assert.equal(voteMark('a1', 'a1', false), 'SELECCIONADA');
+  assert.equal(voteMark('a1', 'a1', true), 'TU VOTO');
+  // Otra respuesta seleccionada: solo se marca la elegida.
+  assert.equal(voteMark('a2', 'a1', false), null);
+  assert.equal(voteMark('a2', 'a1', true), null);
 });
 
 test('recuento de votos: singular con 1 y plural con el resto', () => {

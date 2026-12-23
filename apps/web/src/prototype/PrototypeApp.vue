@@ -3,9 +3,12 @@ import { computed, ref } from 'vue';
 import BrandLogo from '../components/BrandLogo.vue';
 import { HAND, MODE_INFO, PLAYERS, QUESTIONS, ROUND_RESULT, VOTING_ANSWERS, type GameMode, type Screen } from './mock';
 
-const screen = ref<Screen>('home');
+const props = defineProps<{ demo?: boolean }>();
+
+const isDemo = computed(() => props.demo === true);
+const screen = ref<Screen>(isDemo.value ? 'round' : 'home');
 const mode = ref<GameMode>('familiar');
-const rounds = ref(8);
+const rounds = ref(isDemo.value ? 1 : 8);
 const answerSec = ref(45);
 const voteSec = ref(20);
 const roomCode = ref('CAOS-42');
@@ -14,7 +17,7 @@ const selectedCard = ref<string | null>(null);
 const submitted = ref(false);
 const freeText = ref('');
 const votedId = ref<string | null>(null);
-const roundNum = ref(2);
+const roundNum = ref(isDemo.value ? 1 : 2);
 const copied = ref(false);
 const showCelebration = ref(true);
 const joinCode = ref('');
@@ -70,6 +73,10 @@ function sendAnswer() { if (selectedCard.value || (activeQuestion.value.format !
 function goVote() { votedId.value = null; go('voting'); }
 function confirmVote() { if (votedId.value) { showCelebration.value = true; go('results'); } }
 function nextRound() { roundNum.value += 1; submitted.value = false; selectedCard.value = null; votedId.value = null; freeText.value = ''; showCelebration.value = false; go('round'); }
+/** Demo en solitario: salir a la app real (sin sala creada). */
+function exitDemo() { window.location.assign(window.location.pathname); }
+/** Demo en solitario: repetir la misma ronda desde cero. */
+function restartDemo() { roundNum.value = 1; submitted.value = false; selectedCard.value = null; votedId.value = null; freeText.value = ''; showCelebration.value = false; go('round'); }
 function copyCode() { navigator.clipboard?.writeText(roomCode.value); copied.value = true; setTimeout(()=> copied.value=false, 1200); }
 function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%60; return `${m}:${String(s).padStart(2,'0')}`; }
 </script>
@@ -78,13 +85,14 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
   <div class="app" :data-mode="mode">
     <div class="bg-noise"></div>
     <header class="topbar">
-      <button class="brand" @click="go('home')" aria-label="Ir al inicio">
+      <button class="brand" @click="isDemo ? exitDemo() : go('home')" aria-label="Ir al inicio">
         <BrandLogo />
       </button>
-      <nav class="topnav">
+      <nav v-if="!isDemo" class="topnav">
         <button class="navpill" :class="{active: screen==='design-lab'}" @click="go('design-lab')">Lab</button>
         <button class="navpill" :class="{active: screen!=='design-lab'}" @click="go('home')">Prototipo</button>
       </nav>
+      <span v-else class="navpill subtle-pill">Demo en solitario</span>
     </header>
 
     <!-- ADULT GATE (prototype simulation) -->
@@ -350,7 +358,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
     <!-- ROUND / RESPOND -->
     <main v-else-if="screen==='round'" class="screen round">
       <div class="phase-top compact-top">
-        <button class="back compact" @click="go('lobby')">← Lobby</button>
+        <button class="back compact" @click="isDemo ? exitDemo() : go('lobby')">{{ isDemo ? '← Salir' : '← Lobby' }}</button>
         <div class="phase-meta">
           <span class="pill">RONDA {{ roundNum }}/{{ rounds }}</span>
           <span class="pill mode-pill-sm" :class="mode">{{ MODE_INFO[mode].emoji }} {{ MODE_INFO[mode].label }}</span>
@@ -443,7 +451,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
           <div class="vote-card-top">
             <span class="card-label dark">RESPUESTA {{ String.fromCharCode(65+i) }}</span>
             <span v-if="ans.isMine" class="mine-tag">🚫 La tuya</span>
-            <span v-else-if="votedId===ans.id" class="pick-mark">TU VOTO</span>
+            <span v-else-if="votedId===ans.id" class="pick-mark">SELECCIONADA</span>
           </div>
           <p>{{ ans.text }}</p>
         </button>
@@ -471,7 +479,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
         <div class="phase-meta">
           <span class="pill">RESULTADOS · RONDA {{ roundNum }}</span>
         </div>
-        <button class="navpill" @click="go('home')">Salir</button>
+        <button class="navpill" @click="isDemo ? exitDemo() : go('home')">Salir</button>
       </div>
 
       <div class="winner-stage">
@@ -514,18 +522,28 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
         </div>
 
         <div class="panel next-panel">
-          <p class="eyebrow">Siguiente</p>
-          <h3>¿Otra ronda?</h3>
-          <p class="muted-note">En el juego real esto avanza solo tras unos segundos. Aquí lo controlas para probar el flujo.</p>
-          <button class="cta big full-mobile" @click="nextRound">Siguiente ronda →</button>
-          <button class="cta ghost big full-mobile" @click="go('lobby')">Volver al lobby</button>
+          <template v-if="isDemo">
+            <p class="eyebrow">Fin de la demo</p>
+            <h3>¿Te ha gustado?</h3>
+            <p class="muted-note">Has jugado una ronda completa en solitario, sin crear sala. En una partida real, el resto de jugadores responde y vota a la vez.</p>
+            <button class="cta big full-mobile" @click="restartDemo">Probar otra vez</button>
+            <button class="cta ghost big full-mobile" @click="exitDemo">Jugar con amigos</button>
+          </template>
+          <template v-else>
+            <p class="eyebrow">Siguiente</p>
+            <h3>¿Otra ronda?</h3>
+            <p class="muted-note">En el juego real esto avanza solo tras unos segundos. Aquí lo controlas para probar el flujo.</p>
+            <button class="cta big full-mobile" @click="nextRound">Siguiente ronda →</button>
+            <button class="cta ghost big full-mobile" @click="go('lobby')">Volver al lobby</button>
+          </template>
         </div>
       </div>
     </main>
 
     <footer class="footer">
-      <span>Caos en la Mesa · prototipo visual (datos ficticios)</span>
-      <button class="navpill subtle-pill" @click="go('design-lab')">Ver exploración visual</button>
+      <span>{{ isDemo ? 'Caos en la Mesa · demo en solitario (datos ficticios)' : 'Caos en la Mesa · prototipo visual (datos ficticios)' }}</span>
+      <button v-if="isDemo" class="navpill subtle-pill" @click="exitDemo">Crear partida real</button>
+      <button v-else class="navpill subtle-pill" @click="go('design-lab')">Ver exploración visual</button>
     </footer>
   </div>
 </template>

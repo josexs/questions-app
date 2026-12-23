@@ -35,7 +35,6 @@ import {
   isStaleTransportError,
   inviteCodeBeforeLeavingAdmin,
   markRestoreSent,
-  noticeAfterEnteringAdmin,
   parseInviteCodeHash,
   restoreDeadlineMs,
   retryRestoreAction,
@@ -57,14 +56,15 @@ import { changedFields, draftFromConfig } from './lobby-config';
 import { errorText } from './errors';
 import { navigationKey } from './navigation';
 import { createOnceResources } from './once-resources';
-import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoters, selfVoteAllowed, voteCountsVisible, votesLabel } from './voting';
+import { activeEligibleIds, activeVoteProgress, canConfirmVote, pendingVoters, selfVoteAllowed, voteCountsVisible, voteMark, votesLabel } from './voting';
 import { answerSubmissionMessage, createSubmissionTimers, idleSubmissions, resetSubmissions, submissionDisconnected, submissionExpired, submissionError, submissionRequestId, submissionSent, submissionStateReceived, voteSubmissionMessage, type SubmissionOutcome, type SubmissionState } from './action-state';
 import { attemptHostAction, hostActionDisconnected, hostActionError, hostActionExpired, hostActionStateReceived, hostRequestId, idleHostAction, resetHostAction, type HostActionKind, type HostActionState, type HostOutcome } from './host-action-state';
 import { attemptRatingAction, idleRatingAction, idleRatingQuery, ratingActionConfirmed, ratingActionDisconnected, ratingActionError, ratingActionExpired, ratingQueryInvalidated, ratingQueryReceived, ratingQueryRequestId, ratingQueryStarted, ratingRequestId, resetRatingAction, type RatingActionState, type RatingOutcome, type RatingQueryState } from './rating-action-state';
 import { createActionTimers } from './action-timers';
 import { useLeaveConfirmation } from './leave-confirmation';
 import { ratingScopeKey, shouldShowRating, type RatingValue } from './ratings';
-import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows, tallyRows } from './results';
+import { championTitle, championRows, featuredRounds, rankByScore, roundHasTie, standingRows, tallyRows, winnerRows } from './results';
+import { inviteLink } from './invite';
 import { bindAdminZoomLock, zoomLockAction } from './zoom-lock';
 import {
   REPLACED_CLOSE_CODE,
@@ -120,13 +120,14 @@ type MatchSummary = {
 };
 
 const view = ref<'home' | 'create' | 'join' | 'lobby' | 'game' | 'admin'>('home');
-
-function goAdmin() {
-  // El aviso de partida terminada es de la mesa, no del panel editorial.
-  notice.value = noticeAfterEnteringAdmin(notice.value);
-  view.value = 'admin';
-  window.location.hash = '#/admin';
-}
+/** Documento legal abierto en el pie (null = cerrado). */
+const legalDoc = ref<null | 'privacy' | 'terms' | 'contact' | 'adult'>(null);
+const legalTitle = computed(() => ({
+  privacy: 'Privacidad',
+  terms: 'Términos de uso',
+  contact: 'Contacto',
+  adult: 'Modo +18',
+} as const)[legalDoc.value ?? 'privacy']);
 
 function goHome() {
   const fromAdmin = view.value === 'admin';
@@ -145,6 +146,19 @@ function goHome() {
 function goCreate() {
   error.value = null;
   view.value = 'create';
+}
+/** Portada: cada tarjeta de modo abre la creación con ese modo ya elegido. */
+function goCreateMode(mode: 'familiar' | 'adult' | 'chaos') {
+  createMode.value = mode;
+  goCreate();
+}
+/**
+ * Demo en solitario: entrada `#/demo` del arranque (mock local, sin sala).
+ * Se recarga porque el entry se decide al montar la app.
+ */
+function goDemo() {
+  window.location.hash = '#/demo';
+  window.location.reload();
 }
 const loading = ref(false);
 const actionLoading = ref(false);
@@ -615,7 +629,7 @@ const finalRounds = computed(() => (match.value?.summary ? featuredRounds(match.
 const roundWinners = computed(() => {
   const result = round.value?.result;
   if (!result) return [];
-  return result.winnerPlayerIds.map((id) => ({ id, alias: aliasById.value.get(id) ?? '?', points: result.pointsByPlayerId[id] ?? 0 }));
+  return winnerRows(result.winnerPlayerIds, aliasById.value, result.pointsByPlayerId, me.value?.playerId ?? null);
 });
 const winningTexts = computed(() => {
   const result = round.value?.result;
@@ -1422,11 +1436,18 @@ function leaveRoom() {
   resetRatingFeedback(null);
   view.value = 'home';
 }
+const inviteUrl = computed(() => (room.value ? inviteLink(window.location.origin, window.location.pathname, room.value.code) : ''));
 function copyCode() {
   if (!room.value) return;
-  const link = `${window.location.origin}${window.location.pathname}#/join/${room.value.code}`;
+  const link = inviteUrl.value;
   if (navigator.clipboard) navigator.clipboard.writeText(`${room.value.code} · ${link}`).catch(() => {});
   flashNotice(`Código ${room.value.code} copiado. ¡Compártelo!`);
+}
+/** Enlace completo visible en el lobby: se copia tal cual, sin el código. */
+function copyInviteLink() {
+  if (!inviteUrl.value) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(inviteUrl.value).catch(() => {});
+  flashNotice('Enlace de invitación copiado.');
 }
 function applyHost(outcome: HostOutcome) {
   hostAction.value = outcome.state;
@@ -1623,6 +1644,7 @@ function resetRatingFeedback(questionCardId: string | null) {
           <p class="lede">Crea una sala, comparte el código y jugad en tiempo real: responded, votad en anónimo y que gane la peor idea.</p>
           <div class="hero-actions">
             <button class="cta full-mobile" @click="goCreate">Crear partida</button>
+            <button class="cta ghost full-mobile" @click="goDemo">Probar una ronda (demo)</button>
             <div class="join-card">
               <p class="join-title">¿Tienes código?</p>
               <label class="field compact-field">
@@ -1700,7 +1722,7 @@ function resetRatingFeedback(questionCardId: string | null) {
               <div class="vote-row"><span>Queso con fecha sospechosa.</span><strong>3</strong></div>
               <span class="anon-chip">Voto anónimo</span>
             </div>
-            <p class="scene-cap">Todos votan en anónimo. Nadie puede votarse a sí mismo.</p>
+            <p class="scene-cap">Todos votan en anónimo. Puedes votarte a ti mismo; lo que no vale es votar dos veces.</p>
           </article>
           <article class="demo-scene">
             <span class="scene-tag">04 · Ganadora</span>
@@ -1720,21 +1742,24 @@ function resetRatingFeedback(questionCardId: string | null) {
           <h2 class="display small">Elige tu <span class="pink">nivel de caos.</span></h2>
         </div>
         <div class="mode-showcase">
-          <article class="mode-block familiar">
-            <span class="mode-emoji">🧸</span>
-            <h3>Familiar</h3>
-            <p>Absurdo para todos los públicos.</p>
-          </article>
-          <article class="mode-block adult">
-            <span class="mode-emoji">🔞</span>
-            <h3>Adulto +18</h3>
-            <p>Humor picante. Solo mayores.</p>
-          </article>
-          <article class="mode-block chaos">
-            <span class="mode-emoji">🌀</span>
-            <h3>Caos</h3>
-            <p>Reglas raras, risas peores.</p>
-          </article>
+          <button type="button" class="mode-block familiar" @click="goCreateMode('familiar')">
+            <span class="mode-emoji" aria-hidden="true">🧸</span>
+            <strong class="mode-name">Familiar</strong>
+            <span class="mode-desc">Absurdo para todos los públicos.</span>
+            <span class="mode-pick" aria-hidden="true">Elige →</span>
+          </button>
+          <button type="button" class="mode-block adult" @click="goCreateMode('adult')">
+            <span class="mode-emoji" aria-hidden="true">🔞</span>
+            <strong class="mode-name">Adulto +18</strong>
+            <span class="mode-desc">Humor picante. Solo mayores.</span>
+            <span class="mode-pick" aria-hidden="true">Elige →</span>
+          </button>
+          <button type="button" class="mode-block chaos" @click="goCreateMode('chaos')">
+            <span class="mode-emoji" aria-hidden="true">🌀</span>
+            <strong class="mode-name">Caos</strong>
+            <span class="mode-desc">Reglas raras, risas peores.</span>
+            <span class="mode-pick" aria-hidden="true">Elige →</span>
+          </button>
         </div>
       </section>
 
@@ -1759,7 +1784,6 @@ function resetRatingFeedback(questionCardId: string | null) {
         <p class="lede">Crea la sala, pasa el código y que tus amigos se retraten.</p>
         <button class="cta big-cta" @click="goCreate">Crear partida</button>
       </section>
-      <p class="admin-link"><a href="#/admin" @click.prevent="goAdmin">Content Studio (equipo editorial)</a></p>
     </main>
 
     <!-- CREATE -->
@@ -1849,7 +1873,14 @@ function resetRatingFeedback(questionCardId: string | null) {
             <strong class="code">{{ room.code }}</strong>
             <button class="copy-btn" @click="copyCode">Copiar</button>
           </div>
-          <p class="code-hint">Se copia también el enlace de invitación.</p>
+          <div class="invite-block">
+            <span class="code-label">ENLACE DE INVITACIÓN</span>
+            <div class="invite-row">
+              <code class="invite-url" data-testid="invite-link">{{ inviteUrl }}</code>
+              <button class="copy-btn" @click="copyInviteLink">Copiar enlace</button>
+            </div>
+            <p class="code-hint">Quien abra el enlace entra directo a esta sala.</p>
+          </div>
         </div>
       </div>
       <div v-if="room.config.mode === 'adult'" class="adult-warning">
@@ -1886,7 +1917,7 @@ function resetRatingFeedback(questionCardId: string | null) {
             <div class="rule"><span>🎯</span><div><strong>{{ room.config.rounds }} rondas · respuestas de la unidad</strong></div></div>
             <div class="rule"><span>⏱️</span><div><strong>{{ room.config.answerSeconds }}s / {{ room.config.voteSeconds }}s</strong><small>Responder / votar.</small></div></div>
             <div class="rule"><span>🏁</span><div><strong>{{ room.config.resultsSeconds }}s</strong><small>Resultados.</small></div></div>
-            <div class="rule"><span>🕶️</span><div><strong>Voto anónimo</strong><small>Sin auto-votos ni duplicados (el servidor los rechaza).</small></div></div>
+            <div class="rule"><span>🕶️</span><div><strong>Voto anónimo</strong><small>Puedes votarte a ti mismo en mesas de 2. Un voto por jugador: sin duplicados.</small></div></div>
           </div>
           </template>
           <template v-else>
@@ -1994,7 +2025,7 @@ function resetRatingFeedback(questionCardId: string | null) {
           <div class="score-list">
             <div v-for="p in finalStandings" :key="p.playerId" class="score-row" :class="{ top: p.position === 1, you: p.you }">
               <span class="rank">#{{ p.position }}</span>
-              <strong class="score-name">{{ p.alias }} <span v-if="p.tied" class="tie-badge">empate</span></strong>
+              <strong class="score-name">{{ p.alias }} <span v-if="p.you" class="you-tag">(tú)</span> <span v-if="p.tied" class="tie-badge">empate</span></strong>
               <span class="score-pts">{{ p.score }} pts</span>
             </div>
           </div>
@@ -2120,7 +2151,7 @@ function resetRatingFeedback(questionCardId: string | null) {
             @click="!iVoted && (votedId = ans.anonymousId)">
             <div class="vote-card-top">
               <span class="card-label dark">RESPUESTA {{ String.fromCharCode(65 + i) }}</span>
-              <span v-if="votedId === ans.anonymousId" class="pick-mark">TU VOTO</span>
+              <span v-if="voteMark(ans.anonymousId, votedId, iVoted)" class="pick-mark" :class="{ pending: !iVoted }">{{ voteMark(ans.anonymousId, votedId, iVoted) }}</span>
             </div>
             <p>{{ ans.text }}</p>
             <div v-if="voteCountsVisible(phase)" class="vote-card-foot"><span class="vote-count">{{ votesLabel(round.voteCountsByAnonymousId[ans.anonymousId] ?? 0) }}</span></div>
@@ -2160,7 +2191,7 @@ function resetRatingFeedback(questionCardId: string | null) {
             </div>
           </div>
           <div class="winner-meta-row">
-            <span v-for="w in roundWinners" :key="w.id" class="points-badge">+{{ w.points }} · {{ w.alias }}</span>
+            <span v-for="w in roundWinners" :key="w.playerId" class="points-badge">+{{ w.points }} · {{ w.alias }}<span v-if="w.you" class="you-tag"> (tú)</span></span>
           </div>
         </div>
         <div class="results-bottom">
@@ -2182,7 +2213,7 @@ function resetRatingFeedback(questionCardId: string | null) {
               <div v-for="p in leaderboard" :key="p.playerId" class="score-row" :class="{ top: p.position === 1, you: p.you }">
                 <span class="rank">#{{ p.position }}</span>
                 <div class="score-name-wrap">
-                  <strong class="score-name">{{ p.alias }} <span v-if="p.tied" class="tie-badge">empate</span></strong>
+                  <strong class="score-name">{{ p.alias }} <span v-if="p.you" class="you-tag">(tú)</span> <span v-if="p.tied" class="tie-badge">empate</span></strong>
                   <div class="score-bar-wrap"><div class="score-bar" :style="{ width: Math.max(8, p.score * 10) + '%' }"></div></div>
                 </div>
                 <span class="score-pts">{{ p.score }}</span>
@@ -2214,6 +2245,12 @@ function resetRatingFeedback(questionCardId: string | null) {
 
     <footer class="footer">
       <span>Caos en la Mesa · {{ room ? `sala ${room.code} · ${modeLabel}` : 'salas privadas en tiempo real' }}</span>
+      <nav class="footer-links" aria-label="Legal, privacidad y contacto">
+        <button type="button" class="footer-link" @click="legalDoc = 'privacy'">Privacidad</button>
+        <button type="button" class="footer-link" @click="legalDoc = 'terms'">Términos</button>
+        <button type="button" class="footer-link" @click="legalDoc = 'contact'">Contacto</button>
+        <button type="button" class="footer-link" @click="legalDoc = 'adult'">+18</button>
+      </nav>
       <button class="navpill subtle-pill" @click="leave.request">Inicio</button>
     </footer>
 
@@ -2232,6 +2269,40 @@ function resetRatingFeedback(questionCardId: string | null) {
         <div class="modal-actions">
           <button ref="leaveCancelButton" type="button" class="cta ghost" @click="leave.cancel">Quedarme</button>
           <button ref="leaveConfirmButton" type="button" class="cta danger" :disabled="leaveBusy" @click="leave.confirm">Abandonar sala</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="legalDoc" class="modal-backdrop">
+      <div class="modal legal-modal" role="dialog" aria-modal="true" aria-labelledby="legal-title">
+        <p class="eyebrow">Caos en la Mesa</p>
+        <h2 id="legal-title" class="modal-title">{{ legalTitle }}</h2>
+        <div class="legal-body">
+          <template v-if="legalDoc === 'privacy'">
+            <p>No necesitas cuenta ni correo: juegas con un alias.</p>
+            <p>Durante la partida guardamos tu alias, tus respuestas, tus votos y tu puntuación para poder mostrar la sala, los resultados y la clasificación.</p>
+            <p><strong>Retención:</strong> las salas de espera inactivas caducan a las 24 horas y las salas terminadas o caducadas se eliminan a los 7 días. El historial de partidas archivado se conserva hasta 90 días y las valoraciones de preguntas se eliminan junto con su partida. La ventana de reconexión es de 2 minutos. Si la limpieza automática no está activa en un despliegue, los datos se conservan hasta su purga manual. Los registros técnicos del alojamiento pueden conservarse algo más.</p>
+            <p>No usamos cookies publicitarias ni vendemos tus datos. El equipo puede eliminar una sala antes de plazo a petición: el procedimiento está en Contacto.</p>
+          </template>
+          <template v-else-if="legalDoc === 'terms'">
+            <p>Caos en la Mesa es un juego de fiesta para entretenimiento. Se ofrece tal cual, sin garantía de disponibilidad continua.</p>
+            <p>El anfitrión configura y empieza la partida; el servidor decide fases, votos y puntuaciones. Los votos son anónimos.</p>
+            <p>Las respuestas de texto son tuyas y se muestran a los jugadores de la sala. No publiques contenido ilegal, amenazas, acoso ni datos personales de terceros.</p>
+            <p>El modo +18 requiere ser mayor de edad. Podemos retirar salas o contenido que incumpla estas reglas.</p>
+          </template>
+          <template v-else-if="legalDoc === 'contact'">
+            <p>Para soporte, sugerencias o solicitar la eliminación anticipada de una sala, abre una incidencia en el repositorio público del proyecto:</p>
+            <p><a class="legal-link" href="https://github.com/josexs/questions-app" target="_blank" rel="noopener noreferrer">github.com/josexs/questions-app</a></p>
+            <p>Indica solo el código de sala. No publiques alias, respuestas ni datos sensibles: la eliminación la ejecuta el equipo con acceso administrativo.</p>
+          </template>
+          <template v-else>
+            <p>El modo Adulto (+18) es solo para personas mayores de edad.</p>
+            <p>El anfitrión confirma que la partida es para mayores y cada participante debe aceptar el aviso antes de entrar. El contenido puede incluir humor sexual, lenguaje explícito u ofensivo.</p>
+            <p>Si algo te incomoda, puedes salir de la sala en cualquier momento. No se tolera contenido sexual con menores, amenazas ni acoso.</p>
+          </template>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="cta ghost" @click="legalDoc = null">Cerrar</button>
         </div>
       </div>
     </div>
@@ -2401,15 +2472,15 @@ function resetRatingFeedback(questionCardId: string | null) {
 
 /* Modos */
 .mode-showcase { display: grid; gap: 12px; }
-.mode-block { border-radius: 22px; padding: 18px; border: 1px solid var(--line); display: grid; gap: 6px; align-content: start; transition: transform .15s; }
+.mode-block { border-radius: 22px; padding: 18px; border: 1px solid var(--line); display: grid; gap: 6px; align-content: start; transition: transform .15s, border-color .15s; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .mode-block .mode-emoji { font-size: 1.8rem; }
-.mode-block h3 { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; }
-.mode-block p { margin: 0; color: var(--muted); }
+.mode-block .mode-name { font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.3rem; font-weight: 800; }
+.mode-block .mode-desc { color: var(--muted); }
+.mode-block .mode-pick { margin-top: 4px; font-size: .72rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--acid); }
+.mode-block:hover, .mode-block:focus-visible { transform: translateY(-2px); border-color: rgba(255,255,255,.35); outline: none; }
 .mode-block.familiar { background: rgba(255,210,31,.08); border-color: rgba(255,210,31,.4); }
 .mode-block.adult { background: rgba(251,43,129,.08); border-color: rgba(251,43,129,.45); }
 .mode-block.chaos { background: rgba(195,30,253,.08); border-color: rgba(195,30,253,.45); }
-/* Informativas, no controles: sin elevación al pasar el ratón. */
-.mode-block { cursor: default; }
 
 /* Por qué engancha */
 .why-grid { display: grid; gap: 0 24px; }
@@ -2446,6 +2517,9 @@ function resetRatingFeedback(questionCardId: string | null) {
 .code { font-family: 'Bricolage Grotesque', sans-serif; font-size: clamp(2rem, 10vw, 3.4rem); line-height: 1; }
 .copy-btn { background: #121018; color: var(--acid); border: 0; padding: 12px 16px; border-radius: 12px; font-weight: 800; cursor: pointer; min-height: 48px; min-width: 96px; }
 .code-hint { margin: 12px 0 0; font-size: .82rem; font-weight: 600; opacity: .75; }
+.invite-block { margin-top: 14px; display: grid; gap: 6px; }
+.invite-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.invite-url { flex: 1 1 220px; min-width: 0; background: rgba(0,0,0,.18); border: 1px dashed rgba(18,16,24,.45); border-radius: 10px; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .76rem; overflow-wrap: anywhere; }
 .lobby-layout { display: grid; gap: 20px; }
 .panel-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
 .panel-head h2 { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-size: 1.6rem; }
@@ -2460,7 +2534,7 @@ function resetRatingFeedback(questionCardId: string | null) {
 .player-meta { flex: 1; min-width: 0; }
 .player-meta strong { display: block; font-size: .98rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .player-meta small { color: var(--muted); font-size: .83rem; }
-.you-tag { color: var(--acid); }
+.you-tag { color: var(--acid); font-weight: 800; white-space: nowrap; }
 .player-tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
 .tag { font-size: .62rem; font-weight: 800; letter-spacing: .06em; padding: 7px 9px; border-radius: 999px; background: rgba(255,255,255,.06); color: var(--muted); white-space: nowrap; }
 .tag.host { background: rgba(255,176,32,.16); color: var(--orange); }
@@ -2503,6 +2577,7 @@ function resetRatingFeedback(questionCardId: string | null) {
 .answer-card.selected { border-color: var(--pink); background: #fffaf0; box-shadow: 0 0 0 4px rgba(251,43,129,.2), 0 18px 30px rgba(0,0,0,.28); transform: translateY(-4px); }
 .card-top-row { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; min-height: 28px; }
 .pick-mark { display: inline-block; background: #121018; color: var(--acid); padding: 6px 10px; border-radius: 999px; font-size: .65rem; font-weight: 800; letter-spacing: .1em; white-space: nowrap; }
+.pick-mark.pending { background: #fff; color: #121018; }
 .free-text { margin-top: 18px; max-width: 720px; }
 .textarea { min-height: 100px; resize: vertical; line-height: 1.5; }
 .char-count { color: var(--muted); font-size: .78rem; text-align: right; }
@@ -2585,6 +2660,13 @@ function resetRatingFeedback(questionCardId: string | null) {
 .next-panel h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 2rem; margin: 6px 0 8px; }
 .next-panel .cta { margin-top: 14px; }
 .footer { position: relative; z-index: 1; padding: 20px 16px calc(16px + env(safe-area-inset-bottom)); max-width: 1180px; margin: 0 auto; display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
+.footer-links { display: flex; gap: 4px 14px; flex-wrap: wrap; align-items: center; }
+.footer-link { background: none; border: 0; color: inherit; font: inherit; padding: 4px 0; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.footer-link:hover, .footer-link:focus-visible { color: var(--ink); }
+.legal-modal { max-height: min(82vh, 720px); overflow: auto; }
+.legal-body { display: grid; gap: 10px; line-height: 1.5; }
+.legal-body p { margin: 0; }
+.legal-link { color: var(--acid); overflow-wrap: anywhere; }
 @media (min-width: 760px) {
   .screen { padding: 32px 28px 56px; }
   .topbar-inner { padding-left: 28px; padding-right: 28px; }
@@ -2645,8 +2727,6 @@ function resetRatingFeedback(questionCardId: string | null) {
   .question-card { padding: 20px 16px; }
   .winner-card { padding: 22px 16px; }
 }
-.admin-link { text-align: center; margin-top: 28px; font-size: .8rem; opacity: .45; }
-.admin-link a { color: inherit; }
 @media (max-width: 360px) {
   .options { grid-auto-columns: 86%; }
   .display { font-size: 2rem; }

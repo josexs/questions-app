@@ -8,6 +8,7 @@ import {
   roundHasTie,
   standingRows,
   tallyRows,
+  winnerRows,
   type MatchSummaryLike,
 } from '../src/results.js';
 
@@ -57,6 +58,30 @@ test('clasificación: posiciones compartidas y empate marcado', () => {
   assert.deepEqual(rows.map((r) => r.position), [1, 1, 3]);
   assert.deepEqual(rows.map((r) => r.tied), [true, true, false]);
   assert.deepEqual(rows.map((r) => r.you), [false, true, false]);
+});
+
+test('ganadores de ronda: (tú) solo para el id de la sesión, nunca por alias', () => {
+  const aliases = new Map([['p1', 'Ana'], ['p2', 'Bruno']]);
+  const points = { p1: 3, p2: 3 };
+
+  const mine = winnerRows(['p1', 'p2'], aliases, points, 'p1');
+  assert.deepEqual(mine.map((r) => [r.alias, r.points, r.you]), [
+    ['Ana', 3, true],
+    ['Bruno', 3, false],
+  ]);
+
+  const other = winnerRows(['p1', 'p2'], aliases, points, 'p2');
+  assert.deepEqual(other.map((r) => [r.alias, r.you]), [
+    ['Ana', false],
+    ['Bruno', true],
+  ]);
+
+  // Sin sesión (o espectador) nadie se marca como propio.
+  assert.deepEqual(winnerRows(['p1'], aliases, points, null).map((r) => r.you), [false]);
+  // Alias desconocido o puntos ausentes no rompen la fila.
+  assert.deepEqual(winnerRows(['p9'], aliases, points, 'p1'), [
+    { playerId: 'p9', alias: '?', points: 0, you: false },
+  ]);
 });
 
 test('ganadores: el empate en primera posición se conserva', () => {

@@ -21,7 +21,7 @@ import { RoomHub } from './ws/room-hub.js';
 import { AdminAuthService } from './services/admin-auth-service.js';
 import { RoomDiagnostics } from './services/room-diagnostics.js';
 import { sweepExpiredSessions } from './services/expiry-sweep.js';
-import { runRetentionSweep } from './services/retention-sweep.js';
+import { purgeRoomNow, runRetentionSweep } from './services/retention-sweep.js';
 import { KeyedMutex } from './services/mutex.js';
 
 function resolveContentPacksDir(): string {
@@ -185,6 +185,13 @@ export async function buildApp(config: ServerConfig) {
     matchService,
     mongoDb: mongo.db,
     metricsSettings: metricsSettingsStore,
+    purgeRoom: (input) =>
+      purgeRoomNow({
+        store: gameStore,
+        locks: roomLocks,
+        code: input.code,
+        allowInProgress: input.allowInProgress === true,
+      }),
     adminToken: config.adminToken,
     authService: adminAuthService,
     allowedOrigins: config.allowedOrigins,

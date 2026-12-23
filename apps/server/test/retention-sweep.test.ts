@@ -60,6 +60,8 @@ async function seedRoom(store: GameStore, over: SeedOptions = {}) {
   const ts = ago(over.activityAgoMs ?? HOUR);
   const roomId = randomUUID();
   const playerId = randomUUID();
+  const matchId = randomUUID();
+  const historyId = randomUUID();
   const code = `R${String(roomCounter).padStart(5, '0')}`;
   const room: RoomDoc = {
     _id: roomId,
@@ -110,30 +112,31 @@ async function seedRoom(store: GameStore, over: SeedOptions = {}) {
   if (over.withMatch) {
     await store.upsertMatch(
       roomId,
-      { id: randomUUID(), status: 'finished' } as unknown as MatchState,
+      { id: matchId, status: 'finished' } as unknown as MatchState,
       ts,
     );
   }
   if (over.withHistory) {
     await store.insertMatchHistory({
-      _id: randomUUID(),
+      _id: historyId,
       roomId,
       finishedAt: ago(over.historyAgoMs ?? HOUR),
-      state: {} as MatchState,
+      state: { id: historyId } as MatchState,
     });
   }
-  return { roomId, code, playerId };
+  return { roomId, code, playerId, matchId, historyId };
 }
 
 function sweep(
   ctx: Awaited<ReturnType<typeof setup>>,
-  over: { dryRun?: boolean; store?: GameStore } = {},
+  over: { dryRun?: boolean; store?: GameStore; limit?: number } = {},
 ) {
   return runRetentionSweep({
     store: over.store ?? ctx.store,
     locks: ctx.locks,
     nowMs: NOW,
     dryRun: over.dryRun ?? false,
+    limit: over.limit,
   });
 }
 
@@ -578,6 +581,232 @@ test('retención: si el padre no se borra tras reclamar, no se tocan los hijos',
     assert.equal(await ctx.store.findRoomById(roomId), null);
     assert.equal(await ctx.store.findMatch(roomId), null);
     assert.equal((await ctx.store.findPlayersByRoom(roomId)).length, 0);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+// --- Valoraciones (question_ratings) ---------------------------------------
+
+async function seedRating(
+  ctx: Awaited<ReturnType<typeof setup>>,
+  matchId: string,
+): Promise<void> {
+  const playerId = randomUUID();
+  const questionCardId = randomUUID();
+  const ts = new Date(NOW).toISOString();
+  await ctx.mongo.db.collection('question_ratings').insertOne({
+    _id: `${matchId}:${questionCardId}:${playerId}`,
+    matchId,
+    questionCardId,
+    playerId,
+    value: 'up',
+    createdAt: ts,
+    updatedAt: ts,
+  });
+}
+
+async function ratingCount(
+  ctx: Awaited<ReturnType<typeof setup>>,
+): Promise<number> {
+  return ctx.mongo.db.collection('question_ratings').countDocuments();
+}
+
+test('retención: la cascada borra valoraciones de la partida y del historial', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId, matchId, historyId } = await seedRoom(ctx.store, {
+      status: 'finished',
+      activityAgoMs: 8 * DAY,
+      playerStatus: 'left',
+      withMatch: true,
+      withHistory: true,
+    });
+    await seedRating(ctx, matchId);
+    await seedRating(ctx, historyId);
+    // Partida ajena viva: ni su partida ni su historial deben tocarse.
+    const other = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: HOUR,
+      playerStatus: 'connected',
+      withMatch: true,
+    });
+    await seedRating(ctx, other.matchId);
+
+    const result = await sweep(ctx);
+    assert.equal(result.roomsPurged, 1);
+    assert.equal(result.ratingsPurged, 2);
+    assert.equal(await ratingCount(ctx), 1);
+    assert.equal(await ctx.store.findRoomById(roomId), null);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: antes del vencimiento se conservan la sala y sus valoraciones', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId, matchId } = await seedRoom(ctx.store, {
+      status: 'finished',
+      activityAgoMs: 7 * DAY - 1,
+      playerStatus: 'left',
+      withMatch: true,
+    });
+    await seedRating(ctx, matchId);
+    await sweep(ctx);
+    assert.notEqual(await ctx.store.findRoomById(roomId), null);
+    assert.equal(await ratingCount(ctx), 1);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: dry-run no borra valoraciones', async () => {
+  const ctx = await setup();
+  try {
+    const { matchId } = await seedRoom(ctx.store, {
+      status: 'expired',
+      activityAgoMs: 8 * DAY,
+      playerStatus: 'left',
+      withMatch: true,
+    });
+    await seedRating(ctx, matchId);
+    const result = await sweep(ctx, { dryRun: true });
+    assert.equal(result.roomsPurged, 1);
+    assert.equal(result.ratingsPurged, 0);
+    assert.equal(await ratingCount(ctx), 1);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: la purga del historial a 90 días borra sus valoraciones', async () => {
+  const ctx = await setup();
+  try {
+    const old = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: HOUR,
+      playerStatus: 'connected',
+      withHistory: true,
+      historyAgoMs: 91 * DAY,
+    });
+    const recent = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: HOUR,
+      playerStatus: 'connected',
+      withHistory: true,
+      historyAgoMs: 89 * DAY,
+    });
+    await seedRating(ctx, old.historyId);
+    await seedRating(ctx, recent.historyId);
+
+    const result = await sweep(ctx);
+    assert.equal(result.historyPurged, 1);
+    assert.equal(result.ratingsPurged, 1);
+    assert.equal(await ratingCount(ctx), 1);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: la limpieza de huérfanos también borra valoraciones', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId, matchId, historyId } = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: HOUR,
+      playerStatus: 'connected',
+      withMatch: true,
+      withHistory: true,
+    });
+    await seedRating(ctx, matchId);
+    await seedRating(ctx, historyId);
+    // Sala desaparecida a mano: match, historial, jugadores y sesiones quedan
+    // huérfanos y el siguiente barrido repara la cascada.
+    await ctx.mongo.db.collection('rooms').deleteOne({ _id: roomId });
+
+    await sweep(ctx);
+    assert.equal(await ratingCount(ctx), 0);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+// --- Valoraciones huérfanas heredadas --------------------------------------
+
+test('retención: limpia valoraciones huérfanas solo en modo real', async () => {
+  const ctx = await setup();
+  try {
+    await seedRating(ctx, randomUUID());
+    const dry = await sweep(ctx, { dryRun: true });
+    assert.equal(dry.orphanRatingsFound, 1);
+    assert.equal(dry.orphanRatingsPurged, 0);
+    assert.equal(await ratingCount(ctx), 1);
+
+    const real = await sweep(ctx);
+    assert.equal(real.orphanRatingsPurged, 1);
+    assert.equal(await ratingCount(ctx), 0);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: la limpieza de huérfanas respeta el lote', async () => {
+  const ctx = await setup();
+  try {
+    for (let i = 0; i < 3; i += 1) await seedRating(ctx, randomUUID());
+    const result = await sweep(ctx, { limit: 2 });
+    assert.equal(result.orphanRatingsPurged, 2);
+    assert.equal(await ratingCount(ctx), 1);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: dos barridos concurrentes no duplican el borrado de huérfanas', async () => {
+  const ctx = await setup();
+  try {
+    await seedRating(ctx, randomUUID());
+    const [a, b] = await Promise.all([sweep(ctx), sweep(ctx)]);
+    assert.equal(a.orphanRatingsPurged + b.orphanRatingsPurged, 1);
+    assert.equal(await ratingCount(ctx), 0);
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test('retención: una partida que aparece tras la detección cancela el borrado', async () => {
+  const ctx = await setup();
+  try {
+    const { roomId } = await seedRoom(ctx.store, {
+      status: 'waiting',
+      activityAgoMs: HOUR,
+      playerStatus: 'connected',
+    });
+    const matchId = randomUUID();
+    await seedRating(ctx, matchId);
+    const ts = new Date(NOW).toISOString();
+    const racing = new Proxy(ctx.store, {
+      get(target, prop, receiver) {
+        if (prop === 'listOrphanRatingGroups') {
+          return async (...args: [number]) => {
+            const groups = await target.listOrphanRatingGroups(...args);
+            // La partida aparece entre la detección y la revalidación.
+            await target.upsertMatch(
+              roomId,
+              { id: matchId, status: 'finished' } as unknown as MatchState,
+              ts,
+            );
+            return groups;
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const result = await sweep(ctx, { store: racing });
+    assert.equal(result.orphanRatingsPurged, 0);
+    assert.equal(await ratingCount(ctx), 1);
   } finally {
     await cleanup(ctx);
   }

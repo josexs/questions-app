@@ -13,6 +13,7 @@ import {
 } from '../services/metrics-service.js';
 import type { MongoStudioStore, RatingPreset, RatingSortField } from '../db/store.js';
 import type { MongoMetricsSettingsStore } from '../db/metrics-settings-store.js';
+import type { RoomPurgeOutcome } from '../services/retention-sweep.js';
 import type { AdminAuthConfig } from '../config.js';
 import { AdminAuthService } from '../services/admin-auth-service.js';
 
@@ -23,6 +24,7 @@ interface AdminDeps {
   matchService: MatchService;
   mongoDb: Db;
   metricsSettings: MongoMetricsSettingsStore;
+  purgeRoom: (input: { code: string; allowInProgress?: boolean }) => Promise<RoomPurgeOutcome>;
   adminToken: string;
   authService: AdminAuthService;
   allowedOrigins: string[];
@@ -165,6 +167,14 @@ const MetricsBaselineBodySchema = z.discriminatedUnion('action', [
   }).strict(),
   z.object({ action: z.literal('clear') }).strict(),
 ]);
+
+const PurgeRoomBodySchema = z
+  .object({
+    code: z.string().trim().min(1).max(10),
+    confirmCode: z.string().trim().min(1).max(10),
+    allowInProgress: z.boolean().optional(),
+  })
+  .strict();
 
 export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) => {
   app.addHook('preHandler', async (req) => {
@@ -341,6 +351,56 @@ export const adminRoutes = (deps: AdminDeps): FastifyPluginAsync => async (app) 
       updatedAt,
       updatedBy: auth.userId,
     });
+  });
+
+  // ---- purga anticipada de una sala (borrado a petición) ----
+  // Solo owner autenticado por el preHandler. El código identifica la sala,
+  // pero la autorización es la sesión (nunca un id predecible). La respuesta
+  // solo lleva recuentos; el log no incluye alias ni contenido.
+  app.post('/admin/rooms/purge', async (req, reply) => {
+    const auth = (req as unknown as { adminAuth: { role: 'owner' | 'editor'; userId: string | null } }).adminAuth;
+    requireOwner(auth);
+    const body = PurgeRoomBodySchema.parse((req as { body: unknown }).body);
+    if (body.code.trim().toUpperCase() !== body.confirmCode.trim().toUpperCase()) {
+      reply.code(400);
+      return { error: 'El código de confirmación no coincide.', code: 'CONFIRM_MISMATCH' };
+    }
+    const outcome = await deps.purgeRoom({
+      code: body.code,
+      allowInProgress: body.allowInProgress === true,
+    });
+    if (!outcome.purged) {
+      if (outcome.reason === 'not_found') {
+        reply.code(404);
+        return { error: 'La sala no existe.', code: 'ROOM_NOT_FOUND' };
+      }
+      if (outcome.reason === 'concurrent') {
+        reply.code(409);
+        return {
+          error: 'Otra purga está en curso para esa sala.',
+          code: 'ROOM_PURGE_CONCURRENT',
+        };
+      }
+      reply.code(409);
+      return {
+        error: 'La partida está en curso. Repite con allowInProgress para forzar el borrado.',
+        code: 'ROOM_IN_PROGRESS',
+      };
+    }
+    req.log.info(
+      {
+        event: 'admin_room_purged',
+        roomCode: outcome.roomCode,
+        adminUserId: auth.userId,
+        matchesPurged: outcome.matchesPurged,
+        playersPurged: outcome.playersPurged,
+        sessionsPurged: outcome.sessionsPurged,
+        historyPurged: outcome.historyPurged,
+        ratingsPurged: outcome.ratingsPurged,
+      },
+      'admin room purged',
+    );
+    return { ok: true, ...outcome };
   });
 
   // ---- generador de prompts ----

@@ -130,6 +130,16 @@ const INDEX_MIGRATIONS: IndexMigration[] = [
       await db.collection('match_history').createIndex({ finishedAt: 1 }, { name: 'match_history_finished' });
     },
   },
+  {
+    id: '010_question_ratings_indexes',
+    up: async (db) => {
+      // Cascada y limpieza de valoraciones huérfanas: por matchId y por el id
+      // de la partida vigente. Nombres estables para que un despliegue que ya
+      // los tenga no cree índices duplicados.
+      await db.collection('question_ratings').createIndex({ matchId: 1 }, { name: 'question_ratings_match' });
+      await db.collection('matches').createIndex({ 'state.id': 1 }, { name: 'matches_state_id' });
+    },
+  },
 ];
 
 async function runIndexMigrations(db: Db): Promise<string[]> {

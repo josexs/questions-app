@@ -11,11 +11,24 @@ import './style.css';
  * contains the prototype and vice versa.
  */
 const PROTOTYPE_PATHS = new Set(['/prototype', '/prototype.html']);
+const DEMO_PATHS = new Set(['/demo', '/demo.html']);
+
+function currentPath(): string {
+  return window.location.pathname.replace(/\/+$/, '') || '/';
+}
 
 function isPrototypeEntry(): boolean {
-  const path = window.location.pathname.replace(/\/+$/, '') || '/';
-  if (PROTOTYPE_PATHS.has(path)) return true;
+  if (PROTOTYPE_PATHS.has(currentPath())) return true;
   return window.location.hash.startsWith('#/prototype');
+}
+
+/**
+ * Demo en solitario: una ronda con datos ficticios, sin crear sala real.
+ * Es el mismo prototipo visual aislado, arrancado directamente en la ronda.
+ */
+function isDemoEntry(): boolean {
+  if (DEMO_PATHS.has(currentPath())) return true;
+  return window.location.hash.startsWith('#/demo');
 }
 
 function loadPrototypeFonts(): void {
@@ -39,14 +52,15 @@ function loadPrototypeFonts(): void {
 }
 
 async function boot(): Promise<void> {
-  if (isPrototypeEntry()) {
+  const demo = isDemoEntry();
+  if (demo || isPrototypeEntry()) {
     document.body.classList.add('prototype-mode');
-    document.title = 'Caos en la Mesa — prototipo visual';
+    document.title = demo ? 'Caos en la Mesa — demo en solitario' : 'Caos en la Mesa — prototipo visual';
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#121018');
     loadPrototypeFonts();
     await import('./prototype/base.css');
     const { default: PrototypeApp } = await import('./prototype/PrototypeApp.vue');
-    createApp(PrototypeApp).mount('#app');
+    createApp(PrototypeApp, demo ? { demo: true } : {}).mount('#app');
     return;
   }
 
