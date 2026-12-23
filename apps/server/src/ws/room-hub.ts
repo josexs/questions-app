@@ -71,6 +71,44 @@ export class RoomHub {
     return this.ctx.get(socket) ?? {};
   }
 
+  /** Identidad previa del socket (si la hay) capturada antes de reasignarlo. */
+  private previousIdentity(socket: WebSocket): { roomCode: string; sessionToken: string; playerId: string } | null {
+    const c = this.ctx.get(socket);
+    if (!c?.roomCode || !c?.sessionToken || !c?.playerId) return null;
+    return { roomCode: c.roomCode, sessionToken: c.sessionToken, playerId: c.playerId };
+  }
+
+  /**
+   * Cierra la identidad anterior tras establecer una nueva en el mismo socket.
+   *
+   * Usa los datos capturados, nunca el contexto actual, y no desvincula el
+   * socket: una respuesta tardía de la sala antigua no puede tocar la nueva.
+   */
+  private async closePreviousIdentity(prev: { roomCode: string; sessionToken: string; playerId: string }): Promise<void> {
+    try {
+      const result = await this.roomService.leaveRoom(prev.roomCode, prev.sessionToken);
+      const timerKey = `${prev.roomCode}:${result.playerId}`;
+      const t = this.expiryTimers.get(timerKey);
+      if (t) { clearTimeout(t); this.expiryTimers.delete(timerKey); }
+      // Solo a la sala antigua: el socket ya no pertenece a ella.
+      this.broadcast(prev.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_left', payload: { room: result.room, playerId: result.playerId } }));
+      this.broadcast(prev.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: result.room } }));
+      try {
+        await this.matchService?.tick(prev.roomCode);
+        await this.broadcastMatch(prev.roomCode);
+      } catch { /* best-effort */ }
+    } catch {
+      // La sesión anterior ya no era válida: no queda identidad viva que cerrar.
+    }
+  }
+
+  /** Desvincula el socket solo si sigue representando la sesión que se fue. */
+  private unbindIfSession(socket: WebSocket, sessionToken: string) {
+    const c = this.ctx.get(socket);
+    if (c?.sessionToken !== sessionToken) return;
+    this.unbind(socket);
+  }
+
   unbind(socket: WebSocket) {
     const c = this.ctx.get(socket);
     if (c?.roomCode) {
@@ -336,13 +374,17 @@ export class RoomHub {
   }
 
   private async onCreate(socket: WebSocket, command: any) {
+    const previous = this.previousIdentity(socket);
     const result = await this.roomService.createRoom(command.payload.alias, command.payload.config);
     this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId, connectionEpoch: result.connectionEpoch });
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.created', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room: result.room } }));
+    // La identidad anterior se cierra solo tras el éxito de la nueva.
+    if (previous && previous.playerId !== result.session.playerId) await this.closePreviousIdentity(previous);
   }
 
   private async onJoin(socket: WebSocket, command: any) {
+    const previous = this.previousIdentity(socket);
     let result: Awaited<ReturnType<RoomService['joinRoom']>>;
     try {
       result = await this.roomService.joinRoom(command.payload.code, command.payload.alias, {
@@ -364,6 +406,9 @@ export class RoomHub {
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.joined', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.broadcast(result.session.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.player_joined', payload: { room: result.room, player: result.player } }), socket);
     this.broadcast(result.session.roomCode, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', payload: { room: result.room } }), socket);
+    // La identidad anterior se cierra solo tras el éxito de la nueva: un join
+    // fallido conserva intacta la sala y la sesión previas.
+    if (previous && previous.playerId !== result.session.playerId) await this.closePreviousIdentity(previous);
   }
 
   private async onLeave(socket: WebSocket, command: any) {
@@ -380,7 +425,8 @@ export class RoomHub {
       await this.matchService?.tick(code);
       await this.broadcastMatch(code);
     } catch { /* best-effort */ }
-    this.unbind(socket);
+    // Una unión posterior pudo reasignar el socket: no desvincularla.
+    this.unbindIfSession(socket, command.payload.sessionToken);
   }
 
   private async onGetState(socket: WebSocket, command: any) {
