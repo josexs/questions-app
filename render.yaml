@@ -1,0 +1,39 @@
+# Render Blueprint (declarative). No secrets here.
+# If the service already exists in the Render dashboard, use this as reference
+# and configure the same values there (Dashboard settings win over manual edits
+# when not created as a Blueprint).
+services:
+  - type: web
+    name: questions-server
+    runtime: node
+    plan: free
+    branch: main
+    autoDeployTrigger: commit
+    healthCheckPath: /health
+    buildCommand: npm ci && npm run build -w @party/domain && npm run build -w @party/protocol && npm run build -w @party/content && npm run build -w @party/server
+    startCommand: npm start -w @party/server
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "true"
+      - key: ALLOW_NO_ORIGIN
+        value: "false"
+      - key: LOG_LEVEL
+        value: info
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: ADMIN_COOKIE_SAMESITE
+        sync: false
+      - key: ADMIN_COOKIE_SECURE
+        sync: false
+      - key: ADMIN_COOKIE_NAME
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
