@@ -1589,10 +1589,10 @@ function resetRatingFeedback(questionCardId: string | null) {
     <p v-else-if="bootPhase === 'failed'" class="banner error-banner" role="alert">{{ FAILED_MESSAGE }} <button class="link-btn" @click="retryConnection">Reintentar</button></p>
     <p v-else-if="bootPhase === 'waking'" class="banner info-banner" role="status">{{ WAKING_MESSAGE }}</p>
     <p v-else-if="!connected && !showTabConflict && bootPhase !== 'connecting'" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
-    <p v-if="pendingEntry" class="banner info-banner" role="status">
+    <output v-if="pendingEntry" class="banner info-banner">
       {{ pendingEntry === 'create' ? 'En cuanto el servidor esté listo, se creará la sala.' : 'En cuanto el servidor esté listo, entrarás en la partida.' }}
       <button class="link-btn" @click="cancelPendingEntry">cancelar</button>
-    </p>
+    </output>
     <p v-if="notice" class="banner ok-banner" role="status">{{ notice }}</p>
     <p v-if="joinNotice" class="banner warn-banner" role="status">{{ joinNotice }} <button class="link-btn" @click="joinNotice = null">cerrar</button></p>
     <div v-if="restoreOffer && view === 'home'" class="banner info-banner restore-offer" role="status">
