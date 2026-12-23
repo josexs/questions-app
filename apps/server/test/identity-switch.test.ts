@@ -205,3 +205,69 @@ test('H3: una desconexión posterior afecta a la identidad nueva, no a la antigu
     await ctx.mongo.close();
   }
 });
+
+test('H3: una salida tardía no desvincula la identidad nueva', async () => {
+  const ctx = await setup();
+  try {
+    const socket = new FakeSocket();
+    await ctx.hub.handleCommand(socket as never, createCommand('r1', 'Ana'));
+    const created = messageOf(socket, 'room.created');
+    const roomA = created.payload.room;
+    const sessionA = created.payload.session;
+
+    const other = new FakeSocket();
+    await ctx.hub.handleCommand(other as never, createCommand('r2', 'Beto'));
+    const roomB = messageOf(other, 'room.created').payload.room;
+
+    // Pausa controlada: la primera salida se bloquea en el tick, ya revocada la
+    // sesión y antes de ejecutar el desvinculado final.
+    let tickEntered = false;
+    let tickCalls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    ctx.hub.setMatchService({
+      tick: async () => {
+        tickCalls += 1;
+        if (tickCalls === 1) {
+          tickEntered = true;
+          await gate;
+        }
+      },
+    } as never);
+
+    const leaving = ctx.hub.handleCommand(socket as never, {
+      v: '1.0',
+      type: 'room.leave',
+      requestId: 'r3',
+      payload: { roomCode: roomA.code, sessionToken: sessionA.sessionToken },
+    });
+    while (!tickEntered) await new Promise((r) => setTimeout(r, 1));
+
+    // Mientras la salida sigue en vuelo, se establece otra identidad.
+    await ctx.hub.handleCommand(
+      socket as never,
+      joinCommand('r4', roomB.code, 'AnaInvitada'),
+    );
+    const newPlayerId = messageOf(socket, 'room.joined').payload.session
+      .playerId;
+
+    release();
+    await leaving;
+
+    // El desvinculado tardío no borró el contexto nuevo: una desconexión
+    // posterior afecta a la identidad nueva.
+    await ctx.hub.handleDisconnect(socket as never);
+    assert.equal(
+      (await ctx.store.findPlayerById(newPlayerId))?.connectionStatus,
+      'disconnected',
+    );
+    assert.equal(
+      (await ctx.store.findPlayerById(sessionA.playerId))?.connectionStatus,
+      'left',
+    );
+  } finally {
+    await ctx.mongo.close();
+  }
+});
