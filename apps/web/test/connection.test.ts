@@ -280,7 +280,8 @@ test('13. fase visual: connecting → waking según el tiempo; mensajes claros',
   assert.equal(phaseForElapsed(WAKING_AFTER_MS - 1), 'connecting');
   assert.equal(phaseForElapsed(WAKING_AFTER_MS), 'waking');
   assert.equal(phaseForElapsed(60_000), 'waking');
-  assert.equal(WAKING_MESSAGE, 'Preparando la partida…');
+  assert.match(WAKING_MESSAGE, /Preparando la partida/);
+  assert.match(WAKING_MESSAGE, /despertar|servidor/i);
   assert.ok(FAILED_MESSAGE.includes('Reintentar'));
   assert.ok(OFFLINE_ACTION_MESSAGE.length > 0);
 });

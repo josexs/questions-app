@@ -8,6 +8,8 @@ import {
   HEALTH_TIMEOUT_MS,
   OFFLINE_ACTION_MESSAGE,
   WAKING_MESSAGE,
+  bootDiagnosticCode,
+  bootFailureMessage,
   createBackendBoot,
   decideEntryAction,
   decideGameResume,
@@ -1036,46 +1038,81 @@ socket.on((msg) => {
   }
 });
 
+const bootErrorCode = ref<string | null>(null);
+let bootAutoRetryTimer: number | null = null;
+let bootAttempts = 0;
+let bootStartedAt = 0;
+const BOOT_AUTO_RETRY_MS = [3000, 5000, 8000, 13000, 20000];
+
+function clearBootAutoRetry() {
+  if (bootAutoRetryTimer !== null) { clearTimeout(bootAutoRetryTimer); bootAutoRetryTimer = null; }
+}
+
+function scheduleBootAutoRetry() {
+  clearBootAutoRetry();
+  if (bootAttempts >= 10) return; // tras varios intentos, queda el botón manual
+  const delay = BOOT_AUTO_RETRY_MS[Math.min(bootAttempts - 1, BOOT_AUTO_RETRY_MS.length - 1)] ?? 20000;
+  bootAutoRetryTimer = window.setTimeout(() => {
+    bootAutoRetryTimer = null;
+    if (socket.connected || bootPhase.value === 'connecting' || bootPhase.value === 'waking') return;
+    void ensureSocket().then(afterBootReady);
+  }, delay);
+}
+
+function afterBootReady() {
+  let hasSavedSession = false;
+  try {
+    const saved = loadSession();
+    hasSavedSession = !!(saved?.roomCode && saved?.sessionToken);
+  } catch { /* almacenamiento no disponible */ }
+  const action = retryRestoreAction({
+    connected: socket.connected,
+    detached: isRestoreDetached(sessionStorage),
+    authorized: restoreAttempted,
+    pendingEntry: pendingJoinRequestId.value !== null || pendingCreateRequestId.value !== null,
+    hasSavedSession,
+  });
+  if (action === 'restore') startRestoreFromSaved();
+  else if (action === 'offer') offerRestoreFromSaved();
+}
+
 async function ensureSocket() {
   // Bounded boot with visible phases: an HTTP /health probe (with backoff)
   // wakes a suspended Render instance, and only after it answers is the
-  // WebSocket opened. A failed wake moves through 'waking' and ends in
-  // 'failed' with a retry instead of looping forever.
+  // WebSocket opened. On failure it auto-retries with backoff (no manual loop).
   if (socket.connected) {
     bootPhase.value = 'ready';
     connected.value = true;
+    bootErrorCode.value = null;
+    bootAttempts = 0; bootStartedAt = 0;
+    clearBootAutoRetry();
     return;
   }
+  clearBootAutoRetry();
+  bootAttempts += 1;
+  if (bootStartedAt === 0) bootStartedAt = Date.now();
   bootPhase.value = 'connecting';
   try {
     await backendBoot.boot();
     bootPhase.value = 'ready';
     connected.value = true;
+    bootErrorCode.value = null;
+    bootAttempts = 0; bootStartedAt = 0;
+    clearBootAutoRetry();
   } catch {
     bootPhase.value = 'failed';
     connected.value = false;
+    bootErrorCode.value = bootDiagnosticCode(bootAttempts, Date.now() - bootStartedAt);
+    scheduleBootAutoRetry();
   }
 }
 
 function retryConnection() {
   if (bootPhase.value === 'connecting' || bootPhase.value === 'waking') return;
   error.value = null;
-  void ensureSocket().then(() => {
-    let hasSavedSession = false;
-    try {
-      const saved = loadSession();
-      hasSavedSession = !!(saved?.roomCode && saved?.sessionToken);
-    } catch { /* almacenamiento no disponible */ }
-    const action = retryRestoreAction({
-      connected: socket.connected,
-      detached: isRestoreDetached(sessionStorage),
-      authorized: restoreAttempted,
-      pendingEntry: pendingJoinRequestId.value !== null || pendingCreateRequestId.value !== null,
-      hasSavedSession,
-    });
-    if (action === 'restore') startRestoreFromSaved();
-    else if (action === 'offer') offerRestoreFromSaved();
-  });
+  bootErrorCode.value = null;
+  clearBootAutoRetry();
+  void ensureSocket().then(afterBootReady);
 }
 
 /**
@@ -1607,8 +1644,8 @@ function resetRatingFeedback(questionCardId: string | null) {
     </header>
 
     <p v-if="error" class="banner error-banner" role="alert">{{ error }} <button class="link-btn" @click="error = null">cerrar</button></p>
-    <p v-else-if="bootPhase === 'failed'" class="banner error-banner" role="alert">{{ FAILED_MESSAGE }} <button class="link-btn" @click="retryConnection">Reintentar</button></p>
-    <p v-else-if="bootPhase === 'waking'" class="banner info-banner" role="status">{{ WAKING_MESSAGE }}</p>
+    <p v-else-if="bootPhase === 'failed'" class="banner error-banner" role="alert">{{ bootErrorCode ? bootFailureMessage(bootErrorCode) : FAILED_MESSAGE }} <button class="link-btn" @click="retryConnection">Reintentar ahora</button></p>
+    <p v-else-if="bootPhase === 'waking'" class="banner info-banner" role="status">{{ WAKING_MESSAGE }}<span v-if="bootErrorCode" class="diag-code"> ({{ bootErrorCode }})</span></p>
     <p v-else-if="!connected && !showTabConflict && bootPhase !== 'connecting'" class="banner warn-banner" role="status">Sin conexión con el servidor. Reintentando…</p>
     <output v-if="pendingEntry" class="banner info-banner">
       {{ pendingEntry === 'create' ? 'En cuanto el servidor esté listo, se creará la sala.' : 'En cuanto el servidor esté listo, entrarás en la partida.' }}
@@ -1820,6 +1857,8 @@ function resetRatingFeedback(questionCardId: string | null) {
           </div>
           <div class="sliders">
             <p class="muted-note deck-hint" v-if="deckForMode">Mazo {{ { familiar: 'Familiar', adult: 'Adulto', chaos: 'Caos' }[createMode] }}: {{ deckForMode.questions }} unidades publicadas. Los límites se ajustan a lo que el mazo puede ofrecer.</p>
+            <p class="muted-note deck-hint" v-else-if="bootPhase === 'failed'">No se pudo cargar el tamaño del mazo (sin conexión con el servidor). Se reintentará automáticamente. <button class="link-btn" type="button" @click="retryConnection">Reintentar ahora</button></p>
+            <p class="muted-note deck-hint" v-else-if="bootPhase === 'waking' || bootPhase === 'connecting'">Despertando el servidor para cargar el mazo…</p>
             <p class="muted-note deck-hint" v-else>Cargando tamaño del mazo…</p>
             <p v-if="deckForMode && deckForMode.questions === 0" class="muted-note deck-hint">⚠️ Sin unidades publicadas para este modo: publica desde Content Studio antes de jugar.</p>
             <label class="field">
@@ -2279,9 +2318,10 @@ function resetRatingFeedback(questionCardId: string | null) {
         <h2 id="legal-title" class="modal-title">{{ legalTitle }}</h2>
         <div class="legal-body">
           <template v-if="legalDoc === 'privacy'">
+            <p><strong>Responsable:</strong> equipo del proyecto Caos en la Mesa. Contacto: <a class="legal-link" href="https://github.com/josexs/questions-app/issues" target="_blank" rel="noopener noreferrer">repositorio público del proyecto</a>.</p>
             <p>No necesitas cuenta ni correo: juegas con un alias.</p>
-            <p>Durante la partida guardamos tu alias, tus respuestas, tus votos y tu puntuación para poder mostrar la sala, los resultados y la clasificación.</p>
-            <p><strong>Retención:</strong> las salas de espera inactivas caducan a las 24 horas y las salas terminadas o caducadas se eliminan a los 7 días. El historial de partidas archivado se conserva hasta 90 días y las valoraciones de preguntas se eliminan junto con su partida. La ventana de reconexión es de 2 minutos. Si la limpieza automática no está activa en un despliegue, los datos se conservan hasta su purga manual. Los registros técnicos del alojamiento pueden conservarse algo más.</p>
+            <p>Durante la partida guardamos tu alias, tus respuestas (incluidas las de texto libre), tus votos y tu puntuación para poder mostrar la sala, los resultados y la clasificación. En modo +18 solo se guarda la confirmación de mayoría de edad necesaria para entrar a la sala.</p>
+            <p><strong>Retención:</strong> las salas de espera inactivas caducan a las 24 horas y las salas terminadas o caducadas se eliminan a los 7 días. El historial de partidas archivado se conserva hasta 90 días y las valoraciones de preguntas se eliminan junto con su partida. La ventana de reconexión es de 2 minutos. Los registros técnicos del alojamiento pueden conservarse algo más.</p>
             <p>No usamos cookies publicitarias ni vendemos tus datos.</p>
           </template>
           <template v-else-if="legalDoc === 'terms'">

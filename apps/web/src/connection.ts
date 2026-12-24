@@ -40,17 +40,26 @@ export function reconnectResync(
 /** Per-attempt WebSocket handshake budget (matches RoomSocket default). */
 export const CONNECT_TIMEOUT_MS = 8_000;
 /** HTTP /health probe budget: long enough for a waking backend, bounded. */
-export const HEALTH_TIMEOUT_MS = 10_000;
+export const HEALTH_TIMEOUT_MS = 30_000;
 /** After this long without a connection, tell the user the backend is waking. */
 export const WAKING_AFTER_MS = 6_000;
 /** Give up the boot sequence after this long (caller shows a retry). */
 export const MAX_WAIT_MS = 90_000;
 
-export const WAKING_MESSAGE = 'Preparando la partida…';
+export const WAKING_MESSAGE = 'Preparando la partida… El servidor puede tardar unos segundos en despertar.';
 export const OFFLINE_ACTION_MESSAGE =
   'Aún estamos conectando con el servidor. Espera a que desaparezca este aviso e inténtalo de nuevo.';
 export const FAILED_MESSAGE =
   'No se pudo contactar con el servidor tras varios intentos. Comprueba tu conexión y pulsa Reintentar.';
+
+export function bootFailureMessage(code: string): string {
+  return `No se pudo contactar con el servidor. Se reintentará automáticamente. Si sigue fallando, comprueba tu conexión. (Código: ${code})`;
+}
+
+export function bootDiagnosticCode(attempt: number, elapsedMs: number): string {
+  const secs = Math.max(0, Math.round(elapsedMs / 1000));
+  return `BOOT-${attempt}-${secs}s`;
+}
 
 /** Error de UI que solo significa "no había transporte al pulsar una acción".
  * Se limpia automáticamente al recuperar conexión; nunca se aplica a errores
