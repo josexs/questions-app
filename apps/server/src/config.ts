@@ -117,8 +117,6 @@ export interface ServerConfig {
   appVersion: string;
   allowedOrigins: string[];
   allowNoOrigin: boolean;
-  /** Token del Content Studio (legado, transición). Vacío = deshabilitado para auth por token. */
-  adminToken: string;
   /** URI de MongoDB Atlas (obligatoria; sin valor por defecto a propósito). */
   mongodbUri: string;
   /** Base de datos MongoDB (por defecto 'party'; inofensiva sin URI). */
@@ -174,7 +172,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   const allowNoOrigin = (env.ALLOW_NO_ORIGIN ?? 'true').toLowerCase() !== 'false';
 
-  const adminToken = env.ADMIN_TOKEN ?? '';
   const mongodbUri = env.MONGODB_URI ?? '';
   if (!mongodbUri) {
     throw new Error('Missing required MONGODB_URI (p. ej. mongodb+srv://usuario:***@cluster.mongodb.net). Sin base de datos no se arranca.');
@@ -211,7 +208,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     appVersion: env.APP_VERSION ?? env.npm_package_version ?? 'dev',
     allowedOrigins,
     allowNoOrigin,
-    adminToken,
     mongodbUri,
     mongodbDb: env.MONGODB_DB ?? 'party',
     adminAuth: {

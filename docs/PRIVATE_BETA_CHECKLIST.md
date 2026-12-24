@@ -65,9 +65,6 @@ están en código; en producción se fijan explícitamente.
 - [ ] **[P]** Los logs no muestran tokens, sesiones, contraseñas ni URIs
       (las URIs se redactan como `***@host`).
 
-Nota sobre `ADMIN_TOKEN`: es el token legado de transición. Si se configura,
-sigue autenticando como `owner`, pero **no sustituye al login de la UI**. No es
-el método principal y debe retirarse cuando la sesión por cookie esté validada.
 
 ## 2. MongoDB Atlas
 

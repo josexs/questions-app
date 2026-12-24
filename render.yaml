@@ -35,5 +35,3 @@ services:
         sync: false
       - key: ADMIN_COOKIE_NAME
         sync: false
-      - key: ADMIN_TOKEN
-        sync: false

@@ -61,7 +61,6 @@ Configurar por entorno/secrets manager de la plataforma. **No** incluir secretos
 | `ADMIN_SESSION_TTL_MS` | no | 43200000 por defecto. |
 | `ADMIN_LOGIN_MAX_ATTEMPTS` | no | 10. |
 | `ADMIN_LOGIN_WINDOW_MS` | no | 900000. |
-| `ADMIN_TOKEN` | no | Legado/transición; preferir auth por usuario admin. |
 
 ## Diferencias por entorno
 

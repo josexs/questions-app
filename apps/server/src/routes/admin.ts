@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import { buildStudioPrompt, buildOpenCodeAssistPrompt, buildOpenCodeUnitPrompt } from '@party/content';
@@ -25,7 +24,6 @@ interface AdminDeps {
   mongoDb: Db;
   metricsSettings: MongoMetricsSettingsStore;
   purgeRoom: (input: { code: string; allowInProgress?: boolean }) => Promise<RoomPurgeOutcome>;
-  adminToken: string;
   authService: AdminAuthService;
   allowedOrigins: string[];
   adminAuthConfig: AdminAuthConfig;
@@ -36,20 +34,6 @@ function unauthorized(): never {
   throw err;
 }
 
-function tokenMatches(expected: string, presented: string): boolean {
-  const a = Buffer.from(presented);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-function getLegacyToken(headers: Record<string, string | string[] | undefined>): string {
-  const header = headers['x-admin-token'];
-  const auth = headers['authorization'];
-  return (Array.isArray(header) ? header[0] : header)
-    ?? (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ') ? auth.slice(7) : '')
-    ?? '';
-}
-
 function isTrustedOrigin(origin: string | undefined, allowedOrigins: string[]): boolean {
   return typeof origin === 'string' && origin.length > 0 && allowedOrigins.includes(origin);
 }
@@ -57,43 +41,21 @@ function isTrustedOrigin(origin: string | undefined, allowedOrigins: string[]): 
 async function checkAuth(
   deps: AdminDeps,
   req: FastifyRequest,
-): Promise<{ via: 'session' | 'legacy-token'; role: 'owner' | 'editor'; userId: string | null }> {
-  // 1) Sesión admin por cookie (nuevo sistema).
+): Promise<{ via: 'session'; role: 'owner' | 'editor'; userId: string | null }> {
   const cookies = (req as FastifyRequest & { cookies?: Record<string, string | undefined> }).cookies;
   const cookieToken = cookies?.[deps.adminAuthConfig.cookieName];
-  if (cookieToken) {
-    const session = await deps.authService.validateSessionToken(cookieToken);
-    if (session) {
-      // CSRF: cualquier mutación autenticada por cookie exige Origin de confianza.
-      const method = req.method.toUpperCase();
-      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-        if (!isTrustedOrigin(req.headers.origin, deps.allowedOrigins)) {
-          const err = new StudioServiceError('INVALID_ORIGIN', 'Origen no permitido.');
-          (err as Error & { statusCode?: number }).statusCode = 403;
-          throw err;
-        }
+  const session = await deps.authService.validateSessionToken(cookieToken);
+  if (session) {
+    // CSRF: cualquier mutación autenticada por cookie exige Origin de confianza.
+    const method = req.method.toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+      if (!isTrustedOrigin(req.headers.origin, deps.allowedOrigins)) {
+        const err = new StudioServiceError('INVALID_ORIGIN', 'Origen no permitido.');
+        (err as Error & { statusCode?: number }).statusCode = 403;
+        throw err;
       }
-      return { via: 'session', role: session.user.role === 'editor' ? 'editor' : 'owner', userId: session.user.id };
     }
-    // Cookie presente pero inválida: seguimos para permitir token legado en transición.
-  }
-
-  // 2) Token legado (transición). Equivale a owner hasta su retirada explícita.
-  const presented = getLegacyToken(req.headers as Record<string, string | string[] | undefined>);
-  if (presented) {
-    if (!deps.adminToken) {
-      // Token presentado pero no configurado en servidor: no revelar estado.
-      unauthorized();
-    }
-    if (tokenMatches(deps.adminToken, presented)) return { via: 'legacy-token', role: 'owner', userId: null };
-    unauthorized();
-  }
-
-  // 3) Sin credenciales: diferenciar "no configurado" solo cuando no hay ningún método disponible.
-  if (!deps.adminToken) {
-    // Puede haber sesión válida (ya se comprobó arriba) o admins en BD; para no filtrar,
-    // si no hay cookie válida ni token legado, devolvemos 401 genérico.
-    throw new StudioServiceError('UNAUTHORIZED', 'No autenticado.');
+    return { via: 'session', role: session.user.role === 'editor' ? 'editor' : 'owner', userId: session.user.id };
   }
   unauthorized();
 }

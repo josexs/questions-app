@@ -37,7 +37,7 @@ const H = (cookie: string) => ({
 });
 
 async function setupApi(t: test.TestContext) {
-  const config = { ...(await makeMongoConfig('')), adminToken: '' };
+  const config = await makeMongoConfig();
   const built = await buildApp(config);
   t.after(async () => { await built.app.close(); });
   const owner = await built.adminAuthService.createUser({
