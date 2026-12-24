@@ -77,8 +77,10 @@ export async function loginTestOwner(
   });
   if (login.statusCode !== 200) throw new Error(`login failed: ${login.statusCode}`);
   const raw = login.headers['set-cookie'];
-  const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  const cookie = arr.find((c: string) => c.startsWith('qm_admin='))?.split(';')[0];
+  let arr: string[] = [];
+  if (Array.isArray(raw)) arr = raw;
+  else if (raw) arr = [raw];
+  const cookie = arr.find((c) => c.startsWith('qm_admin='))?.split(';')[0];
   if (!cookie) throw new Error('missing admin session cookie');
   return {
     cookie,
