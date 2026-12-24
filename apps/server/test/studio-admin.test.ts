@@ -15,10 +15,22 @@ function realPacksDir(): string {
   return path.resolve(testDir, '..', '..', '..', 'packages', 'content', 'packs');
 }
 
-async function makeConfig(adminToken = 'test-admin-token'): Promise<{ config: ServerConfig; dir: string }> {
+async function makeConfig(): Promise<{ config: ServerConfig; dir: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-studio-'));
-  const base = await makeMongoConfig(adminToken);
-  return { dir, config: { ...base, adminToken } };
+  const base = await makeMongoConfig();
+  return { dir, config: base };
+}
+
+async function loginOwnerHeaders(app: any, adminAuthService: any) {
+  const password = 'super-secret-password';
+  await adminAuthService.createUser({ username: 'owner', password, role: 'owner' });
+  const login = await app.inject({ method: 'POST', url: '/admin/auth/login', headers: { origin: 'http://localhost:5173', 'content-type': 'application/json' }, payload: { username: 'owner', password } });
+  assert.equal(login.statusCode, 200);
+  const raw = login.headers['set-cookie'];
+  const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const cookie = arr.find((c: string) => c.startsWith('qm_admin='))?.split(';')[0];
+  assert.ok(cookie);
+  return { cookie: cookie!, origin: 'http://localhost:5173' };
 }
 
 /** Copia los base-*.json a un directorio temporal para aislar los tests del repo. */
@@ -55,9 +67,10 @@ function validProposal() {
   };
 }
 
-test('admin sin auth responde 401; token legado válido/ inválido; sin token legacy configurado no habilita acceso', async (t) => {
-  const { config, dir } = await makeConfig('secret-1');
-  const { app, studioStore, matchService } = await buildApp(config);
+test('admin sin auth responde 401; token legado ya no autentica; sesión válida sí', async (t) => {
+  const { config, dir } = await makeConfig();
+  const built = await buildApp(config);
+  const { app, studioStore, matchService } = built;
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -65,35 +78,27 @@ test('admin sin auth responde 401; token legado válido/ inválido; sin token le
 
   const anon = await app.inject({ method: 'GET', url: '/admin/status' });
   assert.equal(anon.statusCode, 401);
-  const wrong = await app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'nope' } });
-  assert.equal(wrong.statusCode, 401);
+  assert.equal((await app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'nope' } })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'GET', url: '/admin/status', headers: { authorization: 'Bearer nope' } })).statusCode, 401);
 
-  const ok = await app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'secret-1' } });
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
+  const ok = await app.inject({ method: 'GET', url: '/admin/status', headers: H });
   assert.equal(ok.statusCode, 200);
   await publishBaseDeck(studioStore, matchService, realPacksDir());
-  const seeded = await app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'secret-1' } });
+  const seeded = await app.inject({ method: 'GET', url: '/admin/status', headers: H });
   const seededBody = seeded.json() as { counts: Array<{ status: string; count: number }> };
   assert.ok(seededBody.counts.some((c) => c.status === 'published' && c.count > 100));
-
-  // Sin ADMIN_TOKEN legado configurado, el token no abre acceso (auth por sesión sigue siendo posible).
-  const { config: cfg2, dir: dir2 } = await makeConfig('');
-  const built2 = await buildApp(cfg2);
-  t.after(async () => {
-    await built2.app.close();
-    fs.rmSync(dir2, { recursive: true, force: true });
-  });
-  const noLegacy = await built2.app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'x' } });
-  assert.equal(noLegacy.statusCode, 401);
 });
 
 test('asistencia OpenCode: prompt contextual de solo lectura, sin escrituras', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app, studioStore } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app, studioStore } = built;
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
   const before = await studioStore.countCards();
 
   const res = await app.inject({
@@ -119,12 +124,13 @@ test('asistencia OpenCode: prompt contextual de solo lectura, sin escrituras', a
 
 test('CRUD editorial: validación de marcadores, IDs únicos y transiciones', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
 
   // Marcador inválido.
   const bad = await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'question', mode: 'familiar', responseFormat: 'cards', text: 'Sin marcador.', category: 't' } });
@@ -184,12 +190,13 @@ test('seed siembra borradores sin publicar: no rellena la biblioteca jugable', a
 
 test('propuestas: importar, validar, aprobar y rechazar (sin publicar)', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
 
   const malformed = await app.inject({ method: 'POST', url: '/admin/proposals/import', headers: H, payload: { proposal: { version: 'studio-proposals/1', mode: 'familiar', items: [] } } });
   assert.equal(malformed.statusCode, 400);
@@ -218,12 +225,13 @@ test('propuestas: importar, validar, aprobar y rechazar (sin publicar)', async (
 
 test('eliminar propuesta por HTTP: borra ítems, bloquea aprobadas e inexistentes', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
 
   const imp = await app.inject({ method: 'POST', url: '/admin/proposals/import', headers: H, payload: { proposal: validProposal() } });
   assert.equal(imp.statusCode, 201);
@@ -249,13 +257,14 @@ test('eliminar propuesta por HTTP: borra ítems, bloquea aprobadas e inexistente
 
 test('biblioteca: paginacion con total y filtro por rating', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app, studioStore, matchService } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app, studioStore, matchService } = built;
   await publishBaseDeck(studioStore, matchService, realPacksDir());
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
 
   const p1 = (await app.inject({ method: 'GET', url: '/admin/cards?limit=25&offset=0', headers: H })).json() as { cards: unknown[]; total: number; limit: number; offset: number };
   assert.equal(p1.cards.length, 25);
@@ -293,12 +302,13 @@ test('biblioteca: paginacion con total y filtro por rating', async (t) => {
 
 test('errores zod de validación responden 400 estructurado (no 500)', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
 
   // Texto vacío: viola CardBodySchema (min 1) -> 400 con issues.
   const empty = await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'question', mode: 'familiar', responseFormat: 'free_text', text: '', category: 't' } });
@@ -315,7 +325,7 @@ test('errores zod de validación responden 400 estructurado (no 500)', async (t)
   assert.ok(Array.isArray(shapeBody.issues) && shapeBody.issues.length > 0);
 
   // Autenticación inválida intacta: 401.
-  const unauth = await app.inject({ method: 'POST', url: '/admin/cards', headers: { 'x-admin-token': 'wrong' }, payload: { kind: 'answer', mode: 'familiar', text: 'Hola', category: 't' } });
+  const unauth = await app.inject({ method: 'POST', url: '/admin/cards', headers: { origin: 'http://localhost:5173', 'content-type': 'application/json' }, payload: { kind: 'answer', mode: 'familiar', text: 'Hola', category: 't' } });
   assert.equal(unauth.statusCode, 401);
 
   // Mapeo existente intacto: carta inexistente -> 404.
@@ -329,12 +339,13 @@ test('errores zod de validación responden 400 estructurado (no 500)', async (t)
 
 test('archivar y despublicar: salen del conjunto publicado sin borrarse', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
 
   // Borrador -> archivado, con historial y sin borrado.
   const draft = (await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'question', mode: 'familiar', responseFormat: 'free_text', text: 'Borrador para archivar temporal', category: 't' } })).json() as { card: { id: string } };
@@ -363,12 +374,13 @@ test('archivar y despublicar: salen del conjunto publicado sin borrarse', async 
 
 test('eliminar tarjeta por HTTP: borra e historial, bloquea publicadas e inexistentes', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
 
   const draft = (await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'answer', mode: 'familiar', text: 'Borrador para borrar por HTTP', category: 't' } })).json() as { card: { id: string } };
   assert.equal((await app.inject({ method: 'DELETE', url: `/admin/cards/${draft.card.id}`, headers: H })).statusCode, 200);
@@ -389,13 +401,14 @@ test('eliminar tarjeta por HTTP: borra e historial, bloquea publicadas e inexist
 
 test('vista previa de combinaciones: renderiza con publicadas reales', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app, studioStore, matchService } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app, studioStore, matchService } = built;
   await publishBaseDeck(studioStore, matchService, realPacksDir());
   t.after(async () => {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = await loginOwnerHeaders(app, built.adminAuthService);
 
   const q = (await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'question', mode: 'familiar', responseFormat: 'cards', text: 'Llegó ____ a la revisión temporal', category: 't' } })).json() as { card: { id: string } };
   const prev = (await app.inject({ method: 'GET', url: `/admin/cards/${q.card.id}/combos?count=3`, headers: H })).json() as { combos: Array<{ answerId: string; answerText: string; rendered: string }> };

@@ -9,13 +9,25 @@ import { makeMongoConfig, closeTestMongo } from './mongo-test.ts';
 
 after(async () => { await closeTestMongo(); });
 
-async function makeConfig(adminToken = 'test-admin-token'): Promise<{ config: ServerConfig; dir: string }> {
+async function makeConfig(): Promise<{ config: ServerConfig; dir: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-prop-edit-'));
-  const base = await makeMongoConfig(adminToken);
-  return { dir, config: { ...base, adminToken } };
+  const base = await makeMongoConfig();
+  return { dir, config: base };
 }
 
-const H = { 'x-admin-token': 'test-admin-token', 'content-type': 'application/json' };
+let H: Record<string, string> = {};
+async function auth(built: Awaited<ReturnType<typeof buildApp>>) {
+  const password = 'super-secret-password';
+  await built.adminAuthService.createUser({ username: 'owner', password, role: 'owner' });
+  const login = await built.app.inject({ method: 'POST', url: '/admin/auth/login', headers: { origin: 'http://localhost:5173', 'content-type': 'application/json' }, payload: { username: 'owner', password } });
+  assert.equal(login.statusCode, 200);
+  const raw = login.headers['set-cookie'];
+  const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const cookie = arr.find((c: string) => c.startsWith('qm_admin='))?.split(';')[0];
+  assert.ok(cookie);
+  H = { cookie: cookie!, origin: 'http://localhost:5173' };
+  return H;
+}
 
 function unitProposal() {
   return {
@@ -69,8 +81,10 @@ async function getProposal(app: Awaited<ReturnType<typeof buildApp>>['app'], id:
 
 test('PATCH propuesta: edita pregunta y respuestas en una sola operación y no toca otras unidades', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const imported = await importUnit(app);
   const before = await getProposal(app, imported.proposalId);
@@ -109,8 +123,10 @@ test('PATCH propuesta: edita pregunta y respuestas en una sola operación y no t
 
 test('PATCH propuesta: solo pregunta conserva respuestas; solo respuestas conserva pregunta', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const imported = await importUnit(app);
   const before = await getProposal(app, imported.proposalId);
@@ -138,8 +154,10 @@ test('PATCH propuesta: solo pregunta conserva respuestas; solo respuestas conser
 
 test('PATCH propuesta: conserva allowFreeText si no se envía y lo actualiza si se envía', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const imported = await importUnit(app);
   const before = await getProposal(app, imported.proposalId);
@@ -156,8 +174,10 @@ test('PATCH propuesta: conserva allowFreeText si no se envía y lo actualiza si 
 
 test('PATCH propuesta: acepta nota vacía explícita y reemplazo completo con metadatos explícitos', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const imported = await importUnit(app);
   const before = await getProposal(app, imported.proposalId);
@@ -179,8 +199,10 @@ test('PATCH propuesta: acepta nota vacía explícita y reemplazo completo con me
 
 test('PATCH propuesta: rechaza payloads inválidos y no persiste cambios', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const imported = await importUnit(app);
   const before = await getProposal(app, imported.proposalId);
@@ -210,8 +232,10 @@ test('PATCH propuesta: rechaza payloads inválidos y no persiste cambios', async
 
 test('PATCH propuesta: añadir/quitar respuesta funciona; publicar sigue exigiendo mínimo 5', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const imported = await importUnit(app);
   const before = await getProposal(app, imported.proposalId);
@@ -230,7 +254,7 @@ test('PATCH propuesta: añadir/quitar respuesta funciona; publicar sigue exigien
   assert.equal(JSON.parse((remove.json() as any).item.answers_json).length, 4);
 
   // aprobar con 4 puede pasar (approved != published), pero publicar debe exigir 5
-  const approve = await app.inject({ method: 'POST', url: `/admin/proposals/items/${item.id}/approve`, headers: { 'x-admin-token': 'test-admin-token' } });
+  const approve = await app.inject({ method: 'POST', url: `/admin/proposals/items/${item.id}/approve`, headers: H });
   assert.equal(approve.statusCode, 201);
   const cardId = (approve.json() as any).card.id;
   const publish = await app.inject({ method: 'POST', url: `/admin/cards/${cardId}/status`, headers: H, payload: { status: 'published' } });
@@ -240,8 +264,10 @@ test('PATCH propuesta: añadir/quitar respuesta funciona; publicar sigue exigien
 
 test('PATCH propuesta: compatibilidad payload antiguo (text / text+category) y conserva respuestas al omitir answers', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const imported = await importUnit(app);
   const before = await getProposal(app, imported.proposalId);
@@ -263,8 +289,10 @@ test('PATCH propuesta: compatibilidad payload antiguo (text / text+category) y c
 
 test('PATCH propuesta: rechaza edición en estados approved/rejected y respeta auth/CSRF', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const imported = await importUnit(app);
   const before = await getProposal(app, imported.proposalId);
@@ -275,14 +303,14 @@ test('PATCH propuesta: rechaza edición en estados approved/rejected y respeta a
   assert.equal(noAuth.statusCode, 401);
 
   // rechazar item y luego intentar editar
-  const rej = await app.inject({ method: 'POST', url: `/admin/proposals/items/${item.id}/reject`, headers: { 'x-admin-token': 'test-admin-token' } });
+  const rej = await app.inject({ method: 'POST', url: `/admin/proposals/items/${item.id}/reject`, headers: H });
   assert.equal(rej.statusCode, 200);
   const editRejected = await app.inject({ method: 'PATCH', url: `/admin/proposals/items/${item.id}`, headers: H, payload: { text: 'No debería editarse' } });
   assert.equal(editRejected.statusCode, 400);
 
   // aprobado
   const item2 = before.items[1];
-  const approve = await app.inject({ method: 'POST', url: `/admin/proposals/items/${item2.id}/approve`, headers: { 'x-admin-token': 'test-admin-token' } });
+  const approve = await app.inject({ method: 'POST', url: `/admin/proposals/items/${item2.id}/approve`, headers: H });
   assert.equal(approve.statusCode, 201);
   const editApproved = await app.inject({ method: 'PATCH', url: `/admin/proposals/items/${item2.id}`, headers: H, payload: { text: 'Tampoco debería editarse' } });
   assert.equal(editApproved.statusCode, 400);
@@ -290,8 +318,10 @@ test('PATCH propuesta: rechaza edición en estados approved/rejected y respeta a
 
 test('PATCH propuesta: compatibilidad en ítem legacy v1 (solo text/category)', async (t) => {
   const { config, dir } = await makeConfig();
-  const { app } = await buildApp(config);
+  const built = await buildApp(config);
+  const { app } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await auth(built);
 
   const legacy = {
     version: 'studio-proposals/1',

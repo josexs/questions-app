@@ -12,8 +12,8 @@ after(async () => { await closeTestMongo(); });
 
 async function makeConfig(): Promise<{ config: ServerConfig; dir: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-admin-users-'));
-  const base = await makeMongoConfig('');
-  return { dir, config: { ...base, adminToken: '' } };
+  const base = await makeMongoConfig();
+  return { dir, config: base };
 }
 
 function cookieFrom(setCookie: string | string[] | undefined, name: string): string | null {

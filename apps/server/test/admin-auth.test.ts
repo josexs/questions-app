@@ -11,7 +11,7 @@ after(async () => { await closeTestMongo(); });
 
 async function makeConfig(overrides: Partial<ServerConfig> = {}): Promise<{ config: ServerConfig; dir: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-admin-auth-'));
-  const base = await makeMongoConfig('legacy-token');
+  const base = await makeMongoConfig();
   return {
     dir,
     config: {
@@ -95,13 +95,16 @@ test('login por sesión crea cookie HttpOnly y permite /admin/status + /me; logo
   assert.equal(statusAfter.statusCode, 401);
 });
 
-test('dual auth: token legado sigue funcionando durante la transición', async (t) => {
-  const { config, dir } = await makeConfig({ adminToken: 'legacy-secret' });
+test('token legado ADMIN_TOKEN/x-admin-token ya no autentica (solo sesión)', async (t) => {
+  const { config, dir } = await makeConfig();
   const built = await buildApp(config);
   t.after(async () => { await built.app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-  const legacy = await built.app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'legacy-secret' } });
-  assert.equal(legacy.statusCode, 200);
+  const legacyHeader = await built.app.inject({ method: 'GET', url: '/admin/status', headers: { 'x-admin-token': 'legacy-secret' } });
+  assert.equal(legacyHeader.statusCode, 401);
+
+  const legacyBearer = await built.app.inject({ method: 'GET', url: '/admin/status', headers: { authorization: 'Bearer legacy-secret' } });
+  assert.equal(legacyBearer.statusCode, 401);
 
   await built.adminAuthService.createUser({ username: 'admin2', password: 'super-secret-password' });
   const login = await built.app.inject({

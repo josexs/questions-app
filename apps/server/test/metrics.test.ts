@@ -615,7 +615,7 @@ async function loginAs(
 
 test('autorización: 401 sin sesión; editor y owner pueden consultar', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-metrics-auth-'));
-  const config = { ...(await makeMongoConfig('test-admin-token')), adminToken: 'test-admin-token' };
+  const config = await makeMongoConfig();
   const built = await buildApp(config);
   t.after(async () => {
     await built.app.close();

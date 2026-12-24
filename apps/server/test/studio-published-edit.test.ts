@@ -10,15 +10,24 @@ import { closeTestMongo, makeMongoConfig } from './mongo-test.ts';
 
 after(async () => { await closeTestMongo(); });
 
-async function makeApp(adminToken = 'pubedit-admin') {
+async function makeApp() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'party-pubedit-'));
-  const config = { ...(await makeMongoConfig(adminToken)), adminToken };
+  const config = await makeMongoConfig();
   const built = await buildApp(config);
-  return { ...built, dir, adminToken };
+  const password = 'super-secret-password';
+  await built.adminAuthService.createUser({ username: 'owner', password, role: 'owner' });
+  const login = await built.app.inject({ method: 'POST', url: '/admin/auth/login', headers: { origin: 'http://localhost:5173', 'content-type': 'application/json' }, payload: { username: 'owner', password } });
+  assert.equal(login.statusCode, 200);
+  const raw = login.headers['set-cookie'];
+  const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const cookie = arr.find((c: string) => c.startsWith('qm_admin='))?.split(';')[0];
+  assert.ok(cookie);
+  const H = { cookie: cookie!, origin: 'http://localhost:5173' };
+  return { ...built, dir, H };
 }
 
-function auth(token: string) {
-  return { 'x-admin-token': token };
+function auth(H: { cookie: string; origin: string }) {
+  return H;
 }
 
 function unitPayload(over: Record<string, unknown> = {}) {
@@ -33,7 +42,7 @@ function unitPayload(over: Record<string, unknown> = {}) {
   };
 }
 
-async function createPublishedUnit(app: Awaited<ReturnType<typeof makeApp>>['app'], token: string, over: Record<string, unknown> = {}) {
+async function createPublishedUnit(app: Awaited<ReturnType<typeof makeApp>>['app'], token: { cookie: string; origin: string }, over: Record<string, unknown> = {}) {
   const created = await app.inject({ method: 'POST', url: '/admin/cards', headers: auth(token), payload: unitPayload(over) });
   assert.equal(created.statusCode, 201);
   const id = (created.json() as { card: { id: string } }).card.id;
@@ -49,115 +58,116 @@ type Card = {
   allow_free_text: boolean; answers: Array<{ id: string; text: string; category: string }>;
 };
 
-async function getCard(app: Awaited<ReturnType<typeof makeApp>>['app'], token: string, id: string): Promise<Card> {
+async function getCard(app: Awaited<ReturnType<typeof makeApp>>['app'], token: { cookie: string; origin: string }, id: string): Promise<Card> {
   const r = await app.inject({ method: 'GET', url: `/admin/cards/${id}`, headers: auth(token) });
   assert.equal(r.statusCode, 200);
   return (r.json() as { card: Card }).card;
 }
 
 test('1. editar el texto de una pregunta publicada', async (t) => {
-  const { app, dir, adminToken } = await makeApp();
+  const { app, dir, H } = await makeApp();
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const id = await createPublishedUnit(app, adminToken);
-  const r = await app.inject({ method: 'PATCH', url: `/admin/cards/${id}`, headers: auth(adminToken), payload: { text: '¿Qué hay en el congelador a las 4am?' } });
+  const id = await createPublishedUnit(app, H);
+  const r = await app.inject({ method: 'PATCH', url: `/admin/cards/${id}`, headers: H, payload: { text: '¿Qué hay en el congelador a las 4am?' } });
   assert.equal(r.statusCode, 200);
-  const card = await getCard(app, adminToken, id);
+  const card = await getCard(app, H, id);
   assert.equal(card.text, '¿Qué hay en el congelador a las 4am?');
   assert.equal(card.status, 'published');
 });
 
 test('2. editar una respuesta publicada', async (t) => {
-  const { app, dir, adminToken } = await makeApp();
+  const { app, dir, H } = await makeApp();
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const id = await createPublishedUnit(app, adminToken);
-  const before = await getCard(app, adminToken, id);
+  const id = await createPublishedUnit(app, H);
+  const before = await getCard(app, H, id);
   const target = before.answers[0]!;
-  const r = await app.inject({ method: 'PATCH', url: `/admin/cards/${id}/answers/${target.id}`, headers: auth(adminToken), payload: { text: 'Respuesta editada en publicada.' } });
+  const r = await app.inject({ method: 'PATCH', url: `/admin/cards/${id}/answers/${target.id}`, headers: H, payload: { text: 'Respuesta editada en publicada.' } });
   assert.equal(r.statusCode, 200);
-  const after = await getCard(app, adminToken, id);
+  const after = await getCard(app, H, id);
   assert.equal(after.answers.find((a) => a.id === target.id)?.text, 'Respuesta editada en publicada.');
   assert.equal(after.status, 'published');
 });
 
 test('3. añadir una respuesta a una publicada', async (t) => {
-  const { app, dir, adminToken } = await makeApp();
+  const { app, dir, H } = await makeApp();
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const id = await createPublishedUnit(app, adminToken);
-  const r = await app.inject({ method: 'POST', url: `/admin/cards/${id}/answers`, headers: auth(adminToken), payload: { text: 'Séptima respuesta.' } });
+  const id = await createPublishedUnit(app, H);
+  const r = await app.inject({ method: 'POST', url: `/admin/cards/${id}/answers`, headers: H, payload: { text: 'Séptima respuesta.' } });
   assert.equal(r.statusCode, 201);
-  const card = await getCard(app, adminToken, id);
+  const card = await getCard(app, H, id);
   assert.equal(card.answers.length, 7);
   const ids = card.answers.map((a) => a.id);
   assert.equal(new Set(ids).size, ids.length);
 });
 
 test('4. eliminar una respuesta de una publicada (manteniendo el mínimo)', async (t) => {
-  const { app, dir, adminToken } = await makeApp();
+  const { app, dir, H } = await makeApp();
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const id = await createPublishedUnit(app, adminToken);
-  const before = await getCard(app, adminToken, id);
-  const r = await app.inject({ method: 'DELETE', url: `/admin/cards/${id}/answers/${before.answers[0]!.id}`, headers: auth(adminToken) });
+  const id = await createPublishedUnit(app, H);
+  const before = await getCard(app, H, id);
+  const r = await app.inject({ method: 'DELETE', url: `/admin/cards/${id}/answers/${before.answers[0]!.id}`, headers: H });
   assert.equal(r.statusCode, 200);
-  assert.equal((await getCard(app, adminToken, id)).answers.length, 5);
+  assert.equal((await getCard(app, H, id)).answers.length, 5);
 });
 
 test('4b. no se puede dejar una publicada por debajo del mínimo de respuestas', async (t) => {
-  const { app, dir, adminToken } = await makeApp();
+  const { app, dir, H } = await makeApp();
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const id = await createPublishedUnit(app, adminToken);
+  const id = await createPublishedUnit(app, H);
   for (let i = 0; i < 1; i++) {
-    const c = await getCard(app, adminToken, id);
-    const r = await app.inject({ method: 'DELETE', url: `/admin/cards/${id}/answers/${c.answers[0]!.id}`, headers: auth(adminToken) });
+    const c = await getCard(app, H, id);
+    const r = await app.inject({ method: 'DELETE', url: `/admin/cards/${id}/answers/${c.answers[0]!.id}`, headers: H });
     assert.equal(r.statusCode, 200);
   }
-  const five = await getCard(app, adminToken, id);
+  const five = await getCard(app, H, id);
   assert.equal(five.answers.length, 5);
-  const blocked = await app.inject({ method: 'DELETE', url: `/admin/cards/${id}/answers/${five.answers[0]!.id}`, headers: auth(adminToken) });
+  const blocked = await app.inject({ method: 'DELETE', url: `/admin/cards/${id}/answers/${five.answers[0]!.id}`, headers: H });
   assert.equal(blocked.statusCode, 400);
-  assert.equal((await getCard(app, adminToken, id)).answers.length, 5);
+  assert.equal((await getCard(app, H, id)).answers.length, 5);
 });
 
 test('5. cambiar categoría y allowFreeText en publicada', async (t) => {
-  const { app, dir, adminToken } = await makeApp();
+  const { app, dir, H } = await makeApp();
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const id = await createPublishedUnit(app, adminToken);
-  const r = await app.inject({ method: 'PATCH', url: `/admin/cards/${id}`, headers: auth(adminToken), payload: { category: 'salon', allowFreeText: false } });
+  const id = await createPublishedUnit(app, H);
+  const r = await app.inject({ method: 'PATCH', url: `/admin/cards/${id}`, headers: H, payload: { category: 'salon', allowFreeText: false } });
   assert.equal(r.statusCode, 200);
-  const card = await getCard(app, adminToken, id);
+  const card = await getCard(app, H, id);
   assert.equal(card.category, 'salon');
   assert.equal(card.allow_free_text, false);
   assert.equal(card.status, 'published');
 });
 
 test('6. los borradores siguen funcionando igual', async (t) => {
-  const { app, dir, adminToken } = await makeApp();
+  const { app, dir, H } = await makeApp();
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const created = await app.inject({ method: 'POST', url: '/admin/cards', headers: auth(adminToken), payload: unitPayload() });
+  const created = await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: unitPayload() });
   assert.equal(created.statusCode, 201);
   const id = (created.json() as { card: { id: string } }).card.id;
-  const edit = await app.inject({ method: 'PATCH', url: `/admin/cards/${id}`, headers: auth(adminToken), payload: { text: 'Borrador retocado.' } });
+  const edit = await app.inject({ method: 'PATCH', url: `/admin/cards/${id}`, headers: H, payload: { text: 'Borrador retocado.' } });
   assert.equal(edit.statusCode, 200);
-  assert.equal((await getCard(app, adminToken, id)).text, 'Borrador retocado.');
+  assert.equal((await getCard(app, H, id)).text, 'Borrador retocado.');
 });
 
 test('7. duplicar sigue funcionando como variante en borrador', async (t) => {
-  const { app, dir, adminToken } = await makeApp();
+  const { app, dir, H } = await makeApp();
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const id = await createPublishedUnit(app, adminToken);
-  const dup = await app.inject({ method: 'POST', url: `/admin/cards/${id}/duplicate`, headers: auth(adminToken) });
+  const id = await createPublishedUnit(app, H);
+  const dup = await app.inject({ method: 'POST', url: `/admin/cards/${id}/duplicate`, headers: H });
   assert.equal(dup.statusCode, 201);
   const copy = (dup.json() as { card: Card }).card;
   assert.notEqual(copy.id, id);
   assert.equal(copy.status, 'draft');
-  assert.equal(copy.text, (await getCard(app, adminToken, id)).text);
+  assert.equal(copy.text, (await getCard(app, H, id)).text);
 });
 
 test('8+9+10. la partida en curso conserva su contenido; las nuevas usan el editado; votos intactos', async (t) => {
-  const { app, dir, adminToken, roomService, matchService } = await makeApp() as Awaited<ReturnType<typeof makeApp>> & { roomService: RoomService; matchService: MatchService };
+  const built = await makeApp() as Awaited<ReturnType<typeof makeApp>> & { roomService: RoomService; matchService: MatchService };
+  const { app, dir, H, roomService, matchService } = built;
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
   // Una sola unidad publicada + partida de 1 ronda => la ronda usa esa unidad.
-  const unitId = await createPublishedUnit(app, adminToken, { text: '¿Pregunta original?' });
+  const unitId = await createPublishedUnit(app, H, { text: '¿Pregunta original?' });
   const host = await roomService.createRoom('Ana', { rounds: 1, mode: 'familiar' });
   const joinedB = await roomService.joinRoom(host.session.roomCode, 'Beto');
   const joinedC = await roomService.joinRoom(host.session.roomCode, 'Carla');
@@ -177,9 +187,9 @@ test('8+9+10. la partida en curso conserva su contenido; las nuevas usan el edit
 
   // Edición editorial en caliente: texto, una respuesta, categoría y libre.
   const editedText = '¿Pregunta EDITADA en caliente?';
-  assert.equal((await app.inject({ method: 'PATCH', url: `/admin/cards/${unitId}`, headers: auth(adminToken), payload: { text: editedText, category: 'nueva', allowFreeText: false } })).statusCode, 200);
-  const cardNow = await getCard(app, adminToken, unitId);
-  assert.equal((await app.inject({ method: 'PATCH', url: `/admin/cards/${unitId}/answers/${cardNow.answers[0]!.id}`, headers: auth(adminToken), payload: { text: 'Respuesta EDITADA.' } })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'PATCH', url: `/admin/cards/${unitId}`, headers: H, payload: { text: editedText, category: 'nueva', allowFreeText: false } })).statusCode, 200);
+  const cardNow = await getCard(app, H, unitId);
+  assert.equal((await app.inject({ method: 'PATCH', url: `/admin/cards/${unitId}/answers/${cardNow.answers[0]!.id}`, headers: H, payload: { text: 'Respuesta EDITADA.' } })).statusCode, 200);
 
   // La partida en curso conserva TODO lo original: pregunta, opciones y fase.
   view = await matchService.forPlayer(code, host.session.sessionToken, true);

@@ -9,7 +9,7 @@ import { RoomService } from '../src/services/room-service.js';
 import { RatingsService } from '../src/services/ratings-service.js';
 import { StudioService } from '../src/services/studio-service.js';
 import { MongoRatingsStore, MongoStudioStore, type QuestionRatingDoc } from '../src/db/store.js';
-import { makeMongoConfig, makeTestDb, closeTestMongo, openTestStores, publishUnits } from './mongo-test.ts';
+import { makeMongoConfig, makeTestDb, closeTestMongo, openTestStores, publishUnits, loginTestOwner } from './mongo-test.ts';
 
 after(async () => { await closeTestMongo(); });
 
@@ -274,8 +274,8 @@ test('valorar no toca snapshots ni historial ni votos', async () => {
   }
 });
 
-async function makeConfig(adminToken = 'test-admin-token'): Promise<ServerConfig> {
-  return makeMongoConfig(adminToken);
+async function makeConfig(): Promise<ServerConfig> {
+  return makeMongoConfig();
 }
 
 test('editar una publicada no pierde sus estadísticas', async () => {
@@ -332,7 +332,7 @@ test('admin: presets, orden, filtros, paginación y detalle', async (t) => {
   const config = await makeConfig();
   const built = await buildApp(config);
   t.after(async () => { await built.app.close(); });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = (await loginTestOwner(built.app, built.adminAuthService)).headers;
   const { studioStore } = built;
   // A: 5 up (100%). B: 5 down (0%). C: 3 up. E/F: 2 up (empate). D: sin votos.
   // Sin mínimo: best/worst incluyen todo lo votado (orden % → total → _id).
@@ -391,7 +391,7 @@ test('admin: la tarjeta no duplica contadores (única proyección en stats)', as
   const config = await makeConfig();
   const built = await buildApp(config);
   t.after(async () => { await built.app.close(); });
-  const H = { 'x-admin-token': 'test-admin-token' };
+  const H = (await loginTestOwner(built.app, built.adminAuthService)).headers;
   await insertUnitCard(built.studioStore, { _id: 'ra-x' });
   await seedRatingsDirect(built.mongo, [{ matchId: 'm1', questionCardId: 'ra-x', playerId: 'p1', value: 'up' }]);
   await built.app.inject({ method: 'POST', url: '/admin/ratings/reconcile', headers: H });

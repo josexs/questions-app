@@ -25,7 +25,7 @@ export async function closeTestMongo(): Promise<void> {
 }
 
 /** Config de servidor apuntando a una BD aislada (única por llamada). */
-export async function makeMongoConfig(adminToken = 'test-admin-token'): Promise<ServerConfig> {
+export async function makeMongoConfig(): Promise<ServerConfig> {
   const uri = await mongoUri();
   counter += 1;
   return {
@@ -39,7 +39,6 @@ export async function makeMongoConfig(adminToken = 'test-admin-token'): Promise<
     appVersion: 'test',
     allowedOrigins: ['http://localhost:5173'],
     allowNoOrigin: true,
-    adminToken,
     mongodbUri: uri,
     mongodbDb: `test_${process.pid}_${counter}_${Date.now()}`,
     retention: loadRetentionConfig({}),
@@ -52,6 +51,39 @@ export async function makeMongoConfig(adminToken = 'test-admin-token'): Promise<
       loginWindowMs: 15 * 60 * 1000,
       trustProxy: false,
     },
+  };
+}
+
+export interface TestAdminAuth {
+  cookie: string;
+  headers: { cookie: string; origin: string };
+  json: { cookie: string; origin: string; 'content-type': string };
+}
+
+/** Crea un owner de test y devuelve cabeceras de sesión autenticada. */
+export async function loginTestOwner(
+  app: { inject: (opts: any) => Promise<any> },
+  adminAuthService: { createUser: (input: any) => Promise<any> },
+  opts: { username?: string; password?: string } = {},
+): Promise<TestAdminAuth> {
+  const username = opts.username ?? 'owner';
+  const password = opts.password ?? 'super-secret-password';
+  await adminAuthService.createUser({ username, password, role: 'owner' });
+  const login = await app.inject({
+    method: 'POST',
+    url: '/admin/auth/login',
+    headers: { origin: 'http://localhost:5173', 'content-type': 'application/json' },
+    payload: { username, password },
+  });
+  if (login.statusCode !== 200) throw new Error(`login failed: ${login.statusCode}`);
+  const raw = login.headers['set-cookie'];
+  const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const cookie = arr.find((c: string) => c.startsWith('qm_admin='))?.split(';')[0];
+  if (!cookie) throw new Error('missing admin session cookie');
+  return {
+    cookie,
+    headers: { cookie, origin: 'http://localhost:5173' },
+    json: { cookie, origin: 'http://localhost:5173', 'content-type': 'application/json' },
   };
 }
 

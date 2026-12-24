@@ -192,7 +192,6 @@ export async function buildApp(config: ServerConfig) {
         code: input.code,
         allowInProgress: input.allowInProgress === true,
       }),
-    adminToken: config.adminToken,
     authService: adminAuthService,
     allowedOrigins: config.allowedOrigins,
     adminAuthConfig: config.adminAuth,
