@@ -2282,7 +2282,7 @@ function resetRatingFeedback(questionCardId: string | null) {
             <p>No necesitas cuenta ni correo: juegas con un alias.</p>
             <p>Durante la partida guardamos tu alias, tus respuestas, tus votos y tu puntuación para poder mostrar la sala, los resultados y la clasificación.</p>
             <p><strong>Retención:</strong> las salas de espera inactivas caducan a las 24 horas y las salas terminadas o caducadas se eliminan a los 7 días. El historial de partidas archivado se conserva hasta 90 días y las valoraciones de preguntas se eliminan junto con su partida. La ventana de reconexión es de 2 minutos. Si la limpieza automática no está activa en un despliegue, los datos se conservan hasta su purga manual. Los registros técnicos del alojamiento pueden conservarse algo más.</p>
-            <p>No usamos cookies publicitarias ni vendemos tus datos. El equipo puede eliminar una sala antes de plazo a petición: el procedimiento está en Contacto.</p>
+            <p>No usamos cookies publicitarias ni vendemos tus datos.</p>
           </template>
           <template v-else-if="legalDoc === 'terms'">
             <p>Caos en la Mesa es un juego de fiesta para entretenimiento. Se ofrece tal cual, sin garantía de disponibilidad continua.</p>
@@ -2291,9 +2291,9 @@ function resetRatingFeedback(questionCardId: string | null) {
             <p>El modo +18 requiere ser mayor de edad. Podemos retirar salas o contenido que incumpla estas reglas.</p>
           </template>
           <template v-else-if="legalDoc === 'contact'">
-            <p>Para soporte, sugerencias o solicitar la eliminación anticipada de una sala, abre una incidencia en el repositorio público del proyecto:</p>
+            <p>Para soporte o sugerencias, abre una incidencia en el repositorio público del proyecto:</p>
             <p><a class="legal-link" href="https://github.com/josexs/questions-app" target="_blank" rel="noopener noreferrer">github.com/josexs/questions-app</a></p>
-            <p>Indica solo el código de sala. No publiques alias, respuestas ni datos sensibles: la eliminación la ejecuta el equipo con acceso administrativo.</p>
+            <p>Indica solo el código de sala. No publiques alias, respuestas ni datos sensibles.</p>
           </template>
           <template v-else>
             <p>El modo Adulto (+18) es solo para personas mayores de edad.</p>
