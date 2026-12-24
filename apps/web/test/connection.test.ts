@@ -7,6 +7,8 @@ import {
   OFFLINE_ACTION_MESSAGE,
   WAKING_AFTER_MS,
   WAKING_MESSAGE,
+  bootDiagnosticCode,
+  bootFailureMessage,
   createBackendBoot,
   decideEntryAction,
   decideGameResume,
@@ -280,9 +282,18 @@ test('13. fase visual: connecting → waking según el tiempo; mensajes claros',
   assert.equal(phaseForElapsed(WAKING_AFTER_MS - 1), 'connecting');
   assert.equal(phaseForElapsed(WAKING_AFTER_MS), 'waking');
   assert.equal(phaseForElapsed(60_000), 'waking');
-  assert.equal(WAKING_MESSAGE, 'Preparando la partida…');
+  assert.match(WAKING_MESSAGE, /Preparando la partida/);
+  assert.match(WAKING_MESSAGE, /despertar|servidor/i);
   assert.ok(FAILED_MESSAGE.includes('Reintentar'));
   assert.ok(OFFLINE_ACTION_MESSAGE.length > 0);
+});
+
+test('13b. código y mensaje de diagnóstico de boot son explícitos', () => {
+  assert.equal(bootDiagnosticCode(1, 0), 'BOOT-1-0s');
+  assert.equal(bootDiagnosticCode(3, 90_400), 'BOOT-3-90s');
+  const msg = bootFailureMessage('BOOT-2-30s');
+  assert.match(msg, /reintentará automáticamente/i);
+  assert.match(msg, /BOOT-2-30s/);
 });
 
 test('14. presupuesto por defecto: margen para un arranque en frío (~1 min) sin ser infinito', () => {

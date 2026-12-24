@@ -1,0 +1,29 @@
+name: Production healthcheck
+
+on:
+  # Manual: seguro por defecto (no mantiene caliente la instancia por sí solo).
+  workflow_dispatch:
+  # Opcional (requiere autorización de Jose): descomentar para alerta periódica.
+  # AVISO: un cron frecuente sobre /health también puede mantener caliente una
+  # instancia Render free (efecto keepalive). No activar sin decisión explícita.
+  # schedule:
+  #   - cron: '*/30 * * * *'
+
+# Solo lectura: no despliega ni modifica nada.
+permissions: {}
+
+jobs:
+  health:
+    name: Check /health
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping production health endpoint
+        run: |
+          set -eu
+          url="https://questions-server-vu0d.onrender.com/health"
+          echo "Checking $url"
+          body=$(curl -fsS --max-time 20 --retry 2 --retry-delay 5 "$url")
+          echo "$body"
+          echo "$body" | grep -q '"status":"ok"'
+          echo "$body" | grep -q '"db":"ok"'
