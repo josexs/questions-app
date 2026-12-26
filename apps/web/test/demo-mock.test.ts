@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEMO_ROUNDS, pickDemoRound } from '../src/prototype/mock.ts';
+import { DEMO_ROUNDS, pickDemoRound } from '../src/prototype/mock.js';
 
 test('demo rounds have no blank markers and use complete Q/A content', () => {
   assert.ok(DEMO_ROUNDS.length >= 3);
