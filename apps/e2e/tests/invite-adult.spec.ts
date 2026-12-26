@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/players';
+import type { Page } from '@playwright/test';
 
-async function createRoomUI(page, mode) {
+async function createRoomUI(page: Page, mode: 'familiar' | 'adult' | 'chaos'): Promise<string> {
   await page.getByRole('button', { name: 'Crear partida' }).first().click();
   await page.getByRole('heading', { name: 'Monta la mesa.' }).waitFor();
   await page.getByLabel('Tu alias (anfitrión)').fill('Host');
@@ -16,7 +17,7 @@ async function createRoomUI(page, mode) {
   await expect(createBtn).toBeEnabled({ timeout: 30000 });
   await createBtn.click();
   await page.getByText('SALA LISTA PARA EL DESASTRE').waitFor();
-  return await page.evaluate(() => document.querySelector('.room-code')?.textContent?.trim());
+  return (await page.evaluate(() => document.querySelector('.room-code')?.textContent?.trim())) as string;
 }
 
 test('E2E-UX6 · join por enlace: Familiar y Caos sin check; Adulto exige check', async ({ newPlayer }) => {
