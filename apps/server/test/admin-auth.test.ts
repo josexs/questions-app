@@ -79,7 +79,7 @@ test('login por sesión crea cookie HttpOnly y permite /admin/status + /me; logo
   const create = await built.app.inject({
     method: 'POST', url: '/admin/cards',
     headers: { cookie: cookie!, origin: 'http://localhost:5173', 'content-type': 'application/json' },
-    payload: { kind: 'question', mode: 'familiar', text: '¿Quién trajo ____?', responseFormat: 'cards', category: 'test' },
+    payload: { kind: 'question', mode: 'familiar', text: '¿Quién trajo el postre sorpresa?', responseFormat: 'cards', category: 'test' },
   });
   assert.equal(create.statusCode, 201);
 
@@ -133,14 +133,14 @@ test('CSRF/origen: mutación con cookie rechaza Origin inválido o ausente', asy
   const badOrigin = await built.app.inject({
     method: 'POST', url: '/admin/cards',
     headers: { cookie: cookie!, origin: 'https://evil.example', 'content-type': 'application/json' },
-    payload: { kind: 'question', mode: 'familiar', text: '¿Quién trajo ____?', responseFormat: 'cards', category: 'test' },
+    payload: { kind: 'question', mode: 'familiar', text: '¿Quién trajo el postre sorpresa?', responseFormat: 'cards', category: 'test' },
   });
   assert.equal(badOrigin.statusCode, 403);
 
   const noOrigin = await built.app.inject({
     method: 'POST', url: '/admin/cards',
     headers: { cookie: cookie!, 'content-type': 'application/json' },
-    payload: { kind: 'question', mode: 'familiar', text: '¿Quién trajo ____?', responseFormat: 'cards', category: 'test' },
+    payload: { kind: 'question', mode: 'familiar', text: '¿Quién trajo el postre sorpresa?', responseFormat: 'cards', category: 'test' },
   });
   assert.equal(noOrigin.statusCode, 403);
 

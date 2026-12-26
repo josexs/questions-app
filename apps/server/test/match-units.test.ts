@@ -62,7 +62,7 @@ test('solo las unidades publicadas entran en los mazos (planas, sueltas y especi
     const ts = new Date().toISOString();
     await ctx.studioStore.insertCard({
       _id: 'flat-q', kind: 'question', mode: 'familiar', responseFormat: 'cards',
-      text: 'Plana ____', category: 't', status: 'published', source: 'manual',
+      text: '¿Qué hay en la plaza?', category: 't', status: 'published', source: 'manual',
       effect: undefined, contentRating: 'familiar', tags: ['t'], createdAt: ts, updatedAt: ts,
     } as never);
     await ctx.studioStore.insertCard({

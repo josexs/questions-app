@@ -108,7 +108,7 @@ test('solo las unidades publicadas llegan al motor; planas, borradores y archiva
     await ctx.studioStore.insertCard(unitDoc('u-pub', { text: 'Unidad pub' }));
     // Ruido legado que el motor debe ignorar: pregunta plana sin respuestas,
     // respuestas sueltas y una unidad en borrador.
-    await ctx.studioStore.insertCard(cardDoc({ _id: 'q-flat', text: 'Plana ____', responseFormat: 'cards' }));
+    await ctx.studioStore.insertCard(cardDoc({ _id: 'q-flat', text: '¿Qué hay en la plaza?', responseFormat: 'cards' }));
     await ctx.studioStore.insertCard(cardDoc({ _id: 'a-loose', kind: 'answer', text: 'Suelta', responseFormat: null }));
     await ctx.studioStore.insertCard(unitDoc('u-draft', { status: 'draft', text: 'Unidad draft' }));
     await reloadPublished(ctx);
@@ -178,7 +178,7 @@ test('crear borrador y archivarlo conserva historial; importar propuesta queda e
 test('vista previa de combinaciones: renderiza con respuestas publicadas reales', async () => {
   const ctx = await setup();
   try {
-    await ctx.studioStore.insertCard(cardDoc({ _id: 'q-prev', text: 'Llegó ____ a la fiesta', responseFormat: 'cards' }));
+    await ctx.studioStore.insertCard(cardDoc({ _id: 'q-prev', text: '¿Qué llegó a la fiesta?', responseFormat: 'cards' }));
     for (const [id, text] of [['a-1', 'un payaso triste'], ['a-2', 'mi ex'], ['a-3', 'el fontanero']] as const) {
       await ctx.studioStore.insertCard(cardDoc({ _id: id, kind: 'answer', text, responseFormat: null }));
     }

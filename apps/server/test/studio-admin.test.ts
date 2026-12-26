@@ -52,7 +52,7 @@ function validProposal() {
     items: [
       {
         kind: 'question',
-        text: 'En el cajón de los calcetines hay ____.',
+        text: '¿Qué hay en el cajón de los calcetines?',
         responseFormat: 'cards',
         category: 'test',
         combos: [1, 2, 3, 4, 5].map((i) => ({
@@ -103,13 +103,13 @@ test('asistencia OpenCode: prompt contextual de solo lectura, sin escrituras', a
 
   const res = await app.inject({
     method: 'POST', url: '/admin/assist-prompt', headers: H,
-    payload: { mode: 'familiar', topic: 'cocina', tone: 'cotidiano', context: 'cena en casa', preferences: 'sin ex', questionDraft: 'Para cenar traigo ____.', answerCount: 5 },
+    payload: { mode: 'familiar', topic: 'cocina', tone: 'cotidiano', context: 'cena en casa', preferences: 'sin ex', questionDraft: '¿Qué llevarías a cenar?', answerCount: 5 },
   });
   assert.equal(res.statusCode, 200);
   const body = res.json() as { prompt: string; counts: { questions: number; answers: number } };
   assert.ok(body.prompt.includes('cocina'));
   assert.ok(body.prompt.includes('cotidiano'));
-  assert.ok(body.prompt.includes('Para cenar traigo ____.'));
+  assert.ok(body.prompt.includes('¿Qué llevarías a cenar?'));
   assert.ok(body.prompt.includes('studio-proposals/1'));
   assert.ok(body.prompt.includes('+ 5 respuestas compatibles'));
   assert.deepEqual(body.counts, { questions: 0, answers: 0 });
@@ -137,7 +137,7 @@ test('CRUD editorial: validación de marcadores, IDs únicos y transiciones', as
   assert.equal(bad.statusCode, 400);
 
   // Crear borrador válido.
-  const created = await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'question', mode: 'familiar', responseFormat: 'cards', text: 'En la azotea hay ____.', category: 't' } });
+  const created = await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'question', mode: 'familiar', responseFormat: 'cards', text: '¿Qué hay en la azotea?', category: 't' } });
   assert.equal(created.statusCode, 201);
   const card = (created.json() as { card: { id: string } }).card;
   assert.ok(card.id.length > 0);
@@ -155,7 +155,7 @@ test('CRUD editorial: validación de marcadores, IDs únicos y transiciones', as
   assert.equal((await app.inject({ method: 'POST', url: `/admin/cards/${card.id}/status`, headers: H, payload: { status: 'approved' } })).statusCode, 200);
 
   // Editar y ver historial.
-  const edited = await app.inject({ method: 'PATCH', url: `/admin/cards/${card.id}`, headers: H, payload: { text: 'En la azotea abandonada hay ____.' } });
+  const edited = await app.inject({ method: 'PATCH', url: `/admin/cards/${card.id}`, headers: H, payload: { text: '¿Qué hay en la azotea abandonada?' } });
   assert.equal(edited.statusCode, 200);
   const detail = await app.inject({ method: 'GET', url: `/admin/cards/${card.id}`, headers: H });
   assert.equal(detail.statusCode, 200);
@@ -410,7 +410,7 @@ test('vista previa de combinaciones: renderiza con publicadas reales', async (t)
   });
   const H = await loginOwnerHeaders(app, built.adminAuthService);
 
-  const q = (await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'question', mode: 'familiar', responseFormat: 'cards', text: 'Llegó ____ a la revisión temporal', category: 't' } })).json() as { card: { id: string } };
+  const q = (await app.inject({ method: 'POST', url: '/admin/cards', headers: H, payload: { kind: 'question', mode: 'familiar', responseFormat: 'cards', text: '¿Qué llegó a la revisión temporal?', category: 't' } })).json() as { card: { id: string } };
   const prev = (await app.inject({ method: 'GET', url: `/admin/cards/${q.card.id}/combos?count=3`, headers: H })).json() as { combos: Array<{ answerId: string; answerText: string; rendered: string }> };
   assert.ok(prev.combos.length > 0 && prev.combos.length <= 3);
   assert.ok(prev.combos.every((c) => c.rendered.includes(c.answerText) && !c.rendered.includes('____')));

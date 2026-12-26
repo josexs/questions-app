@@ -12,7 +12,7 @@
         "base",
         "familia"
       ],
-      "text": "¿Qué llevó ____ a la cena familiar para arreglarlo todo?",
+      "text": "¿Qué llevarías a una cena familiar para arreglarlo todo?",
       "type": "question"
     },
     {
@@ -27,7 +27,7 @@
         "base",
         "chat"
       ],
-      "text": "El verdadero motivo por el que el grupo de WhatsApp lleva 3 días en silencio es ____.",
+      "text": "¿Qué ha pasado de verdad para que el grupo de WhatsApp lleve tres días en silencio?",
       "type": "question"
     },
     {
@@ -42,7 +42,7 @@
         "base",
         "misterio"
       ],
-      "text": "La única prueba del crimen es ____.",
+      "text": "¿Cuál sería la única prueba del crimen en una cena familiar?",
       "type": "question"
     },
     {
@@ -57,7 +57,7 @@
         "base",
         "fiesta"
       ],
-      "text": "El nuevo truco de magia del cumpleaños consiste en hacer desaparecer ____.",
+      "text": "¿Qué haría desaparecer un mago en un cumpleaños para dejar a todos boquiabiertos?",
       "type": "question"
     },
     {
@@ -72,7 +72,7 @@
         "base",
         "regalos"
       ],
-      "text": "Nadie se esperaba que el regalo del amigo invisible fuera ____.",
+      "text": "¿Qué regalo de amigo invisible nadie se esperaba en la cena familiar?",
       "type": "question"
     },
     {
@@ -147,7 +147,7 @@
         "base",
         "poderes"
       ],
-      "text": "El nuevo superhéroe de barrio se llama ____.",
+      "text": "¿Cómo se llamaría el nuevo superhéroe de tu barrio?",
       "type": "question"
     },
     {
@@ -162,7 +162,7 @@
         "base",
         "moda"
       ],
-      "text": "La próxima moda de verano la impone ____.",
+      "text": "¿Qué impondría la próxima moda de verano en tu barrio?",
       "type": "question"
     },
     {
@@ -177,7 +177,7 @@
         "base",
         "mascotas"
       ],
-      "text": "Si los perros pudieran hablar, lo primero que pedirían sería ____.",
+      "text": "Si los perros pudieran hablar, ¿qué pedirían primero?",
       "type": "question"
     },
     {
@@ -192,7 +192,7 @@
         "base",
         "familia"
       ],
-      "text": "El secreto mejor guardado de la abuela es ____.",
+      "text": "¿Cuál sería el secreto mejor guardado de la abuela?",
       "type": "question"
     },
     {
@@ -207,7 +207,7 @@
         "base",
         "barrio"
       ],
-      "text": "Lo primero que visitaría un alienígena en tu barrio es ____.",
+      "text": "¿Qué sería lo primero que visitaría un alienígena en tu barrio?",
       "type": "question"
     },
     {
@@ -1513,7 +1513,7 @@
     {
       "id": "fq-cards-6",
       "type": "question",
-      "text": "El alcalde ha prohibido ____ en todo el municipio.",
+      "text": "¿Qué prohibiría el alcalde en todo el municipio para mantener la paz?",
       "modes": [
         "familiar"
       ],
@@ -1527,7 +1527,7 @@
     {
       "id": "fq-cards-7",
       "type": "question",
-      "text": "En la feria este año hay ____.",
+      "text": "¿Qué atracción sorpresa tendría la feria de este año?",
       "modes": [
         "familiar"
       ],
@@ -1541,7 +1541,7 @@
     {
       "id": "fq-cards-8",
       "type": "question",
-      "text": "El pueblo lleva todo el fin de semana hablando de ____.",
+      "text": "¿De qué lleva todo el fin de semana hablando el pueblo?",
       "modes": [
         "familiar"
       ],
@@ -1583,7 +1583,7 @@
     {
       "id": "fq-hyb-6",
       "type": "question",
-      "text": "El nuevo sabor de helado sabe a ____.",
+      "text": "¿A qué sabría el nuevo sabor de helado más raro del verano?",
       "modes": [
         "familiar"
       ],
@@ -1597,7 +1597,7 @@
     {
       "id": "fq-hyb-7",
       "type": "question",
-      "text": "El grupo de la familia se llama ____.",
+      "text": "¿Cómo se llamaría el grupo de WhatsApp de la familia?",
       "modes": [
         "familiar"
       ],
@@ -1611,7 +1611,7 @@
     {
       "id": "fq-hyb-8",
       "type": "question",
-      "text": "En el museo han expuesto ____ como arte moderno.",
+      "text": "¿Qué han expuesto en el museo como si fuera arte moderno?",
       "modes": [
         "familiar"
       ],
@@ -1625,7 +1625,7 @@
     {
       "id": "fq-cards-9",
       "type": "question",
-      "text": "El secreto del éxito de la verbena fue ____.",
+      "text": "¿Cuál fue el secreto del éxito de la verbena del pueblo?",
       "modes": [
         "familiar"
       ],

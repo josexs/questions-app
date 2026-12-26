@@ -329,7 +329,7 @@ test('PATCH propuesta: compatibilidad en ítem legacy v1 (solo text/category)', 
     title: 'legacy',
     items: [
       {
-        kind: 'question', text: 'Pregunta legacy ____ ?', responseFormat: 'cards', category: 'general',
+        kind: 'question', text: '¿Qué pasó en la reunión?', responseFormat: 'cards', category: 'general',
         combos: [1,2,3,4,5].map((i) => ({ answerText: `Resp ${i}`, rendered: `Pregunta legacy Resp ${i}?`, note: '' })),
         note: '',
       },
@@ -341,10 +341,10 @@ test('PATCH propuesta: compatibilidad en ítem legacy v1 (solo text/category)', 
   const before = await getProposal(app, proposalId);
   const item = before.items[0];
 
-  const res = await app.inject({ method: 'PATCH', url: `/admin/proposals/items/${item.id}`, headers: H, payload: { text: 'Pregunta legacy editada ____ ?', category: 'editada' } });
+  const res = await app.inject({ method: 'PATCH', url: `/admin/proposals/items/${item.id}`, headers: H, payload: { text: '¿Qué pasó en la reunión editada?', category: 'editada' } });
   assert.equal(res.statusCode, 200);
   const body = (res.json() as any).item;
-  assert.equal(body.text, 'Pregunta legacy editada ____ ?');
+  assert.equal(body.text, '¿Qué pasó en la reunión editada?');
   assert.equal(body.category, 'editada');
   assert.equal(body.answers_json, null);
 });
