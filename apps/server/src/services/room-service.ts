@@ -240,6 +240,10 @@ export class RoomService {
       const deadline = new Date(Date.now() + this.reconnectGraceMs).toISOString();
       await this.store.updateSession(auth.session._id, { expiresAt: deadline });
       await this.touchRoom(auth.room._id, ts);
+      // Migrar anfitrión al desconectar (no esperar al vencimiento de gracia):
+      // mantiene la partida operable y permite revancha. Si vuelve, recupera
+      // identidad/puntos pero no el rol (no se roba).
+      await this.transferHostIfNeeded(auth.room._id, auth.player._id, ts);
       return { roomCode: code, room: await this.getRoomStateByCode(code), playerId: auth.player._id };
     });
   }

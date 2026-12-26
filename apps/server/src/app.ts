@@ -9,6 +9,7 @@ import { MongoGameStore, MongoStudioStore, MongoRatingsStore } from './db/store.
 import { MongoMetricsSettingsStore } from './db/metrics-settings-store.js';
 import { AdminAuthStore } from './db/admin-store.js';
 import { healthRoutes } from './routes/health.js';
+import { roomPreviewRoutes } from './routes/room-preview.js';
 import { adminRoutes } from './routes/admin.js';
 import { adminAuthRoutes } from './routes/admin-auth.js';
 import { adminUsersRoutes } from './routes/admin-users.js';
@@ -138,6 +139,7 @@ export async function buildApp(config: ServerConfig) {
     allowNoOrigin: config.allowNoOrigin,
   }));
   await app.register(healthRoutes(mongo, config.appVersion));
+  await app.register(roomPreviewRoutes(gameStore));
 
   // Content Studio: biblioteca editorial + propuestas.
   // Sin file-seed en producción: MongoDB es la única fuente editorial.
