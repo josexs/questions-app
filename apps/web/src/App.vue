@@ -219,6 +219,8 @@ const ratingScope = ref<string | null>(null);
 const freeText = ref('');
 const showAnswerForm = ref(false);
 const joinAdultAccepted = ref(false);
+const joinFromInvite = ref(false);
+const inviteRoomMode = ref<'familiar' | 'adult' | 'chaos' | null>(null);
 const createAdultConfirmed = ref(false);
 const createMode = ref<'familiar' | 'adult' | 'chaos'>('familiar');
 const deckInfo = ref<Array<{ mode: string; questions: number; answers: number }>>([]);
@@ -533,9 +535,24 @@ function flashJoinNotice(msg: string) {
 // invitado solo tenga que escribir su alias y unirse. Nunca hay auto-join
 // (el alias es obligatorio). Se aplica al arrancar y si el hash cambia con
 // la app ya abierta.
+async function fetchInviteRoomMode(code: string): Promise<void> {
+  inviteRoomMode.value = null;
+  try {
+    const res = await fetch(`${appConfig.apiUrl}/rooms/${encodeURIComponent(code)}/preview`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const body = await res.json() as { mode?: string };
+    if (body.mode === 'familiar' || body.mode === 'adult' || body.mode === 'chaos') inviteRoomMode.value = body.mode;
+  } catch {
+    // Sin preview: el servidor sigue siendo la barrera real.
+  }
+}
+
 function applyInviteCode(code: string | null): boolean {
   if (!code) return false;
   form.code = code;
+  joinFromInvite.value = true;
+  inviteRoomMode.value = null;
+  void fetchInviteRoomMode(code);
   if (window.location.hash !== '#/') window.location.hash = '#/';
   flashNotice(`Código ${code} detectado. Escribe tu alias y únete a la partida.`);
   return true;
@@ -1696,7 +1713,7 @@ function resetRatingFeedback(questionCardId: string | null) {
                 <input type="checkbox" v-model="joinAdultAccepted" />
                 <span>Acepto el aviso de contenido +18 (solo necesario en salas Adulto).</span>
               </label>
-              <button class="cta ghost full-mobile" :disabled="loading || !form.code.trim() || !form.alias.trim()" @click="joinRoom()">Unirse a la partida</button>
+              <button class="cta ghost full-mobile" :disabled="loading || !form.code.trim() || !form.alias.trim() || ((inviteRoomMode === 'adult' || (joinFromInvite && inviteRoomMode === null)) && !joinAdultAccepted)" @click="joinRoom()">Unirse a la partida</button>
             </div>
           </div>
         </div>
