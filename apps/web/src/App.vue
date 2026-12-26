@@ -1713,7 +1713,7 @@ function resetRatingFeedback(questionCardId: string | null) {
                 <input type="checkbox" v-model="joinAdultAccepted" />
                 <span>Acepto el aviso de contenido +18 (solo necesario en salas Adulto).</span>
               </label>
-              <button class="cta ghost full-mobile" :disabled="loading || !form.code.trim() || !form.alias.trim() || (inviteRoomMode === 'adult' && !joinAdultAccepted)" @click="joinRoom()">Unirse a la partida</button>
+              <button class="cta ghost full-mobile" :disabled="loading || !form.code.trim() || !form.alias.trim() || (joinFromInvite && inviteRoomMode !== 'familiar' && inviteRoomMode !== 'chaos' && !joinAdultAccepted)" @click="joinRoom()">Unirse a la partida</button>
             </div>
           </div>
         </div>
