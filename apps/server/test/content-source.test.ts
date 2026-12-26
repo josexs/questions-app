@@ -175,19 +175,27 @@ test('crear borrador y archivarlo conserva historial; importar propuesta queda e
   }
 });
 
-test('vista previa de combinaciones: renderiza con respuestas publicadas reales', async () => {
+test('vista previa de combinaciones: renderiza con respuestas de la unidad', async () => {
   const ctx = await setup();
   try {
-    await ctx.studioStore.insertCard(cardDoc({ _id: 'q-prev', text: '¿Qué llegó a la fiesta?', responseFormat: 'cards' }));
-    for (const [id, text] of [['a-1', 'un payaso triste'], ['a-2', 'mi ex'], ['a-3', 'el fontanero']] as const) {
-      await ctx.studioStore.insertCard(cardDoc({ _id: id, kind: 'answer', text, responseFormat: null }));
-    }
-    const prev = await ctx.studio.previewCombos('q-prev', 2);
+    const { card } = await ctx.studio.createCard({
+      kind: 'question', mode: 'familiar', responseFormat: 'cards',
+      text: '¿Qué llegó a la fiesta?', category: 'test',
+      allowFreeText: false,
+      answers: [
+        { text: 'Un payaso triste.' },
+        { text: 'Mi ex con una tarta.' },
+        { text: 'El fontanero sin avisar.' },
+        { text: 'Una cabra con corbata.' },
+        { text: 'Un tupper de croquetas.' },
+      ],
+    });
+    const prev = await ctx.studio.previewCombos(card.id, 2);
     assert.equal(prev.combos.length, 2);
     assert.ok(prev.combos.every((c) => c.rendered.includes(c.answerText) && !c.rendered.includes('____')));
-    const fr = await ctx.studioStore.insertCard(cardDoc({ _id: 'q-free', text: 'Texto libre temporal', responseFormat: 'free_text' })).then(() => ctx.studio.previewCombos('q-free', 5));
-    assert.equal(fr.combos.length, 3);
-    await assert.rejects(() => ctx.studio.previewCombos('a-1', 5), /Solo las preguntas/);
+    const { card: free } = await ctx.studio.createCard({ kind: 'question', mode: 'familiar', responseFormat: 'free_text', text: '¿Qué pasó después?', category: 'test' });
+    const fr = await ctx.studio.previewCombos(free.id, 5);
+    assert.equal(fr.combos.length, 0);
     await assert.rejects(() => ctx.studio.previewCombos('no-existe', 5), /no encontrada|NOT_FOUND|encontrada/i);
   } finally {
     await cleanup(ctx);
