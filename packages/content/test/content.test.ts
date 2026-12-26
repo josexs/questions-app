@@ -145,14 +145,11 @@ test('chaos base pack special cards use allowlisted effects', async () => {
   }
 });
 
-test('cards and hybrid questions define exactly one blank with consistent markers', async () => {
+test('no question contains fill-in-the-blank markers (____ / __)', async () => {
   for (const rel of ['../packs/base-familiar.json', '../packs/base-adult.json', '../packs/base-chaos.json']) {
     const pack = parseContentPack(await loadJson(rel));
     for (const q of getPackQuestions(pack)) {
-      if (q.responseFormat === 'free_text') continue;
-      const blanks = q.text.split('____').length - 1;
-      assert.equal(blanks, 1, `${pack.id}/${q.id} must define exactly one ____ blank`);
-      assert.ok(!q.text.replaceAll('____', '').includes('___'), `${pack.id}/${q.id} must use ____ consistently`);
+      assert.equal(/_{2,}/.test(q.text), false, `${pack.id}/${q.id} must not contain blank marker: ${q.text}`);
     }
   }
 });
@@ -194,6 +191,15 @@ test('no exact duplicate card texts across packs', async () => {
       const key = `${c.type}:${norm(c.text)}`;
       assert.ok(!seen.has(key), `duplicate text in ${rel} (${c.id}), already in ${seen.get(key)}: ${c.text.slice(0, 60)}`);
       seen.set(key, `${rel}#${c.id}`);
+    }
+  }
+});
+
+test('dev/sample packs also have no blank markers', async () => {
+  for (const rel of ['../packs/dev/dev-fixture-familiar.json', '../packs/dev/dev-fixture-adult.json', '../packs/dev/dev-fixture-chaos.json', '../packs/dev/sample-familiar.json']) {
+    const pack = parseContentPack(await loadJson(rel));
+    for (const q of getPackQuestions(pack)) {
+      assert.equal(/_{2,}/.test(q.text), false, `${pack.id}/${q.id} must not contain blank marker: ${q.text}`);
     }
   }
 });

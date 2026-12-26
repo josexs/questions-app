@@ -139,15 +139,11 @@ export function validateStudioCard(
     } else if (input.text.length < QUESTION_MIN_LEN) {
       issues.push({ path: 'text', message: `La pregunta debe tener al menos ${QUESTION_MIN_LEN} caracteres.` });
     } else {
-      const blanks = countBlanks(input.text);
-      if (input.responseFormat === 'free_text') {
-        if (blanks !== 0) {
-          issues.push({ path: 'text', message: 'Las preguntas free_text no llevan marcador ____.' });
-        }
-      } else if (blanks !== 1) {
+      // Modelo actual: preguntas completas, sin huecos para rellenar.
+      if (/_{2,}/.test(input.text)) {
         issues.push({
           path: 'text',
-          message: `Las preguntas ${input.responseFormat} deben contener exactamente un ${BLANK} (tienen ${blanks}).`,
+          message: 'La pregunta debe ser completa y no llevar huecos (____). Escribe la pregunta entera; las respuestas se eligen como tarjetas.',
         });
       }
     }
@@ -332,9 +328,8 @@ export function validateProposalImport(input: unknown): { ok: true; data: Propos
       if (!item.responseFormat) {
         issues.push({ path: `items.${i}.responseFormat`, message: 'La pregunta propuesta necesita responseFormat.' });
       } else {
-        const blanks = countBlanks(item.text);
-        if (item.responseFormat === 'free_text' ? blanks !== 0 : blanks !== 1) {
-          issues.push({ path: `items.${i}.text`, message: 'Marcador ____ inválido para el tipo indicado.' });
+        if (/_{2,}/.test(item.text)) {
+          issues.push({ path: `items.${i}.text`, message: 'La pregunta debe ser completa y no llevar huecos (____). Escribe la pregunta entera; las respuestas se eligen como tarjetas.' });
         }
       }
       if (item.responseFormat !== 'free_text' && item.combos.length < 5) {
@@ -428,19 +423,19 @@ const MODE_BRIEF: Record<string, string> = {
 const KNOWN_PITFALLS = `Problemas reales detectados en auditorías (no repetir):
 - Preguntas que exigen una clase semántica que el mazo casi no contiene (ej. fenómenos meteorológicos cuando solo hay ~2 respuestas compatibles) => manos muertas.
 - Marcos gramaticales que un sintagma nominal no puede llenar ("decía: ____", "haría es ____", "con una sola palabra: ____" con respuestas de varias palabras) => frases rotas.
-- Preguntas free_text con marcador, o cards/hybrid sin exactamente un ____.
+- Preguntas con huecos ____ o texto de rellenar (el juego ya no usa completar la frase).
 - Respuestas que necesitan un contexto que la pregunta no proporciona.
 - No confundir absurdo divertido con incoherencia: lo absurdo funciona si la frase es gramatical y la imagen es graciosa.`;
 
-const GOOD_EXAMPLES = `Ejemplos que funcionan (marco abierto, cualquier respuesta cotidiana encaja):
-- "En la feria este año hay ____." + "Un tupper misterioso del fondo de la nevera." => imagen inmediata y votable.
-- "El pueblo lleva todo el fin de semana hablando de ____." + "La boda de tu ex." => chisme creíble.
-- "Tu ex te bloqueó después de ____." + "Una promesa hecha en Nochevieja." => historia en una frase.`;
+const GOOD_EXAMPLES = `Ejemplos que funcionan (pregunta completa, cualquier respuesta cotidiana encaja):
+- "¿Qué atracción sorpresa tendría la feria de este año?" + "Un tupper misterioso del fondo de la nevera." => imagen inmediata y votable.
+- "¿De qué lleva todo el fin de semana hablando el pueblo?" + "La boda de tu ex." => chisme creíble.
+- "¿Qué hiciste para que tu ex te bloqueara?" + "Una promesa hecha en Nochevieja." => historia en una frase.`;
 
 const BAD_EXAMPLES = `Ejemplos que NO funcionan (no imitar):
-- "El parte meteorológico anuncia ____ para todo el fin de semana." + "Un wasap de 'tenemos que hablar'." => incoherente, sin gracia.
-- "Si los perros pudieran hablar, lo primero que dirían es ____." + "Un saxofón en un funeral." => "dirían es + sintagma" siempre roto.
-- "La resaca de ayer se explica con una sola palabra: ____." + "Una cita a ciegas con final inesperado." => viola su propia restricción.`;
+- "El parte meteorológico anuncia ____ para todo el fin de semana." => usa hueco/rellenar frase (prohibido).
+- "Si los perros pudieran hablar, lo primero que dirían es ____." => completa la frase con hueco (prohibido).
+- "La resaca de ayer se explica con una sola palabra: ____." => hueco + restricción artificial (prohibido).`;
 
 export function buildStudioPrompt(
   opts: PromptBuildOptions,
@@ -465,7 +460,7 @@ export function buildStudioPrompt(
   lines.push('- Prohibido "decía:/dice/haría es/dirían es/una sola palabra" + sintagma nominal.');
   lines.push('');
   lines.push('## Formato obligatorio');
-  lines.push('- Preguntas cards/hybrid: exactamente un ____. free_text: sin marcador.');
+  lines.push('- Preguntas: completas y sin huecos ____. Nunca uses completar la frase.');
   lines.push('- Longitud: preguntas 8-280 caracteres; respuestas 2-140, sin ____.');
   lines.push('- Cada pregunta cards/hybrid DEBE incluir al menos 5 combinaciones de ejemplo usando respuestas REALES de la lista de abajo, con el texto ya renderizado, más una frase explicando por qué funciona cada una, y una línea de "riesgos" (qué respuestas NO le pegarían).');
   lines.push('');
@@ -516,7 +511,7 @@ export interface OpenCodeAssistOptions {
 
 const ASSIST_RULES = `Reglas editoriales (docs/EDITORIAL_GUIDELINES.md, resumen obligatorio):
 - Se evalúa la frase completa pregunta + respuesta, nunca las tarjetas por separado.
-- Preguntas cards/hybrid: exactamente un ____ que acepte un sintagma nominal cotidiano de 2-6 palabras. free_text: sin marcador.
+- Preguntas: completas, autónomas y sin huecos ____. Nunca uses completar la frase; el jugador elige una tarjeta de respuesta.
 - Preguntas: 8-280 caracteres; respuestas: sintagma nominal, 2-140, sin ____.
 - Prohibido exigir clases semánticas raras (fenómenos, citas, "una sola palabra") y estructuras "decía/dice/haría es/dirían es".
 - Cada respuesta debe encajar en LA MAYORÍA de las preguntas del modo, no en una sola.
@@ -552,10 +547,10 @@ export function buildOpenCodeAssistPrompt(
   lines.push('## Contrato de salida (obligatorio)');
   lines.push('Devuelve UN SOLO bloque JSON, sin comentarios ni markdown alrededor, válido contra este esquema:');
   lines.push('```json');
-  lines.push(`{"version":"studio-proposals/1","mode":"${opts.mode}","title":"...","items":[{"kind":"question","text":"... ____ ...","responseFormat":"cards","category":"...","combos":[{"answerText":"...","rendered":"<pregunta ya renderizada>","note":"por qué funciona"}],"note":"justificación breve + riesgos"},{"kind":"answer","text":"...","category":"...","note":"con qué preguntas funciona"}]}`);
+  lines.push(`{"version":"studio-proposals/1","mode":"${opts.mode}","title":"...","items":[{"kind":"question","text":"¿Pregunta completa sin huecos?","responseFormat":"cards","category":"...","combos":[{"answerText":"...","rendered":"<respuesta ya renderizada>","note":"por qué funciona"}],"note":"justificación breve + riesgos"},{"kind":"answer","text":"...","category":"...","note":"con qué preguntas funciona"}]}`);
   lines.push('```');
   lines.push(`- 1 pregunta como punto de partida (usa el borrador si te lo dieron) + ${count} respuestas compatibles.`);
-  lines.push('- Pregunta cards/hybrid: responseFormat + al menos 5 combos con respuestas REALES de tu propuesta, cada uno con rendered y note; note con justificación y riesgos.');
+  lines.push('- Pregunta: texto completo (sin ____), responseFormat + al menos 5 combos con respuestas REALES de tu propuesta, cada uno con rendered y note; note con justificación y riesgos.');
   lines.push('- Pregunta free_text: sin marcador y sin combos obligatorios.');
   lines.push('- Sin IDs: los genera el sistema. Sin relleno: si no llegas a contenido bueno, entrega menos ítems y explica por qué en el title.');
   lines.push('- Pega el JSON en Content Studio > Propuestas > Importar y revisar. Lo que falle la validación se rechaza; nada se aprueba ni publica solo.');
@@ -604,7 +599,7 @@ export function buildOpenCodeUnitPrompt(opts: OpenCodeUnitAssistOptions): string
   lines.push(`Respuesta libre: ${opts.allowFreeText === false ? 'NO admitida (solo elegir entre las respuestas).' : 'admitida (además de elegir, se puede escribir texto libre).'}`);
   lines.push('');
   lines.push('## Reglas de la unidad (docs/EDITORIAL_GUIDELINES.md, resumen obligatorio)');
-  lines.push('- La pregunta es independiente y NO lleva marcador ____: durante la ronda se muestran todas sus respuestas tal cual.');
+  lines.push('- La pregunta es completa y NO lleva marcador ____: el jugador responde eligiendo una tarjeta.');
   lines.push('- Pregunta: 8-280 caracteres, natural, comprensible y con contexto suficiente.');
   lines.push(`- Entre ${5} y 10 respuestas asociadas (te pido ${count}): sintagmas nominales cotidianos de 2-140 caracteres, sin ____, variados y compatibles con LA pregunta.`);
   lines.push('- Cada respuesta debe funcionar con esta pregunta; no se reutilizan entre preguntas.');

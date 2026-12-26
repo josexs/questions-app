@@ -12,7 +12,7 @@
         "base",
         "citas"
       ],
-      "text": "Su perfil de citas dice que le encanta ____.",
+      "text": "¿Qué pone en su perfil de citas que ya te hace sospechar?",
       "type": "question"
     },
     {
@@ -27,7 +27,7 @@
         "base",
         "resaca"
       ],
-      "text": "La resaca de ayer se resume en: ____.",
+      "text": "¿Cómo resumirías la resaca de ayer en una frase?",
       "type": "question"
     },
     {
@@ -42,7 +42,7 @@
         "base",
         "ex"
       ],
-      "text": "Tu ex te bloqueó después de ____.",
+      "text": "¿Qué hiciste para que tu ex te bloqueara?",
       "type": "question"
     },
     {
@@ -57,7 +57,7 @@
         "base",
         "fiesta"
       ],
-      "text": "Lo último que recuerdas de la despedida de soltero es ____.",
+      "text": "¿Qué es lo último que recuerdas de la despedida de soltero?",
       "type": "question"
     },
     {
@@ -117,7 +117,7 @@
         "base",
         "cena"
       ],
-      "text": "En la cena de empresa, el jefe brindó por ____.",
+      "text": "¿Por qué brindó el jefe en la cena de empresa para empeorarlo todo?",
       "type": "question"
     },
     {
@@ -132,7 +132,7 @@
         "base",
         "hotel"
       ],
-      "text": "La reseña del hotel decía 'habitación con vistas a ____'.",
+      "text": "¿Qué vistas prometía realmente la reseña del hotel?",
       "type": "question"
     },
     {
@@ -147,7 +147,7 @@
         "base",
         "boda"
       ],
-      "text": "El discurso del padrino se torció cuando mencionó ____.",
+      "text": "¿Qué mencionó el padrino en el discurso para torcer la boda?",
       "type": "question"
     },
     {
@@ -1128,7 +1128,7 @@
     {
       "id": "aq-cards-5",
       "type": "question",
-      "text": "El grupo se quedó en silencio cuando alguien sacó ____.",
+      "text": "¿Qué sacó alguien en mitad de la fiesta para dejar al grupo en silencio?",
       "modes": [
         "adult"
       ],
@@ -1142,7 +1142,7 @@
     {
       "id": "aq-cards-6",
       "type": "question",
-      "text": "La cámara de seguridad del hotel grabó ____.",
+      "text": "¿Qué grabó la cámara de seguridad del hotel a las 4 de la mañana?",
       "modes": [
         "adult"
       ],
@@ -1184,7 +1184,7 @@
     {
       "id": "aq-hyb-4",
       "type": "question",
-      "text": "El tatuaje que te hiciste de fiesta representa ____.",
+      "text": "¿Qué representa realmente el tatuaje que te hiciste de fiesta?",
       "modes": [
         "adult"
       ],
@@ -1198,7 +1198,7 @@
     {
       "id": "aq-hyb-5",
       "type": "question",
-      "text": "La excusa para llegar tarde al trabajo fue ____.",
+      "text": "¿Qué excusa diste para llegar tarde al trabajo y coló sorprendentemente?",
       "modes": [
         "adult"
       ],
@@ -1212,7 +1212,7 @@
     {
       "id": "aq-cards-7",
       "type": "question",
-      "text": "La lista de bloqueados creció por culpa de ____.",
+      "text": "¿Qué hizo que la lista de bloqueados creciera esa noche?",
       "modes": [
         "adult"
       ],

@@ -12,7 +12,7 @@
         "base",
         "apocalipsis"
       ],
-      "text": "El apocalipsis ha empezado y solo puedes llevarte ____.",
+      "text": "¿Qué te llevarías al apocalipsis para sobrevivir con estilo?",
       "type": "question"
     },
     {
@@ -27,7 +27,7 @@
         "base",
         "leyes"
       ],
-      "text": "La nueva ley obliga a todos los ciudadanos a adorar ____.",
+      "text": "¿Qué obliga a adorar la nueva ley absurda del país?",
       "type": "question"
     },
     {
@@ -42,7 +42,7 @@
         "base",
         "inventos"
       ],
-      "text": "El invento que cambiará el mundo es ____.",
+      "text": "¿Qué invento cambiaría el mundo para peor o para mejor?",
       "type": "question"
     },
     {
@@ -57,7 +57,7 @@
         "base",
         "mascotas"
       ],
-      "text": "Mi mascota secreta es ____. No se lo digas a nadie.",
+      "text": "¿Qué mascota secreta escondes en casa sin que nadie lo sepa?",
       "type": "question"
     },
     {
@@ -117,7 +117,7 @@
         "base",
         "reality"
       ],
-      "text": "El próximo reality de la tele será '____'.",
+      "text": "¿Cómo se llamaría el próximo reality de la tele más caótico?",
       "type": "question"
     },
     {
@@ -132,7 +132,7 @@
         "base",
         "arma"
       ],
-      "text": "Mi arma en una pelea de almohadas sería ____.",
+      "text": "¿Qué usarías como arma en una pelea de almohadas?",
       "type": "question"
     },
     {
@@ -147,7 +147,7 @@
         "base",
         "maldicion"
       ],
-      "text": "La maldición de esta casa es ____.",
+      "text": "¿Cuál es la maldición de esta casa?",
       "type": "question"
     },
     {
@@ -1165,7 +1165,7 @@
     {
       "id": "cq-cards-5",
       "type": "question",
-      "text": "El reino ha caído por culpa de ____.",
+      "text": "¿Qué provocó la caída del reino en tiempo récord?",
       "modes": [
         "chaos"
       ],
@@ -1179,7 +1179,7 @@
     {
       "id": "cq-cards-6",
       "type": "question",
-      "text": "El nuevo deporte olímpico consiste en ____.",
+      "text": "¿En qué consiste el nuevo deporte olímpico más absurdo?",
       "modes": [
         "chaos"
       ],
@@ -1221,7 +1221,7 @@
     {
       "id": "cq-hyb-4",
       "type": "question",
-      "text": "El menú del restaurante del fin del mundo: ____.",
+      "text": "¿Qué serviría el restaurante del fin del mundo en su menú?",
       "modes": [
         "chaos"
       ],
@@ -1235,7 +1235,7 @@
     {
       "id": "cq-hyb-5",
       "type": "question",
-      "text": "Tu grito de guerra definitivo invoca a ____.",
+      "text": "¿Qué invocas con tu grito de guerra definitivo?",
       "modes": [
         "chaos"
       ],
@@ -1249,7 +1249,7 @@
     {
       "id": "cq-cards-7",
       "type": "question",
-      "text": "Los alienígenas piden a cambio ____.",
+      "text": "¿Qué piden los alienígenas a cambio de no invadirnos?",
       "modes": [
         "chaos"
       ],

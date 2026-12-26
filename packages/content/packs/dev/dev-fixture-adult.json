@@ -5,9 +5,9 @@
   "language": "es",
   "version": "1.0.0",
   "cards": [
-    { "id": "aq1", "type": "question", "text": "Lo peor para ligar en una boda es ___.", "modes": ["adult"], "contentRating": "adult", "responseFormat": "cards", "tags": ["dev"], "active": true },
+    { "id": "aq1", "type": "question", "text": "¿Qué es lo peor que puedes hacer para ligar en una boda?", "modes": ["adult"], "contentRating": "adult", "responseFormat": "cards", "tags": ["dev"], "active": true },
     { "id": "aq2", "type": "question", "text": "Confiesa un pensamiento de adulto irresponsable.", "modes": ["adult"], "contentRating": "adult", "responseFormat": "free_text", "tags": ["dev"], "active": true },
-    { "id": "aq3", "type": "question", "text": "La cita mejoró cuando apareció ___.", "modes": ["adult"], "contentRating": "adult", "responseFormat": "hybrid", "tags": ["dev"], "active": true },
+    { "id": "aq3", "type": "question", "text": "¿Qué hizo que la cita mejorara de golpe?", "modes": ["adult"], "contentRating": "adult", "responseFormat": "hybrid", "tags": ["dev"], "active": true },
     { "id": "aa1", "type": "answer", "text": "Un ex con micrófono.", "modes": ["adult"], "contentRating": "adult", "tags": ["dev"], "active": true },
     { "id": "aa2", "type": "answer", "text": "Resaca y decisiones cuestionables.", "modes": ["adult"], "contentRating": "adult", "tags": ["dev"], "active": true },
     { "id": "aa3", "type": "answer", "text": "Un mensaje que no debió enviarse.", "modes": ["adult"], "contentRating": "adult", "tags": ["dev"], "active": true },

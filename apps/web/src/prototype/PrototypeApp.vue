@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import BrandLogo from '../components/BrandLogo.vue';
-import { HAND, MODE_INFO, PLAYERS, QUESTIONS, ROUND_RESULT, VOTING_ANSWERS, type GameMode, type Screen } from './mock';
+import { DEMO_ROUNDS, MODE_INFO, PLAYERS, pickDemoRound, type DemoRound, type GameMode, type Screen } from './mock';
 
 const props = defineProps<{ demo?: boolean }>();
 
@@ -27,11 +27,12 @@ const adultConfirmed = ref(false);
 const adultJoinAccepted = ref(false);
 const showAdultGate = ref(false);
 const pendingAction = ref<null | 'create' | 'join'>(null);
+const demoRound = ref<DemoRound>(pickDemoRound());
 
-const activeQuestion = computed(() => {
-  if (mode.value === 'chaos') return QUESTIONS[2]!;
-  return QUESTIONS[0]!;
-});
+const activeQuestion = computed(() => demoRound.value.question);
+const activeHand = computed(() => demoRound.value.hand);
+const activeVotingAnswers = computed(() => demoRound.value.votingAnswers);
+const activeResult = computed(() => demoRound.value.result);
 const canStart = computed(() => PLAYERS.filter(p => p.connected).length >= 3);
 const connectedCount = computed(() => PLAYERS.filter(p => p.connected).length);
 const submittedCount = computed(() => PLAYERS.filter(p => p.connected && (p.submitted || (p.id === 'p1' && submitted.value))).length);
@@ -41,10 +42,10 @@ const votedCount = computed(() => {
   return others + (votedId.value ? 1 : 0);
 });
 const demoResult = computed(() => {
-  const picked = VOTING_ANSWERS.find((a) => a.id === votedId.value);
+  const picked = activeVotingAnswers.value.find((a) => a.id === votedId.value);
   if (picked?.isMine) {
     return {
-      ...ROUND_RESULT,
+      ...activeResult.value,
       winningText: picked.text,
       winnerName: 'Tú',
       winnerEmoji: '😎',
@@ -52,10 +53,10 @@ const demoResult = computed(() => {
       winnerIsYou: true,
     };
   }
-  return { ...ROUND_RESULT, winnerIsYou: false };
+  return { ...activeResult.value, winnerIsYou: false };
 });
 const leaderboard = computed(() => {
-  const picked = VOTING_ANSWERS.find((a) => a.id === votedId.value);
+  const picked = activeVotingAnswers.value.find((a) => a.id === votedId.value);
   const winnerIsYou = !!picked?.isMine;
   return [...PLAYERS].map((p) => {
     let bonus = 0;
@@ -66,7 +67,7 @@ const leaderboard = computed(() => {
     return { ...p, score: p.score + bonus };
   }).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
 });
-const selectedCardText = computed(() => HAND.find(c => c.id === selectedCard.value)?.text ?? null);
+const selectedCardText = computed(() => activeHand.value.find(c => c.id === selectedCard.value)?.text ?? null);
 
 function go(s: Screen) { screen.value = s; showAdultGate.value = false; window.scrollTo({top:0, behavior:'smooth'}); }
 function pickMode(m: GameMode) { mode.value = m; if (m !== 'adult') { adultConfirmed.value = false; adultJoinAccepted.value = false; } }
@@ -86,6 +87,7 @@ function createRoom() {
 function doCreate() {
   roomCode.value = ['CAOS','TUPR','RISA','LOCO'][Math.floor(Math.random()*4)] + '-' + String(Math.floor(10 + Math.random()*89));
   submitted.value = false; selectedCard.value = null; votedId.value = null; voteConfirmed.value = false; freeText.value = '';
+  demoRound.value = pickDemoRound(demoRound.value.id);
   go('lobby');
 }
 function joinRoom() {
@@ -102,7 +104,7 @@ function nextRound() { roundNum.value += 1; submitted.value = false; selectedCar
 /** Demo en solitario: salir a la app real (sin sala creada). */
 function exitDemo() { window.location.assign(window.location.pathname); }
 /** Demo en solitario: repetir la misma ronda desde cero. */
-function restartDemo() { roundNum.value = 1; submitted.value = false; selectedCard.value = null; votedId.value = null; voteConfirmed.value = false; freeText.value = ''; showCelebration.value = false; go('round'); }
+function restartDemo() { roundNum.value = 1; submitted.value = false; selectedCard.value = null; votedId.value = null; voteConfirmed.value = false; freeText.value = ''; showCelebration.value = false; demoRound.value = pickDemoRound(demoRound.value.id); go('round'); }
 function copyCode() { navigator.clipboard?.writeText(roomCode.value); copied.value = true; setTimeout(()=> copied.value=false, 1200); }
 function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%60; return `${m}:${String(s).padStart(2,'0')}`; }
 </script>
@@ -160,7 +162,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
           <div class="swatches"><span style="background:#121018"></span><span style="background:#D7FF5F"></span><span style="background:#FF5CA8"></span><span style="background:#7A5CFF"></span><span style="background:#F6F2E8"></span></div>
           <div class="mini-ui">
             <div class="mini-btn">CREAR PARTIDA</div>
-            <div class="mini-q">¿Qué llevó ____ a la cena familiar para arreglarlo todo?</div>
+            <div class="mini-q">¿Qué llevarías a una cena familiar para arreglarlo todo?</div>
             <div class="mini-answer">Un tupper misterioso del fondo de la nevera.</div>
             <div class="mini-player"><span class="dot" style="background:#D7FF5F"></span> Lau <small>9 pts</small></div>
           </div>
@@ -171,7 +173,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
           <div class="swatches"><span style="background:#F4EBDD"></span><span style="background:#1D3C34"></span><span style="background:#E85D4A"></span><span style="background:#F2C14E"></span><span style="background:#1A1A1A"></span></div>
           <div class="mini-ui">
             <div class="mini-btn">Crear partida</div>
-            <div class="mini-q">¿Qué llevó ____ a la cena familiar para arreglarlo todo?</div>
+            <div class="mini-q">¿Qué llevarías a una cena familiar para arreglarlo todo?</div>
             <div class="mini-answer">Un tupper misterioso del fondo de la nevera.</div>
             <div class="mini-player"><span class="dot" style="background:#E85D4A"></span> Lau <small>9 pts</small></div>
           </div>
@@ -222,7 +224,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
         <div class="hero-cards" aria-hidden="true">
           <div class="float-card question-float">
             <span class="card-label">PREGUNTA</span>
-            <p>¿Qué llevó ____ a la cena familiar para arreglarlo todo?</p>
+            <p>¿Qué llevarías a una cena familiar para arreglarlo todo?</p>
             <div class="timer-chip">0:32</div>
           </div>
           <div class="float-card answer-float a1">
@@ -417,7 +419,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
         </div>
 
         <div class="hand" :class="{submitted}">
-          <button v-for="(card, i) in HAND" :key="card.id" class="answer-card"
+          <button v-for="(card, i) in activeHand" :key="card.id" class="answer-card"
             :class="{selected: selectedCard===card.id, dimmed: submitted && selectedCard!==card.id}"
             :disabled="submitted"
             @click="selectedCard = card.id">
@@ -470,7 +472,7 @@ function formatTime(sec: number) { const m = Math.floor(sec/60); const s = sec%6
       </div>
 
       <div class="vote-grid">
-        <button v-for="(ans, i) in VOTING_ANSWERS" :key="ans.id" class="vote-card"
+        <button v-for="(ans, i) in activeVotingAnswers" :key="ans.id" class="vote-card"
           :class="{selected: votedId===ans.id, mine: ans.isMine, confirmed: voteConfirmed && votedId===ans.id}"
           @click="!voteConfirmed && (votedId = ans.id)">
           <div class="vote-card-top">

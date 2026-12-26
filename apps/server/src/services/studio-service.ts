@@ -717,12 +717,8 @@ export class StudioService {
     } else {
       // Ítems v1 (legado): mantener validación previa solo para texto/categoría.
       if (text.length < 2 || text.length > 280) throw new StudioServiceError('INVALID_CARD', 'Texto fuera de rango 2-280.');
-      if (item.kind === 'question') {
-        const blanks = (text.match(/____/g) ?? []).length;
-        const fmt = item.responseFormat;
-        if (fmt === 'free_text' ? blanks !== 0 : blanks !== 1) {
-          throw new StudioServiceError('INVALID_CARD', 'Marcador ____ inválido para el tipo indicado.');
-        }
+      if (item.kind === 'question' && /_{2,}/.test(text)) {
+        throw new StudioServiceError('INVALID_CARD', 'La pregunta debe ser completa y no llevar huecos (____). Escribe la pregunta entera; las respuestas se eligen como tarjetas.');
       }
     }
 

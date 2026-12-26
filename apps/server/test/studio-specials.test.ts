@@ -92,7 +92,7 @@ test('aprobar expone avisos de duplicado sin sobrescribir nada', async () => {
       version: 'studio-proposals/1',
       mode: 'familiar',
       title: 'dup',
-      items: [{ kind: 'question', text: 'En la feria este año hay ____.', responseFormat: 'cards', category: 't', combos, note: '' }],
+      items: [{ kind: 'question', text: '¿Qué atracción sorpresa tendría la feria de este año?', responseFormat: 'cards', category: 't', combos, note: '' }],
     });
     const itemId = (await studio.getProposal(imp.proposalId)).items[0]!.id as string;
     const { card, warnings } = await studio.approveProposalItem(itemId);
@@ -100,7 +100,7 @@ test('aprobar expone avisos de duplicado sin sobrescribir nada', async () => {
     assert.notEqual(card.id, 'fq-cards-7');
     // La original sigue publicada e intacta.
     assert.equal((await studio.getCard('fq-cards-7')).status, 'published');
-    assert.equal((await studio.getCard('fq-cards-7')).text, 'En la feria este año hay ____.');
+    assert.equal((await studio.getCard('fq-cards-7')).text, '¿Qué atracción sorpresa tendría la feria de este año?');
   } finally {
     await teardown(ctx);
   }
