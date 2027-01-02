@@ -34,7 +34,7 @@ import { authenticateSession } from './session-auth.js';
 import type { RoomDiagnostics } from './room-diagnostics.js';
 import { safeRecordAnalyticsEvent, type AnalyticsService } from './analytics-service.js';
 
-import { renderPlayerNameTemplate } from './player-name-template.js';
+import { renderPlayerNameTemplate, PLAYER_NAME_TOKEN } from './player-name-template.js';
 
 export class MatchServiceError extends Error {
   code: ProtocolErrorCode;
@@ -348,14 +348,33 @@ export class MatchService {
     });
     // Sin reparto de manos (Fase G): cada ronda ofrece las respuestas
     // propias de su unidad y los envíos las referencian sin consumirlas.
-    const pickedQuestion = await this.pickQuestion(decks, [], config.mode, room._id);
+    // CAOS-17: si existe alguna pregunta con plantilla {jugador} publicada en el
+    // modo, garantizamos al menos 1 en la partida (sin romper anti-repetición).
+    const hasTemplateInMode = decks.questions.some(
+      (q) => q.mode === config.mode && q.text.includes(PLAYER_NAME_TOKEN),
+    );
+    let hasTemplateSelected = false;
+    const used: string[] = [];
+    const pickOne = async (remainingAfterThis: number): Promise<EngineQuestionCard> => {
+      const mustBeTemplate = hasTemplateInMode && !hasTemplateSelected && remainingAfterThis === 0;
+      const q = await this.pickQuestion(
+        decks,
+        used,
+        config.mode,
+        room._id,
+        mustBeTemplate ? { onlyTemplate: true } : undefined,
+      );
+      used.push(q.id);
+      if (q.text.includes(PLAYER_NAME_TOKEN)) hasTemplateSelected = true;
+      return q;
+    };
+
+    const pickedQuestion = await pickOne(config.rounds - 1);
     // Snapshot del mazo para esta partida: las rondas restantes se eligen ya,
     // así un cambio de contenido no altera una partida en curso.
-    const used = [pickedQuestion.id];
     const pickedQueue = [];
     for (let i = 1; i < config.rounds; i += 1) {
-      const next = await this.pickQuestion(decks, used, config.mode, room._id);
-      used.push(next.id);
+      const next = await pickOne(config.rounds - 1 - i);
       pickedQueue.push(next);
     }
     // Renderiza plantillas {jugador} con alias reales (sin repetir protagonista si hay alternativas).
@@ -651,8 +670,13 @@ export class MatchService {
     usedIds: string[],
     mode: string,
     roomId: string,
+    opts?: { onlyTemplate?: boolean },
   ): Promise<EngineQuestionCard> {
-    const available = decks.questions.filter((q) => q.mode === mode && !usedIds.includes(q.id));
+    const available = decks.questions.filter((q) => {
+      if (q.mode !== mode || usedIds.includes(q.id)) return false;
+      if (opts?.onlyTemplate && !q.text.includes(PLAYER_NAME_TOKEN)) return false;
+      return true;
+    });
     if (available.length === 0) {
       throw new MatchServiceError('INVALID_COMMAND', 'No quedan preguntas en el mazo.');
     }
