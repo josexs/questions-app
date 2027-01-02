@@ -34,6 +34,7 @@ defineProps<{ ui: any }>();
                 <input id="join-adult-accepted" type="checkbox" v-model="ui.joinAdultAccepted" />
                 <span>Acepto el aviso de contenido +18 (solo necesario en salas Adulto).</span>
               </label>
+              <p class="form-error-slot" :class="{ visible: !!ui.joinFormError }" role="status" aria-live="polite" aria-atomic="true"><span v-if="ui.joinFormError">{{ ui.joinFormError }}</span></p>
               <button class="cta ghost full-mobile" :disabled="ui.loading || !ui.form.code.trim() || !ui.form.alias.trim() || (ui.joinFromInvite && ui.inviteRoomMode !== 'familiar' && ui.inviteRoomMode !== 'chaos' && !ui.joinAdultAccepted)" @click="ui.joinRoom()">Unirse a la partida</button>
             </div>
           </div>

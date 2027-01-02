@@ -22,11 +22,14 @@ function dismiss() {
 <template>
   <section v-if="open" class="onboarding-card" data-testid="onboarding-tips" aria-label="Guía rápida para la primera partida">
     <div class="onboarding-head">
-      <div>
+      <div class="onboarding-head-copy">
         <p class="eyebrow">Primera vez por aquí</p>
         <h2 class="onboarding-title">Guía rápida</h2>
       </div>
-      <button type="button" class="onboarding-dismiss" data-testid="onboarding-dismiss" aria-label="Cerrar guía" @click="dismiss">✕</button>
+      <div class="onboarding-head-actions">
+        <button type="button" class="cta ghost onboarding-ok" data-testid="onboarding-ok" @click="dismiss">Entendido</button>
+        <button type="button" class="onboarding-dismiss" data-testid="onboarding-dismiss" aria-label="Cerrar guía" @click="dismiss">✕</button>
+      </div>
     </div>
     <ul class="onboarding-list">
       <li class="onboarding-item">
@@ -51,9 +54,6 @@ function dismiss() {
         </div>
       </li>
     </ul>
-    <div class="onboarding-actions">
-      <button type="button" class="cta ghost onboarding-ok" data-testid="onboarding-ok" @click="dismiss">Entendido</button>
-    </div>
   </section>
 </template>
 
@@ -62,28 +62,41 @@ function dismiss() {
   background: rgba(255, 255, 255, 0.96);
   color: #1a1028;
   border: 2px solid #1a1028;
-  border-radius: 18px;
-  padding: 16px 16px 14px;
-  box-shadow: 6px 6px 0 rgba(26, 16, 40, 0.18);
-  margin: 12px 0;
+  border-radius: 16px;
+  padding: 12px 14px;
+  box-shadow: 4px 4px 0 rgba(26, 16, 40, 0.18);
+  margin: 8px 0 10px;
 }
 .onboarding-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 8px;
 }
+.onboarding-head-copy { min-width: 0; }
 .onboarding-head .eyebrow {
-  margin: 0 0 4px;
+  margin: 0 0 2px;
   color: #7A5CFF;
 }
 .onboarding-title {
   margin: 0;
-  font-size: 1.25rem;
+  font-size: 1.1rem;
   line-height: 1.1;
   font-weight: 900;
   color: #1a1028;
+}
+.onboarding-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.onboarding-ok {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+  white-space: nowrap;
 }
 .onboarding-dismiss {
   flex: 0 0 auto;
@@ -104,52 +117,43 @@ function dismiss() {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 10px;
+  gap: 8px;
 }
 .onboarding-item {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: flex-start;
 }
 .onboarding-icon {
   flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: #f3efff;
   border: 1px solid #ddd4ff;
-  border-radius: 9px;
-  font-size: 15px;
+  border-radius: 8px;
+  font-size: 13px;
 }
 .onboarding-item strong {
   display: block;
-  font-size: 0.95rem;
+  font-size: 0.9rem;
   line-height: 1.2;
-  margin-bottom: 2px;
+  margin-bottom: 1px;
   color: #1a1028;
 }
 .onboarding-item p {
   margin: 0;
-  font-size: 0.86rem;
-  line-height: 1.35;
+  font-size: 0.8rem;
+  line-height: 1.3;
   color: #3f3552;
 }
-.onboarding-actions {
-  margin-top: 12px;
-  display: flex;
-  justify-content: flex-start;
-}
-.onboarding-ok {
-  min-height: 40px;
-  padding: 8px 16px;
-  font-size: 0.9rem;
-}
 @media (max-width: 390px) {
-  .onboarding-card { padding: 14px 12px 12px; }
-  .onboarding-title { font-size: 1.15rem; }
-  .onboarding-item p { font-size: 0.84rem; }
+  .onboarding-card { padding: 10px 10px; margin: 6px 0 8px; }
+  .onboarding-title { font-size: 1rem; }
+  .onboarding-item p { font-size: 0.78rem; line-height: 1.25; }
+  .onboarding-ok { padding: 6px 10px; font-size: 0.82rem; }
 }
 @media (min-width: 900px) {
   .onboarding-card { padding: 18px 20px 16px; }

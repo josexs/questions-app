@@ -24,6 +24,7 @@ defineProps<{ ui: any }>();
             <span>Acepto el aviso de contenido +18 (necesario en salas Adulto).</span>
           </label>
           <p v-else class="muted-note join-invite-note">Sin registro: solo tu alias y a jugar.</p>
+          <p class="form-error-slot" :class="{ visible: !!ui.joinFormError }" role="status" aria-live="polite" aria-atomic="true"><span v-if="ui.joinFormError">{{ ui.joinFormError }}</span></p>
           <button class="cta big full-mobile" :disabled="ui.joinInviteDisabled" @click="ui.joinRoom()">Unirse a la partida</button>
         </div>
       </div>
