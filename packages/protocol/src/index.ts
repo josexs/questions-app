@@ -53,6 +53,18 @@ export const RoomConfigSchema = z.object({
 
 export type RoomConfigPayload = z.infer<typeof RoomConfigSchema>;
 
+/**
+ * Historial local del dispositivo: ids de preguntas ya vistas por modo.
+ * Solo ids, sin alias, ni datos de sesión ni IP. El servidor lo usa para
+ * evitar repeticiones entre salas y no lo guarda más allá de la sala actual.
+ */
+export const QuestionHistoryByModeSchema = z.object({
+  familiar: z.array(z.string().min(1).max(120)).max(200).optional(),
+  adult: z.array(z.string().min(1).max(120)).max(200).optional(),
+  chaos: z.array(z.string().min(1).max(120)).max(200).optional(),
+});
+export type QuestionHistoryByMode = z.infer<typeof QuestionHistoryByModeSchema>;
+
 export const PlayerStateSchema = z.object({
   id: z.string(),
   alias: z.string(),
@@ -80,6 +92,8 @@ export const PingPayloadSchema = z.object({ ts: z.number().int().nonnegative() }
 const RoomCreatePayloadSchema = z.object({
   alias: AliasSchema,
   config: RoomConfigSchema.partial().optional(),
+  /** Historial local del dispositivo, enviado al crear la sala. */
+  recentQuestionIdsByMode: QuestionHistoryByModeSchema.optional(),
 });
 const RoomJoinPayloadSchema = z.object({
   code: RoomCodeSchema,
@@ -111,7 +125,10 @@ const MatchSessionPayloadSchema = z.object({
   sessionToken: SessionTokenSchema,
 });
 
-const MatchStartPayloadSchema = MatchSessionPayloadSchema;
+const MatchStartPayloadSchema = MatchSessionPayloadSchema.extend({
+  /** Historial local del dispositivo; el servidor lo usa al iniciar/revancha. */
+  recentQuestionIdsByMode: QuestionHistoryByModeSchema.optional(),
+});
 
 const MatchSubmitAnswerPayloadSchema = MatchSessionPayloadSchema.extend({
   kind: z.enum(['card', 'free_text']),

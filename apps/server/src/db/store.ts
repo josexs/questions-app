@@ -1,5 +1,6 @@
 import type { Db, ObjectId } from 'mongodb';
 import type { RoomConfig } from '@party/domain';
+import type { QuestionHistoryByMode } from '@party/protocol';
 import type { MatchState } from '@party/domain';
 import type { CardKind, StudioStatus } from '@party/content';
 
@@ -16,6 +17,8 @@ export interface RoomDoc {
   createdAt: string;
   updatedAt: string;
   lastActivityAt: string;
+  /** IDs de preguntas ya vistas por modo, sembrados por el dispositivo del anfitrión. Solo ids; nunca alias/IP. */
+  recentQuestionIdsByMode?: QuestionHistoryByMode;
   /** Reclamación temporal del barrido de retención (token y fecha). */
   retentionClaim?: string | null;
   retentionClaimedAt?: string | null;

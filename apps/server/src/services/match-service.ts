@@ -27,9 +27,10 @@ import {
   parseContentPack,
   type ContentPack,
 } from '@party/content';
-import type { ProtocolErrorCode } from '@party/protocol';
+import type { ProtocolErrorCode, QuestionHistoryByMode } from '@party/protocol';
 import type { GameStore, MongoRatingsStore, PlayerDoc, RoomDoc, SessionDoc } from '../db/store.js';
 import { KeyedMutex } from './mutex.js';
+import { appendQuestionsToHistory, mergeQuestionHistory } from './question-history.js';
 import { authenticateSession } from './session-auth.js';
 import type { RoomDiagnostics } from './room-diagnostics.js';
 import { safeRecordAnalyticsEvent, type AnalyticsService } from './analytics-service.js';
@@ -222,7 +223,11 @@ export class MatchService {
 
   // ---------- public API ----------
 
-  async startMatch(roomCodeRaw: string, token: string): Promise<MatchForPlayer> {
+  async startMatch(
+    roomCodeRaw: string,
+    token: string,
+    recentQuestionIdsByMode?: QuestionHistoryByMode,
+  ): Promise<MatchForPlayer> {
     const code = roomCodeRaw.trim().toUpperCase();
     return this.locks.run(code, async () => {
       const auth = await this.authenticate(code, token);
@@ -236,7 +241,7 @@ export class MatchService {
         throw new MatchServiceError('INVALID_COMMAND', 'La partida ya existe.');
       }
       const startable = await this.validateStartable(auth.room);
-      await this.createNewMatch(auth.room, startable, code);
+      await this.createNewMatch(auth.room, startable, code, recentQuestionIdsByMode);
       this.scheduleTick(code);
       this.emit(code);
       return this.forPlayer(code, auth.player._id);
@@ -254,7 +259,11 @@ export class MatchService {
    * Todo corre dentro del lock de sala: dos revanchas concurrentes se
    * serializan y la segunda ve la sala ya en `in_progress`.
    */
-  async rematch(roomCodeRaw: string, token: string): Promise<MatchForPlayer> {
+  async rematch(
+    roomCodeRaw: string,
+    token: string,
+    recentQuestionIdsByMode?: QuestionHistoryByMode,
+  ): Promise<MatchForPlayer> {
     const code = roomCodeRaw.trim().toUpperCase();
     return this.locks.run(code, async () => {
       const auth = await this.authenticate(code, token);
@@ -280,7 +289,7 @@ export class MatchService {
       });
       await this.store.deleteMatch(auth.room._id);
       await this.setRoomStatus(auth.room._id, 'waiting');
-      await this.createNewMatch(auth.room, startable, code);
+      await this.createNewMatch(auth.room, startable, code, recentQuestionIdsByMode);
       this.scheduleTick(code);
       this.emit(code);
       return this.forPlayer(code, auth.player._id);
@@ -329,10 +338,15 @@ export class MatchService {
       rounds: number; handSize: number; answerSeconds: number;
       voteSeconds: number; resultsSeconds: number; mode: 'familiar' | 'adult' | 'chaos';
     }; decks: EngineDecks;
-  }, code: string): Promise<void> {
+  }, code: string, recentQuestionIdsByMode?: QuestionHistoryByMode): Promise<void> {
     const { activePlayers, config, decks } = startable;
     const nowMs = this.now();
     const startedAt = new Date(nowMs).toISOString();
+    // Historial efectivo: lo sembrado por el dispositivo al crear la sala + lo
+    // que el cliente envía al iniciar/revancha + el historial de la sala.
+    // Solo ids de pregunta; nunca alias ni datos de sesión.
+    const seededHistory = mergeQuestionHistory(room.recentQuestionIdsByMode, recentQuestionIdsByMode);
+    const recentIds = await this.recentQuestionIds(room, config.mode, seededHistory);
     const seats = activePlayers
       .slice()
       .sort((a, b) => a.joinedAt.localeCompare(b.joinedAt) || a._id.localeCompare(b._id));
@@ -350,6 +364,7 @@ export class MatchService {
     // propias de su unidad y los envíos las referencian sin consumirlas.
     // CAOS-17: si existe alguna pregunta con plantilla {jugador} publicada en el
     // modo, garantizamos al menos 1 en la partida (sin romper anti-repetición).
+    // CAOS-16: la selección evita recientes del dispositivo/sala cuando hay alternativas.
     const hasTemplateInMode = decks.questions.some(
       (q) => q.mode === config.mode && q.text.includes(PLAYER_NAME_TOKEN),
     );
@@ -361,7 +376,7 @@ export class MatchService {
         decks,
         used,
         config.mode,
-        room._id,
+        recentIds,
         mustBeTemplate ? { onlyTemplate: true } : undefined,
       );
       used.push(q.id);
@@ -391,6 +406,14 @@ export class MatchService {
       await this.store.deleteMatch(room._id).catch(() => undefined);
       throw e;
     }
+    // Sembra el historial de la sala con las preguntas usadas para la próxima
+    // revancha. Si este ajuste falla, la partida ya está válida: el historial
+    // de la sala y el del dispositivo siguen cubriendo la selección siguiente.
+    try {
+      await this.store.updateRoom(room._id, {
+        recentQuestionIdsByMode: appendQuestionsToHistory(seededHistory, [pickedQuestion, ...pickedQueue]),
+      });
+    } catch { /* best-effort: no bloquea el inicio */ }
     // CAOS-7: evento anónimo (sin código/alias/playerId).
     void safeRecordAnalyticsEvent(this.analytics, 'match_started');
   }
@@ -528,7 +551,8 @@ export class MatchService {
               // Con cola fijada no se consulta el mazo mutable: la partida
               // termina con el contenido con el que empezó.
               const queued = state.questionQueue?.[0];
-              const picked = queued ?? await this.pickQuestion(this.decksFor(state.config.mode), state.usedQuestionIds, state.config.mode, room._id);
+              const recentIds = await this.recentQuestionIds(room, state.config.mode, room.recentQuestionIdsByMode ?? {});
+              const picked = queued ?? await this.pickQuestion(this.decksFor(state.config.mode), state.usedQuestionIds, state.config.mode, recentIds);
               const question = this.renderQuestionForState(state, picked);
               // advanceRound toma queue[0] cuando existe: actualizamos la copia local.
               if (queued && state.questionQueue) {
@@ -665,11 +689,25 @@ export class MatchService {
     return decks;
   }
 
+  private async recentQuestionIds(
+    room: RoomDoc,
+    mode: keyof QuestionHistoryByMode,
+    history: QuestionHistoryByMode,
+  ): Promise<Set<string>> {
+    const ids = new Set(history[mode] ?? []);
+    try {
+      // Compatibilidad con salas/partidas antiguas que no tenían el campo:
+      // el historial archivado de la sala también cuenta como reciente.
+      for (const id of await this.store.listRecentQuestionIdsByRoom(room._id, mode, 20)) ids.add(id);
+    } catch { /* sin historial consultable: se usa lo que venga del dispositivo/sala */ }
+    return ids;
+  }
+
   private async pickQuestion(
     decks: EngineDecks,
     usedIds: string[],
     mode: string,
-    roomId: string,
+    recentIds: Set<string>,
     opts?: { onlyTemplate?: boolean },
   ): Promise<EngineQuestionCard> {
     const available = decks.questions.filter((q) => {
@@ -681,19 +719,12 @@ export class MatchService {
       throw new MatchServiceError('INVALID_COMMAND', 'No quedan preguntas en el mazo.');
     }
 
-    // Anti-repetición entre partidas de la misma sala/modo: preferimos
-    // preguntas no usadas recientemente si hay alternativas; si el mazo es
-    // corto, caemos al pool completo disponible en esta partida.
-    let pool = available;
-    try {
-      const recentIds = new Set(await this.store.listRecentQuestionIdsByRoom(roomId, mode, 20));
-      const notRecent = available.filter((q) => !recentIds.has(q.id));
-      if (notRecent.length > 0) pool = notRecent;
-    } catch {
-      // Si falla la lectura de historial, no bloqueamos la partida: usamos
-      // el pool disponible en partida (ya sin repeticiones intra-partida).
-    }
-
+    // Evita preguntas recientes cuando quedan alternativas. Si el mazo es
+    // corto (todas las disponibles ya fueron recientes), usa el pool disponible
+    // de esta partida: nunca hay repeticiones intra-partida y la partida
+    // puede completarse con el mazo corto.
+    const fresh = available.filter((q) => !recentIds.has(q.id));
+    const pool = fresh.length > 0 ? fresh : available;
     return this.weightedPick(pool);
   }
 
