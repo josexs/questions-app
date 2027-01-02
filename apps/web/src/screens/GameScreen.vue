@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatCountdown, resultsTimerText, resultsNextText } from '../countdown';
 import { canConfirmVote, voteCountsVisible, voteMark, votesLabel, selfVoteAllowed } from '../voting';
+import OnboardingTips from '../components/OnboardingTips.vue';
 import ResultsScreen from './ResultsScreen.vue';
 
 defineProps<{ ui: any }>();
@@ -36,6 +37,8 @@ defineProps<{ ui: any }>();
         </div>
         <div v-else class="timer done"><span class="timer-label">FASE</span><strong>…</strong></div>
       </div>
+
+      <OnboardingTips context="game" />
 
             <ResultsScreen v-if="ui.match?.status === 'finished'" :ui="ui" />
 <!-- RESPOND -->
