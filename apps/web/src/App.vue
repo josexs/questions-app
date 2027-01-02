@@ -146,6 +146,7 @@ const { view, legalDoc, legalTitle, replacePath } = useHistory();
 
 function goHome() {
   const fromAdmin = view.value === 'admin';
+  joinFormError.value = null;
   error.value = null;
   dropPendingCreate();
   view.value = 'home';
@@ -179,6 +180,7 @@ function goDemo() {
 const loading = ref(false);
 const actionLoading = ref(false);
 const error = ref<string | null>(null);
+const joinFormError = ref<string | null>(null);
 const notice = ref<string | null>(null);
 /** Aviso discreto de una entrada rechazada, visible para el anfitrión. */
 const joinNotice = ref<string | null>(null);
@@ -1083,11 +1085,14 @@ socket.on((msg) => {
         // Tiene token local de esta sala/alias: ofrecer recuperar en vez de callejón sin salida.
         restoreOffer.value = { roomCode: saved.roomCode, alias: saved.alias || form.alias };
         notice.value = 'Ese alias ya está en uso en esta sala. Si eres tú, pulsa Reanudar para recuperar tu sesión.';
+        joinFormError.value = null;
         error.value = null;
       } else if (code === 'DUPLICATE_ALIAS') {
-        error.value = `${msgText} Prueba con otro alias.`;
+        joinFormError.value = `${msgText} Prueba con otro alias.`;
+        error.value = null;
       } else {
-        error.value = msgText;
+        joinFormError.value = msgText;
+        error.value = null;
       }
       view.value = joinFromInvite.value && form.code.trim() ? 'joinInvite' : 'home';
       return;
@@ -1458,10 +1463,13 @@ async function createRoom() {
   }
 }
 function startJoinAttempt() {
+  joinFormError.value = null;
   error.value = null;
   loading.value = true;
   actionLoading.value = false;
-  view.value = 'join';
+  // Mantener formulario visible (evita salto de layout); el loading da feedback.
+  const keepForm = view.value === 'home' || view.value === 'joinInvite';
+  if (!keepForm) view.value = 'join';
   const rid = reqId();
   pendingJoinRequestId.value = rid;
   clearJoinWait();
@@ -1474,7 +1482,11 @@ function startJoinAttempt() {
     pendingJoinRequestId.value = null;
     loading.value = false;
     actionLoading.value = false;
-    error.value = JOIN_WAIT_MESSAGE;
+    if (view.value === 'home' || view.value === 'joinInvite') {
+      joinFormError.value = JOIN_WAIT_MESSAGE;
+    } else {
+      error.value = JOIN_WAIT_MESSAGE;
+    }
   });
   cancelPendingRestoreForEntry();
   const sent = socket.send({
@@ -1497,6 +1509,7 @@ async function joinRoom() {
   if (!form.code.trim() || !form.alias.trim() || loading.value) return;
   if (bootPhase.value !== 'ready' || !connected.value) {
     pendingEntry.value = 'join';
+    joinFormError.value = null;
     error.value = null;
     if (!connected.value) void ensureSocket();
     return;
@@ -1520,6 +1533,7 @@ function cancelPendingJoinWork() {
 function cancelJoin() {
   // Cancel cleanly: late answers to this attempt must never alter the UI.
   cancelPendingJoinWork();
+  joinFormError.value = null;
   error.value = null;
   view.value = joinFromInvite.value && form.code.trim() ? 'joinInvite' : 'home';
 }
@@ -1529,6 +1543,7 @@ async function retryJoin() {
   if (!form.code.trim() || !form.alias.trim()) return;
   if (bootPhase.value !== 'ready' || !connected.value) {
     pendingEntry.value = 'join';
+    joinFormError.value = null;
     error.value = null;
     if (!connected.value) void ensureSocket();
     return;
@@ -1879,7 +1894,7 @@ function resetRatingFeedback(questionCardId: string | null) {
 }
 
 const ui = reactiveRefs({
-  view, legalDoc, legalTitle, loading, actionLoading, error, notice, joinNotice,
+  view, legalDoc, legalTitle, loading, actionLoading, error, joinFormError, notice, joinNotice,
   connected, bootPhase, pendingEntry, room, me, match, selectedAnswer, votedId, mySubmittedAnswerText,
   submissions, hostAction, ratingAction, myRating, freeText, showAnswerForm,
   joinAdultAccepted, joinFromInvite, inviteRoomMode, createAdultConfirmed, createMode,
