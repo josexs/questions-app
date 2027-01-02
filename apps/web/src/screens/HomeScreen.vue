@@ -18,9 +18,9 @@ defineProps<{ ui: any }>();
           <h1 class="display hero-title">Tus amigos tienen <span class="acid">la respuesta.</span><br />Tú tienes <span class="pink">el problema.</span></h1>
           <p class="lede">Crea una sala, comparte el código y jugad en tiempo real: responded, votad en anónimo y que gane la peor idea.</p>
           <div class="hero-actions">
-            <button class="cta full-mobile" @click="ui.goCreate">Crear partida</button>
-            <button class="cta ghost full-mobile" @click="ui.goDemo">Probar una ronda (demo)</button>
-            <div class="join-card">
+            <button class="cta full-mobile hero-create" @click="ui.goCreate">Crear partida</button>
+            <button class="cta ghost full-mobile hero-demo" @click="ui.goDemo">Probar una ronda (demo)</button>
+            <div class="join-card join-card-primary">
               <p class="join-title">¿Tienes código?</p>
               <label class="field compact-field" for="join-room-code">
                 <span>Código de sala</span>
