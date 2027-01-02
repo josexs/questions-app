@@ -15,6 +15,8 @@ import {
 } from '@party/domain';
 import type { ProtocolErrorCode, RoomStatePayload } from '@party/protocol';
 import type { GameStore, PlayerDoc, RoomDoc, SessionDoc } from '../db/store.js';
+import type { QuestionHistoryByMode } from '@party/protocol';
+import { normalizeQuestionHistory } from './question-history.js';
 import { isDuplicateKeyError } from '../db/store.js';
 import { KeyedMutex } from './mutex.js';
 import { authenticateSession } from './session-auth.js';
@@ -83,11 +85,16 @@ export class RoomService {
    * el índice único de código + reintento ante colisión.
    */
 
-  async createRoom(alias: string, configInput?: Partial<RoomConfig>): Promise<{ session: SessionCredentials; room: RoomStatePayload; connectionEpoch: number }> {
+  async createRoom(
+    alias: string,
+    configInput?: Partial<RoomConfig>,
+    recentQuestionIdsByMode?: QuestionHistoryByMode,
+  ): Promise<{ session: SessionCredentials; room: RoomStatePayload; connectionEpoch: number }> {
     const aliasResult = validateAlias(alias);
     if (!aliasResult.ok) throw new RoomServiceError('INVALID_ALIAS', aliasResult.reason);
     const configResult = validateRoomConfig(configInput ?? {});
     if (!configResult.ok) throw new RoomServiceError('INVALID_COMMAND', configResult.reason);
+    const history = normalizeQuestionHistory(recentQuestionIdsByMode);
 
     const createdAt = nowIso();
     const roomId = id();
@@ -105,6 +112,7 @@ export class RoomService {
         await this.store.insertRoom({
           _id: roomId, code, status: 'waiting', hostPlayerId: playerId, config,
           createdAt, updatedAt: createdAt, lastActivityAt: createdAt,
+          ...(history ? { recentQuestionIdsByMode: history } : {}),
         });
         await this.store.insertPlayer({
           _id: playerId, roomId, alias: aliasResult.display, normalizedAlias: aliasResult.normalized,

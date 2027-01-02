@@ -388,7 +388,11 @@ export class RoomHub {
 
   private async onCreate(socket: WebSocket, command: any) {
     const previous = this.previousIdentity(socket);
-    const result = await this.roomService.createRoom(command.payload.alias, command.payload.config);
+    const result = await this.roomService.createRoom(
+      command.payload.alias,
+      command.payload.config,
+      command.payload.recentQuestionIdsByMode,
+    );
     this.bind(socket, { roomCode: result.session.roomCode, sessionToken: result.session.sessionToken, playerId: result.session.playerId, connectionEpoch: result.connectionEpoch });
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.created', requestId: command.requestId, payload: { session: result.session, room: result.room } }));
     this.send(socket, makeServerEvent({ v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId, payload: { room: result.room } }));
@@ -494,7 +498,7 @@ export class RoomHub {
 
   private async onMatchStart(socket: WebSocket, command: any) {
     const svc = this.requireMatchService();
-    await svc.startMatch(command.payload.roomCode, command.payload.sessionToken);
+    await svc.startMatch(command.payload.roomCode, command.payload.sessionToken, command.payload.recentQuestionIdsByMode);
     const code = command.payload.roomCode.toUpperCase().trim();
     this.send(socket, makeServerEvent({
       v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId,
@@ -505,7 +509,7 @@ export class RoomHub {
 
   private async onMatchRematch(socket: WebSocket, command: any) {
     const svc = this.requireMatchService();
-    await svc.rematch(command.payload.roomCode, command.payload.sessionToken);
+    await svc.rematch(command.payload.roomCode, command.payload.sessionToken, command.payload.recentQuestionIdsByMode);
     const code = command.payload.roomCode.toUpperCase().trim();
     this.send(socket, makeServerEvent({
       v: PROTOCOL_VERSION, type: 'room.state', requestId: command.requestId,

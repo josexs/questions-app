@@ -58,6 +58,7 @@ import {
   type PendingRestore,
 } from './entry-flow';
 import { formatCountdown, resultsNextText, resultsTimerText } from './countdown';
+import { questionHistoryPayload, recordQuestion } from './questionHistory';
 import { ClockSync } from './server-clock';
 import { LivenessWatchdog } from './liveness';
 import { changedFields, draftFromConfig } from './lobby-config';
@@ -944,6 +945,12 @@ socket.on((msg) => {
     if (!me.value) return;
     if (msg.payload?.room) room.value = msg.payload.room;
     match.value = msg.payload.match ?? null;
+    // Cada pregunta vista se registra en el historial local del dispositivo
+    // por modo. Se envía al crear la sala para evitar repeticiones entre
+    // partidas; solo contiene ids, nunca alias ni datos de sesión.
+    if (match.value?.round) {
+      recordQuestion(match.value.config.mode, match.value.round.question.id);
+    }
     // Match broadcasts update data only. They must not override explicit navigation
     // (e.g. the player choosing Inicio while the server keeps broadcasting state).
     // Enter the game automatically only while transitioning from the lobby.
@@ -1440,6 +1447,7 @@ async function createRoom() {
     v: '1.0', type: 'room.create', requestId: rid,
     payload: {
       alias: form.alias,
+      recentQuestionIdsByMode: questionHistoryPayload(),
       config: {
         maxPlayers: Number(form.maxPlayers), rounds: Number(form.rounds),
         // Legado (Fase G): el motor ignora handSize; se conserva por compatibilidad.
@@ -1743,7 +1751,11 @@ function sendHostAction(kind: HostActionKind) {
       v: '1.0',
       type: kind === 'start' ? 'match.start' : 'match.rematch',
       requestId: rid,
-      payload: { roomCode: me.value!.roomCode, sessionToken: me.value!.sessionToken },
+      payload: {
+        roomCode: me.value!.roomCode,
+        sessionToken: me.value!.sessionToken,
+        recentQuestionIdsByMode: questionHistoryPayload(),
+      },
     }),
   );
   if (!attempt.sent) {
